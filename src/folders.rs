@@ -12,6 +12,7 @@ use eframe::egui;
 use crate::indexer::{Activity, FolderStatus, Indexer, Listing, Status};
 use crate::library::FolderId;
 use crate::searcher::Changes;
+use crate::transfer::Transfer;
 
 /// How soon after the library thread has news the window is redrawn. Progress
 /// comes often, and is not worth a frame each time.
@@ -36,12 +37,15 @@ pub struct Folders {
     choosing: Option<(Choose, Receiver<Vec<PathBuf>>)>,
     /// Not yet dismissed.
     notices: Vec<String>,
+    /// Exporting and importing the library.
+    transfer: Transfer,
 }
 
 impl Folders {
     /// Opens the library in `file` and adds the folders in `add`.
     pub fn start(file: PathBuf, add: Vec<PathBuf>, changes: Changes, ctx: &egui::Context) -> Self {
         let ctx = ctx.clone();
+        let transfer = Transfer::new(file.clone());
         let indexer = Indexer::start(file, add, changes, move || ctx.request_repaint_after(NEWS));
         Self {
             indexer,
@@ -49,6 +53,7 @@ impl Folders {
             shown: None,
             choosing: None,
             notices: Vec::new(),
+            transfer,
         }
     }
 
@@ -119,10 +124,16 @@ impl Folders {
         }
     }
 
-    /// How many files have been read into the library since the start, or
-    /// `None` while it is busy with more.
+    /// How many files have been read into the library, and imports made, since
+    /// the start, or `None` while it is busy with more.
     pub fn recorded(&self) -> Option<usize> {
-        (self.status.activity == Activity::Idle).then_some(self.status.read)
+        let recorded = self.status.read + self.transfer.imports();
+        (self.status.activity == Activity::Idle).then_some(recorded)
+    }
+
+    /// Whether an export or import window is open.
+    pub fn covered(&self) -> bool {
+        self.transfer.is_open()
     }
 
     /// The button in the top bar and its menu.
@@ -140,6 +151,8 @@ impl Folders {
             {
                 self.indexer.rescan();
             }
+            ui.separator();
+            self.transfer.menu(ui);
             let folders = Arc::clone(&self.status.folders);
             egui::ScrollArea::vertical()
                 .max_height(MENU_HEIGHT)
@@ -204,6 +217,11 @@ impl Folders {
             ui.add_space(8.0);
             self.add_button(ui, frame);
         });
+    }
+
+    /// The windows for exporting and importing, when one is open.
+    pub fn transfer(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        self.transfer.show(ctx, frame, &self.indexer, &self.status);
     }
 
     /// Shows what could not be done, until it is dismissed.

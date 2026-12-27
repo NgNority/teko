@@ -1,0 +1,424 @@
+//! What moving a library to another computer asks of the database: reading an
+//! exported copy, rewriting the folders of one, and merging one library into
+//! another. The rest is in [`crate::transfer`].
+
+use std::fs;
+use std::path::Path;
+
+use rusqlite::{Connection, ErrorCode, params};
+
+use super::path::to_value;
+use super::{
+    Category, Edit, Error, FolderId, Library, PictureId, RelativePath, Result, TagId, schema,
+};
+
+/// The date of a file that was taken on trust from another library and has not
+/// been read here. No file has it, so the next look at the folder reads it.
+pub const UNVERIFIED: i64 = i64::MIN;
+
+/// How much of the database to hold in memory while merging, in SQLite's
+/// units: 64 MB, as kibibytes.
+const MERGE_CACHE: i64 = -65_536;
+
+/// What a merge did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Merged {
+    /// Every picture here that the other library had too.
+    pub pictures: Vec<PictureId>,
+    /// Pictures the library did not have before.
+    pub new_pictures: usize,
+    pub new_tags: usize,
+}
+
+/// A file in the rewritten folders of an exported library.
+pub struct ExportedFile {
+    pub path: RelativePath,
+    pub picture: PictureId,
+    pub modified: i64,
+}
+
+impl Library {
+    /// Opens a copy of another library's file, upgrading it if it is older.
+    /// Unlike [`Library::open`], a file that is empty is not made into a new
+    /// library.
+    pub fn open_existing(file: &Path) -> Result<Self> {
+        Self::open_existing_with(file, schema::MIGRATIONS)
+    }
+
+    pub(super) fn open_existing_with(file: &Path, migrations: &[&str]) -> Result<Self> {
+        let db = Connection::open(file)?;
+        let version = schema::version(&db, migrations).map_err(not_a_database)?;
+        if version == 0 {
+            return Err(Error::NotALibrary);
+        }
+        drop(db);
+        Self::open_with(file, migrations)
+    }
+
+    /// Puts everything back in the one file, so that it can be copied on its
+    /// own, and closes the library.
+    pub fn close_as_one_file(self) -> Result<()> {
+        self.db
+            .pragma_update_and_check(None, "journal_mode", "DELETE", |_| Ok(()))?;
+        self.db.close().map_err(|(_, error)| error.into())
+    }
+
+    /// Adds what the library in `file` holds to this one, then makes the
+    /// changes in `then`, all or nothing. `file` must have been through
+    /// [`Self::open_existing`].
+    ///
+    /// Tags are combined. Where both have a say about a picture, this library's
+    /// rating, stars and tags taken off by hand stay. Nothing is deleted.
+    pub fn merge<T>(
+        &mut self,
+        file: &Path,
+        then: impl FnOnce(&Edit) -> Result<T>,
+    ) -> Result<(Merged, T)> {
+        let name = file.to_str().ok_or_else(|| {
+            Error::Refused(format!("{} is not a name SQLite can take", file.display()))
+        })?;
+        self.back_up_before_merge()?;
+        // A large library has millions of tags to put in place, which is
+        // several times slower if the parts being written do not stay in memory.
+        let cache: i64 = self
+            .db
+            .query_row("PRAGMA main.cache_size", [], |row| row.get(0))?;
+        self.db
+            .pragma_update(Some("main"), "cache_size", MERGE_CACHE)?;
+        self.db.execute("ATTACH DATABASE ?1 AS incoming", [name])?;
+        let done = self.edit(|edit| {
+            let merged = edit.merge_attached()?;
+            Ok((merged, then(edit)?))
+        });
+        let detached = self.db.execute("DETACH DATABASE incoming", []);
+        let restored = self.db.pragma_update(Some("main"), "cache_size", cache);
+        let done = done?;
+        detached?;
+        restored?;
+        Ok(done)
+    }
+
+    /// A merge cannot be taken back, so a copy from before it is kept.
+    fn back_up_before_merge(&self) -> Result<()> {
+        let holds_something: bool = self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pictures) OR EXISTS (SELECT 1 FROM tags)",
+            [],
+            |row| row.get(0),
+        )?;
+        if holds_something {
+            let folder = self.backup_folder();
+            fs::create_dir_all(&folder)?;
+            // Named apart from the daily copies and those from upgrades.
+            let file = folder.join("before-import.db");
+            let new = folder.join("before-import.new");
+            let _ = fs::remove_file(&new);
+            self.snapshot(&new)?;
+            fs::rename(new, file)?;
+        }
+        Ok(())
+    }
+}
+
+impl Edit<'_> {
+    /// See [`Library::merge`].
+    fn merge_attached(&self) -> Result<Merged> {
+        let db = self.connection();
+        let count = |table: &str| -> Result<usize> {
+            let query = format!("SELECT count(*) FROM main.{table}");
+            Ok(db.query_row(&query, [], |row| row.get::<_, i64>(0))? as usize)
+        };
+        let (pictures, tags) = (count("pictures")?, count("tags")?);
+
+        db.execute_batch(
+            "DROP TABLE IF EXISTS temp.tag_map;
+             CREATE TEMP TABLE tag_map (theirs INTEGER PRIMARY KEY, ours INTEGER NOT NULL);",
+        )?;
+        // A tag is the one with its name here, or the one its name is an alias
+        // of here.
+        let theirs: Vec<(TagId, String, Category)> = db
+            .prepare("SELECT id, name, category FROM incoming.tags ORDER BY id")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, name, category) in theirs {
+            let ours = self.tag_for(&name, category)?;
+            db.prepare_cached("INSERT INTO temp.tag_map VALUES (?1, ?2)")?
+                .execute(params![id, ours])?;
+        }
+
+        // Stars of 0 say nothing, and nor does a rating nobody set.
+        db.execute(
+            "INSERT INTO main.pictures (hash, size, width, height, kind, duration_ms, added, \
+                                        rating, rating_by, stars, favorite) \
+             SELECT hash, size, width, height, kind, duration_ms, added, \
+                    rating, rating_by, stars, favorite FROM incoming.pictures WHERE true \
+             ON CONFLICT (hash) DO UPDATE SET \
+                 rating = iif(rating_by IS NULL, excluded.rating, rating), \
+                 rating_by = coalesce(rating_by, excluded.rating_by), \
+                 stars = iif(stars = 0, excluded.stars, stars), \
+                 favorite = max(favorite, excluded.favorite), \
+                 added = min(added, excluded.added)",
+            [],
+        )?;
+
+        self.merge_taggings()?;
+
+        // An alias already here keeps its meaning, and a tag stays a tag.
+        db.execute(
+            "INSERT INTO main.aliases (name, tag_id) \
+             SELECT a.name, tag_map.ours FROM incoming.aliases AS a \
+             JOIN temp.tag_map ON tag_map.theirs = a.tag_id \
+             WHERE NOT EXISTS (SELECT 1 FROM main.tags WHERE tags.name = a.name) \
+             ON CONFLICT (name) DO NOTHING",
+            [],
+        )?;
+
+        let implications: Vec<(TagId, TagId)> = db
+            .prepare(
+                "SELECT one.ours, other.ours FROM incoming.implications AS i \
+                 JOIN temp.tag_map AS one ON one.theirs = i.tag_id \
+                 JOIN temp.tag_map AS other ON other.theirs = i.implies_id \
+                 WHERE one.ours <> other.ours",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (tag, implies) in implications {
+            match self.add_implication(tag, implies) {
+                // It would close a loop with one that is here.
+                Ok(()) | Err(Error::Refused(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        db.execute_batch("DROP TABLE temp.tag_map")?;
+        let theirs = db
+            .prepare(
+                "SELECT mine.id FROM incoming.pictures AS theirs \
+                 JOIN main.pictures AS mine ON mine.hash = theirs.hash",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Merged {
+            pictures: theirs,
+            new_pictures: count("pictures")? - pictures,
+            new_tags: count("tags")? - tags,
+        })
+    }
+
+    /// The part of [`Self::merge_attached`] that is large: every tag on every
+    /// picture. What is here stays, unless the other has it from a higher
+    /// source. Needs `temp.tag_map`.
+    fn merge_taggings(&self) -> Result<()> {
+        let db = self.connection();
+        // Two of their tags can be one here: then the one that is on has to go
+        // first, and everything is sorted for it. Otherwise it goes in the
+        // order it is kept in, which is much faster.
+        let two_in_one: bool = db.query_row(
+            "SELECT count(*) > count(DISTINCT ours) FROM temp.tag_map",
+            [],
+            |row| row.get(0),
+        )?;
+        let order = if two_in_one {
+            "ORDER BY t.removed, t.source <> 'hand', t.source <> 'import'"
+        } else {
+            ""
+        };
+        // With nothing here yet, the indexes are quicker to make afterwards.
+        let empty: bool = db.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM main.picture_tags)",
+            [],
+            |row| row.get(0),
+        )?;
+        let mut indexes: Vec<(String, String)> = Vec::new();
+        if empty {
+            indexes = db
+                .prepare(
+                    "SELECT name, sql FROM main.sqlite_schema \
+                     WHERE type = 'index' AND tbl_name = 'picture_tags' AND sql IS NOT NULL",
+                )?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+        }
+        for (name, _) in &indexes {
+            db.execute_batch(&format!("DROP INDEX main.{name}"))?;
+        }
+        // `CROSS JOIN` keeps SQLite to going through this library's pictures
+        // in order.
+        let merge = format!(
+            "INSERT INTO main.picture_tags (picture_id, tag_id, source, confidence, removed) \
+             SELECT mine.id, tag_map.ours, t.source, t.confidence, t.removed \
+             FROM main.pictures AS mine \
+             CROSS JOIN incoming.pictures AS theirs ON theirs.hash = mine.hash \
+             CROSS JOIN incoming.picture_tags AS t ON t.picture_id = theirs.id \
+             CROSS JOIN temp.tag_map ON tag_map.theirs = t.tag_id \
+             WHERE true {order} \
+             ON CONFLICT (picture_id, tag_id) DO UPDATE SET \
+                 source = excluded.source, confidence = excluded.confidence \
+             WHERE NOT removed AND NOT excluded.removed \
+                 AND CASE excluded.source WHEN 'hand' THEN 2 WHEN 'import' THEN 1 ELSE 0 END \
+                     > CASE source WHEN 'hand' THEN 2 WHEN 'import' THEN 1 ELSE 0 END"
+        );
+        db.execute(&merge, [])?;
+        for (_, sql) in &indexes {
+            db.execute_batch(sql)?;
+        }
+        Ok(())
+    }
+
+    /// Records, on another library's word, that the file at `path` in `folder`
+    /// holds `picture`. The file is read at the next look to make sure. One
+    /// already recorded is left as it is.
+    pub fn record_unverified(
+        &self,
+        folder: FolderId,
+        path: &RelativePath,
+        picture: PictureId,
+    ) -> Result<()> {
+        self.connection()
+            .prepare_cached(
+                "INSERT INTO files (folder_id, path, picture_id, modified) \
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT (folder_id, path) DO NOTHING",
+            )?
+            .execute(params![folder, path, picture, UNVERIFIED])?;
+        Ok(())
+    }
+
+    /// Replaces the folders and their files, in a copy of a library that is
+    /// being exported with its pictures. A folder's path is kept as it is
+    /// given: it is relative to the exported file.
+    pub fn replace_folders(&self, folders: &[(String, Vec<ExportedFile>)]) -> Result<()> {
+        let db = self.connection();
+        db.execute("DELETE FROM folders", [])?;
+        for (path, files) in folders {
+            db.execute(
+                "INSERT INTO folders (path) VALUES (?1)",
+                [to_value(path.as_ref())],
+            )?;
+            let folder = FolderId(db.last_insert_rowid());
+            for file in files {
+                self.record_file(folder, &file.path, file.picture, file.modified)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn not_a_database(error: Error) -> Error {
+    match &error {
+        Error::Database(rusqlite::Error::SqliteFailure(failure, _))
+            if failure.code == ErrorCode::NotADatabase =>
+        {
+            Error::NotALibrary
+        }
+        _ => error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TempDir;
+
+    #[test]
+    fn a_library_from_an_older_version_is_upgraded_and_then_merged() {
+        let dir = TempDir::new("portable-older");
+        let [theirs, ours] = ["theirs.db", "ours.db"].map(|name| dir.path().join(name));
+        let now = schema::MIGRATIONS;
+        let next = [now, &["ALTER TABLE tags ADD COLUMN note"]].concat();
+
+        let mut older = Library::open_with(&theirs, now).unwrap();
+        older
+            .edit(|edit| edit.tag_for("kept", Category::General))
+            .unwrap();
+        older.close_as_one_file().unwrap();
+        Library::open_existing_with(&theirs, &next)
+            .unwrap()
+            .close_as_one_file()
+            .unwrap();
+        let version: u32 = Connection::open(&theirs)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version as usize, next.len());
+
+        let mut library = Library::open_with(&ours, &next).unwrap();
+        let (merged, ()) = library.merge(&theirs, |_| Ok(())).unwrap();
+        assert_eq!(merged.new_tags, 1);
+    }
+
+    #[test]
+    fn two_of_their_tags_can_be_one_here() {
+        use super::super::{ContentHash, Kind, NewPicture, Records, Source};
+
+        let dir = TempDir::new("portable-two-in-one");
+        let [theirs, ours, empty] =
+            ["theirs.db", "ours.db", "empty.db"].map(|name| dir.path().join(name));
+        let picture = NewPicture {
+            hash: ContentHash::of(b"one"),
+            size: 3,
+            width: 1,
+            height: 1,
+            kind: Kind::Png,
+            duration: None,
+            added: None,
+        };
+        let mut other = Library::open(&theirs).unwrap();
+        other
+            .edit(|edit| {
+                let id = edit.add_picture(&picture)?;
+                // Taken off under one name, and on under the other.
+                let off = edit.tag_for("kitty", Category::General)?;
+                edit.add_tag(id, off, &Source::Hand, 1.0)?;
+                edit.remove_tag(id, off)?;
+                let on = edit.tag_for("cat", Category::General)?;
+                edit.add_tag(id, on, &Source::Hand, 1.0)
+            })
+            .unwrap();
+        other.close_as_one_file().unwrap();
+
+        let mut library = Library::open(&ours).unwrap();
+        library
+            .edit(|edit| {
+                let cat = edit.tag_for("feline", Category::General)?;
+                edit.add_alias("cat", cat)?;
+                edit.add_alias("kitty", cat)
+            })
+            .unwrap();
+        library.merge(&theirs, |_| Ok(())).unwrap();
+        let id = library.picture_by_hash(picture.hash).unwrap().unwrap().id;
+        let tags = library.tags_of(id).unwrap();
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].tag.name, "feline");
+
+        // The index by tag is there again after filling an empty library.
+        let mut library = Library::open(&empty).unwrap();
+        library.merge(&theirs, |_| Ok(())).unwrap();
+        let indexed: bool = library
+            .db
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'picture_tags_by_tag')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(indexed);
+    }
+
+    #[test]
+    fn a_merge_that_fails_changes_nothing() {
+        let dir = TempDir::new("portable-fails");
+        let [theirs, ours] = ["theirs.db", "ours.db"].map(|name| dir.path().join(name));
+        let mut other = Library::open(&theirs).unwrap();
+        other
+            .edit(|edit| edit.tag_for("theirs", Category::General))
+            .unwrap();
+        other.close_as_one_file().unwrap();
+        let mut library = Library::open(&ours).unwrap();
+        let failed = library.merge(&theirs, |_| -> Result<()> {
+            Err(Error::Refused("no".to_owned()))
+        });
+        assert!(failed.is_err());
+        assert_eq!(super::super::Records::tags(&library).unwrap(), []);
+        // And the file is let go of, to try again.
+        library.merge(&theirs, |_| Ok(())).unwrap();
+    }
+}

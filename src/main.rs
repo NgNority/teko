@@ -34,6 +34,7 @@ mod testing;
 mod thumbnail;
 mod thumbnails;
 mod tiles;
+mod transfer;
 mod viewer;
 
 use std::ffi::OsString;

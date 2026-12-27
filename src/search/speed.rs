@@ -16,7 +16,7 @@ use crate::library::{
 };
 use crate::testing::TempDir;
 
-const PICTURES: usize = 100_000;
+pub(crate) const PICTURES: usize = 100_000;
 const TAGS: usize = 20_000;
 /// Tags drawn for each picture. Repeats leave about 30 different ones.
 const DRAWS: usize = 40;
@@ -63,7 +63,7 @@ fn category(number: usize) -> Category {
     }
 }
 
-fn generate(library: &mut Library, root: &Path, now: i64) {
+pub(crate) fn generate(library: &mut Library, root: &Path, now: i64) {
     let mut random = Random(1);
     library
         .edit(|edit| {

@@ -438,7 +438,10 @@ impl eframe::App for BooruManager {
         // The keys for tags come first, and none are anyone else's while a tag
         // is being typed.
         let mut typing = false;
+        // Nor are any for what a window is over.
+        let covered = self.folders.as_ref().is_some_and(Folders::covered);
         if let Some(panel) = &mut self.tagging
+            && !covered
             && self.settings.details
             && let Folder::Listed(all, _) = &self.folder
         {
@@ -451,6 +454,7 @@ impl eframe::App for BooruManager {
             typing = panel.keys(ui.ctx(), targets);
         }
         let mut close = !typing
+            && !covered
             && self
                 .viewer
                 .as_mut()
@@ -549,6 +553,7 @@ impl eframe::App for BooruManager {
 
         if let Some(folders) = &mut self.folders {
             folders.notices(ui);
+            folders.transfer(ui.ctx(), frame);
         }
         if let Some(tag_files) = &mut self.tag_files {
             tag_files.bar(ui);

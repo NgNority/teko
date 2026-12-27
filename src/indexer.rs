@@ -12,7 +12,7 @@
 mod probe;
 #[cfg(test)]
 mod tests;
-mod walk;
+pub mod walk;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use crate::library::{
     Edit, Error, FolderId, Library, NewPicture, PictureId, Records, RelativePath, Result,
+    UNVERIFIED,
 };
 use crate::searcher::Changes;
 pub use walk::Mark;
@@ -84,12 +85,23 @@ pub struct Status {
     settled: usize,
 }
 
+impl Status {
+    /// Whether a whole pass has been made since the request `ticket`.
+    pub fn has_done(&self, ticket: usize) -> bool {
+        self.settled > ticket
+    }
+}
+
 enum Command {
     Add(Vec<PathBuf>),
     Remove(FolderId),
     Relocate(FolderId, PathBuf),
     Rescan,
+    /// Work on the library that has to wait its turn.
+    Run(Task),
 }
+
+type Task = Box<dyn FnOnce(&mut Library, &Changes) + Send>;
 
 #[derive(Default)]
 struct Shared {
@@ -112,7 +124,7 @@ pub struct Indexer {
     shared: Arc<Shared>,
     #[cfg(test)]
     thread: Option<JoinHandle<()>>,
-    #[cfg(test)]
+    /// Requests sent so far.
     sent: std::cell::Cell<usize>,
 }
 
@@ -140,7 +152,6 @@ impl Indexer {
             shared,
             #[cfg(test)]
             thread: Some(thread),
-            #[cfg(test)]
             sent: Default::default(),
         }
     }
@@ -171,8 +182,14 @@ impl Indexer {
     }
 
     /// Looks at every folder again.
-    pub fn rescan(&self) {
-        self.send(Command::Rescan);
+    pub fn rescan(&self) -> usize {
+        self.send(Command::Rescan)
+    }
+
+    /// Runs `task` on the library between two files, and then looks at every
+    /// folder again. The task says through [`Changes`] what it changed.
+    pub fn run(&self, task: impl FnOnce(&mut Library, &Changes) + Send + 'static) -> usize {
+        self.send(Command::Run(Box::new(task)))
     }
 
     /// Stops the thread and waits for it, so that its folder can be removed.
@@ -185,13 +202,14 @@ impl Indexer {
         }
     }
 
-    fn send(&self, command: Command) {
-        #[cfg(test)]
+    /// Returns the request's number, for [`Status::has_done`].
+    fn send(&self, command: Command) -> usize {
         self.sent.set(self.sent.get() + 1);
         if let Some(commands) = &self.commands {
             // The thread is only gone if the library could not be opened.
             let _ = commands.send(command);
         }
+        self.sent.get()
     }
 }
 
@@ -415,6 +433,7 @@ impl Worker<'_> {
             }
             Command::Relocate(folder, to) => self.relocate(folder, &to)?,
             Command::Rescan => {}
+            Command::Run(task) => task(&mut self.library, &self.changes),
         }
         Ok(())
     }
@@ -429,54 +448,25 @@ impl Worker<'_> {
 
     /// Records a folder. Its files are read by the next pass.
     fn add_one(&mut self, folder: &Path) -> Result<()> {
-        let (path, real) = usable(folder)?;
-        // Folders that are inside the new one.
-        let mut within = Vec::new();
-        for other in self.library.folders()? {
-            let theirs = real_path(&other.path);
-            if theirs == real {
-                return Ok(());
-            }
-            if let Ok(inside) = real.strip_prefix(&theirs)
-                && walk::reaches(inside)
-            {
+        let placed = self.library.edit(|edit| {
+            let placed = place(edit, folder)?;
+            if !placed.inside.as_os_str().is_empty() {
+                let path = folder.display();
                 return refused(format!(
-                    "{} is already in the library, as part of {}",
-                    path.display(),
-                    other.path.display()
+                    "{path} is already in the library, as part of {}",
+                    placed.path.display()
                 ));
             }
-            if let Ok(inside) = theirs.strip_prefix(&real)
-                && walk::reaches(inside)
-            {
-                within.push((other.id, inside.to_owned()));
-            }
-        }
-        // What they held is now held by the new folder, so that no file is
-        // listed twice, and none is read again.
-        let id = self.library.edit(|edit| {
-            let id = edit.add_folder(&path)?;
-            for (other, inside) in &within {
-                for record in edit.files_in(*other)? {
-                    let under = inside.join(record.path.as_os_str());
-                    let Some(under) = RelativePath::new(&under) else {
-                        continue;
-                    };
-                    edit.record_file(id, &under, record.picture, record.modified)?;
-                    edit.set_missing(id, &under, record.missing)?;
-                }
-                edit.remove_folder(*other)?;
-            }
-            Ok(id)
+            Ok(placed)
         })?;
-        if !within.is_empty() {
+        if !placed.absorbed.is_empty() {
             self.changes.files();
         }
-        for (other, _) in within {
+        for other in placed.absorbed {
             self.views.remove(&other);
         }
-        self.views.entry(id).or_insert_with(|| View {
-            path,
+        self.views.entry(placed.folder).or_insert_with(|| View {
+            path: placed.path,
             files: Vec::new(),
             missing: 0,
             found: true,
@@ -583,7 +573,11 @@ impl Worker<'_> {
                     path: path.clone(),
                     file: path.under(&root),
                     mark: *mark,
-                    before: record.map(|record| record.picture),
+                    // One taken on trust from another library was never read
+                    // here, so a different picture was not edited into it.
+                    before: record
+                        .filter(|record| record.modified != UNVERIFIED)
+                        .map(|record| record.picture),
                 }),
             }
         }
@@ -766,6 +760,67 @@ impl Worker<'_> {
         self.changes.pictures(recorded);
         Ok(())
     }
+}
+
+/// Where a folder's files are recorded.
+pub struct Placed {
+    pub folder: FolderId,
+    /// The path of `folder`.
+    pub path: PathBuf,
+    /// Where the folder asked for is inside `folder`. Empty if it is `folder`.
+    pub inside: PathBuf,
+    /// Folders that are now part of `folder`.
+    pub absorbed: Vec<FolderId>,
+}
+
+/// Makes `folder` part of the library. It may already be, on its own or inside
+/// another. Folders inside it become part of it.
+pub fn place(edit: &Edit, folder: &Path) -> Result<Placed> {
+    let (path, real) = usable(folder)?;
+    // Folders that are inside the new one.
+    let mut within = Vec::new();
+    for other in edit.folders()? {
+        let theirs = real_path(&other.path);
+        let inside = if theirs == real {
+            Some(Path::new(""))
+        } else {
+            let inside = real.strip_prefix(&theirs).ok();
+            inside.filter(|inside| walk::reaches(inside))
+        };
+        if let Some(inside) = inside {
+            return Ok(Placed {
+                folder: other.id,
+                path: other.path,
+                inside: inside.to_owned(),
+                absorbed: Vec::new(),
+            });
+        }
+        if let Ok(inside) = theirs.strip_prefix(&real)
+            && walk::reaches(inside)
+        {
+            within.push((other.id, inside.to_owned()));
+        }
+    }
+    // What they held is now held by the new folder, so that no file is listed
+    // twice, and none is read again.
+    let id = edit.add_folder(&path)?;
+    for (other, inside) in &within {
+        for record in edit.files_in(*other)? {
+            let under = inside.join(record.path.as_os_str());
+            let Some(under) = RelativePath::new(&under) else {
+                continue;
+            };
+            edit.record_file(id, &under, record.picture, record.modified)?;
+            edit.set_missing(id, &under, record.missing)?;
+        }
+        edit.remove_folder(*other)?;
+    }
+    Ok(Placed {
+        folder: id,
+        path,
+        inside: PathBuf::new(),
+        absorbed: within.into_iter().map(|(id, _)| id).collect(),
+    })
 }
 
 /// Drops the records of where a picture was before it turned up elsewhere.

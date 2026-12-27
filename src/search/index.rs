@@ -149,7 +149,6 @@ impl Index {
     }
 
     /// How many pictures a search can find.
-    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.shown.count()
     }

@@ -135,6 +135,32 @@ three from before an upgrade changed the database. To go back to one, close the
 app, delete `library.db` and any `library.db-wal` and `library.db-shm` beside
 it, and copy the backup to `library.db`.
 
+### Moving to another computer
+
+"Export library…" in the "Folders" menu writes one of two things into a place
+you choose:
+
+- **Tags only:** one SQLite file with your tags, aliases, implied tags, ratings,
+  stars and favorites. You copy the pictures yourself.
+- **Tags and pictures:** a folder with that file and a copy of every picture, to
+  move on a drive. Names that another system would not take, such as ones with
+  `:` or `?` on Windows, are changed in the copy.
+
+On the other computer, choose "Import library…" and pick the `.db` file. For an
+export with pictures that is all, and the pictures stay in the exported folder,
+so copy it to its lasting place first. For tags only, say where each of your old
+folders is now.
+
+Files are matched by their place in their folder, and then checked by their
+contents in the background, so a moved or renamed file is found too. A picture
+that is not there gets its tags back when it appears. Importing into a library
+that has pictures merges the two: tags are combined, this computer's ratings,
+stars and removed tags stay, and nothing is deleted. A copy of the library from
+before is kept as `backups/before-import.db`.
+
+It does not matter which system each computer runs. An export from an older
+version of the app is upgraded, and one from a newer version is refused.
+
 ## Tags in text files
 
 Downloaders can save a picture's tags in a text file beside it. When the app

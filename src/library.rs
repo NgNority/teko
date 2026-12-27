@@ -18,6 +18,7 @@
 mod backup;
 mod edit;
 mod path;
+mod portable;
 mod read;
 mod schema;
 #[cfg(test)]
@@ -35,6 +36,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 pub use edit::Edit;
 pub use path::RelativePath;
+pub use portable::{ExportedFile, Merged, UNVERIFIED};
 pub use read::Records;
 pub use types::{
     Alias, Category, ContentHash, FileRecord, Folder, FolderId, Implication, Kind, NewPicture,

@@ -23,7 +23,7 @@ mod index;
 mod query;
 mod sort;
 #[cfg(test)]
-mod speed;
+pub(crate) mod speed;
 #[cfg(test)]
 mod tests;
 

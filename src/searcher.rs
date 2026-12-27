@@ -14,6 +14,10 @@ use crate::indexer::Listing;
 use crate::library::{Library, PictureId};
 use crate::search::{Context, Index, Problem, Vocabulary, order_terms};
 
+/// With more pictures than this changed at once, and they are a good part of
+/// the library, the index is built anew.
+const MANY: usize = 20_000;
+
 /// Where to say that records of the library changed. Everything that writes to
 /// the library calls this once the change is made. Cheap to clone, and can be
 /// used from any thread. Calls that arrive close together are taken as one.
@@ -318,7 +322,11 @@ impl Worker {
                 }
                 news.pictures.sort_unstable();
                 news.pictures.dedup();
-                if !news.pictures.is_empty() {
+                if news.pictures.len() > MANY.max(index.len() / 5) {
+                    // As after importing a library: reading it all again is
+                    // much quicker than one picture at a time.
+                    *index = Index::build(library)?;
+                } else if !news.pictures.is_empty() {
                     index.refresh(library, &news.pictures)?;
                 }
                 news.tags || news.files || !news.pictures.is_empty()
