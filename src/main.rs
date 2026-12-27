@@ -7,8 +7,10 @@ mod cache;
 mod grid;
 mod loader;
 mod memory;
+mod preview;
 mod readout;
 mod scan;
+mod settings;
 mod stats;
 #[cfg(test)]
 mod testing;

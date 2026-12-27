@@ -14,8 +14,13 @@ cargo run --release -- <folder>
 Shows the JPEG, PNG, WebP and GIF files directly inside the folder (not its
 subfolders) as a grid, sorted by name. GIFs show their first frame for now.
 
+Each GIF also gets a small animated preview, ready for the grid to play later.
+It keeps the GIF's speed, at no more than 20 frames a second. To change that
+cap, drag or click "GIF previews up to" in the top bar, from 1 to 50. The
+previews are then made again.
+
 Each file gets a small thumbnail, made in the background and kept in the app's
-cache folder until the file changes. Your own files are only read. The cache is
+cache folder until the file changes, and so does each preview. Your own files are only read. The cache is
 in `booru-manager/thumbnails` inside:
 
 - macOS: `~/Library/Caches`
@@ -23,6 +28,12 @@ in `booru-manager/thumbnails` inside:
 - Windows: `%LOCALAPPDATA%`
 
 It can be deleted at any time, and is then made again.
+
+The frame cap is kept in `booru-manager/settings.txt` inside:
+
+- macOS: `~/Library/Application Support`
+- Linux: `$XDG_CONFIG_HOME`, or `~/.config`
+- Windows: `%APPDATA%`
 
 The line at the bottom shows the frame rate, the average and worst frame time
 and CPU time per frame, the memory the app is using and the memory in textures.

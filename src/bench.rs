@@ -11,6 +11,7 @@ use std::time::Instant;
 use crate::grid::Extent;
 use crate::loader::Progress;
 use crate::memory::megabytes;
+use crate::preview::is_gif;
 use crate::stats::{Summary, Timing};
 
 /// Seconds spent on the first screen before anything is recorded, while the
@@ -82,6 +83,8 @@ pub struct Setup {
     pub graphics: String,
     pub peak_memory: Option<u64>,
     pub thumbnails: Progress,
+    pub previews: Progress,
+    pub preview_fps: u8,
 }
 
 pub struct Bench {
@@ -272,8 +275,26 @@ fn write_summary(
         thumbnails.failed
     )?;
     match thumbnails.finished_after {
-        Some(time) => writeln!(text, "all thumbnails after: {:.1} s", time.as_secs_f32()),
-        None => writeln!(text, "all thumbnails after: not finished"),
+        Some(time) => writeln!(text, "all thumbnails after: {:.1} s", time.as_secs_f32())?,
+        None => writeln!(text, "all thumbnails after: not finished")?,
+    }
+    let previews = setup.previews;
+    if previews.total == 0 {
+        return Ok(());
+    }
+    writeln!(
+        text,
+        "GIF previews:         {} of {} ready: {} made, {} from the cache, {} failed, at up to {} fps",
+        previews.ready(),
+        previews.total,
+        previews.made,
+        previews.reused,
+        previews.failed,
+        setup.preview_fps
+    )?;
+    match previews.finished_after {
+        Some(time) => writeln!(text, "all previews after:   {:.1} s", time.as_secs_f32()),
+        None => writeln!(text, "all previews after:   not finished"),
     }
 }
 
@@ -296,11 +317,6 @@ fn offset(movement: Move, time: f32, length: f32, gifs_at: f32, extent: Extent) 
             end * there_and_back.clamp(0.0, 1.0)
         }
     }
-}
-
-pub fn is_gif(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("gif"))
 }
 
 /// The first row of the screenful that holds the most GIFs, or the top row if
@@ -418,6 +434,14 @@ mod tests {
                 failed: 1,
                 finished_after: Some(Duration::from_millis(2_500)),
             },
+            previews: Progress {
+                total: 8,
+                made: 7,
+                reused: 0,
+                failed: 0,
+                finished_after: None,
+            },
+            preview_fps: 20,
         });
         for line in [
             "files:     400, of which 8 GIFs",
@@ -425,6 +449,8 @@ mod tests {
             "peak memory:          123.4 MB",
             "400 of 400 ready: 300 made, 99 from the cache, 1 failed",
             "all thumbnails after: 2.5 s",
+            "7 of 8 ready: 7 made, 0 from the cache, 0 failed, at up to 20 fps",
+            "all previews after:   not finished",
             "75.0%",
         ] {
             assert!(summary.contains(line), "no {line:?} in\n{summary}");

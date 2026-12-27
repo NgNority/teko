@@ -1,11 +1,11 @@
-//! Thumbnails kept on disk, so that each is only made once.
+//! Thumbnails and GIF previews kept on disk, so that each is only made once.
 //!
 //! An entry is named after the path of its original, and records the size and
 //! modification time the original had. If either differs, the entry is made
 //! again in its place.
 
 use std::fs::{self, File, Metadata};
-use std::io::{self, Cursor, Read};
+use std::io::{self, BufReader, BufWriter, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
@@ -13,11 +13,14 @@ use std::time::UNIX_EPOCH;
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ImageFormat};
 
+use crate::preview;
 use crate::thumbnail::Result;
 
 /// Change the last byte when thumbnails are made or stored differently, so
 /// that the old ones are made again.
 const MAGIC: [u8; 4] = *b"BMT\x01";
+/// The same for previews.
+const PREVIEW_MAGIC: [u8; 4] = *b"BMA\x01";
 const HEADER: usize = MAGIC.len() + 8 + 8 + 4;
 const QUALITY: u8 = 90;
 
@@ -35,9 +38,9 @@ impl Stamp {
         Ok(Self::from(&fs::metadata(path)?))
     }
 
-    fn header(&self) -> [u8; HEADER] {
+    fn header(&self, magic: [u8; 4]) -> [u8; HEADER] {
         let mut header = [0; HEADER];
-        header[..4].copy_from_slice(&MAGIC);
+        header[..4].copy_from_slice(&magic);
         header[4..12].copy_from_slice(&self.length.to_le_bytes());
         header[12..20].copy_from_slice(&self.seconds.to_le_bytes());
         header[20..].copy_from_slice(&self.nanos.to_le_bytes());
@@ -78,18 +81,14 @@ impl Cache {
     /// Whether there is an entry for this version of `original`, without
     /// reading the picture.
     pub fn holds(&self, original: &Path, stamp: Stamp) -> bool {
-        let mut header = [0; HEADER];
-        File::open(self.entry(original))
-            .and_then(|mut file| file.read_exact(&mut header))
-            .is_ok()
-            && header == stamp.header()
+        open(&self.entry(original), &stamp.header(MAGIC)).is_some()
     }
 
     /// The thumbnail of this version of `original`, if there is one.
     pub fn load(&self, original: &Path, stamp: Stamp) -> Option<DynamicImage> {
         let data = fs::read(self.entry(original)).ok()?;
         let (header, picture) = data.split_at_checked(HEADER)?;
-        if header != stamp.header() {
+        if header != stamp.header(MAGIC) {
             return None;
         }
         image::load_from_memory(picture).ok()
@@ -97,7 +96,7 @@ impl Cache {
 
     /// Takes an 8 bit RGB or RGBA thumbnail.
     pub fn store(&self, original: &Path, stamp: Stamp, thumbnail: &DynamicImage) -> Result<()> {
-        let mut data = Cursor::new(stamp.header().to_vec());
+        let mut data = Cursor::new(stamp.header(MAGIC).to_vec());
         data.set_position(HEADER as u64);
         if thumbnail.color().has_alpha() {
             // JPEG has no alpha. QOI keeps it, and is quick to read.
@@ -105,20 +104,51 @@ impl Cache {
         } else {
             thumbnail.write_with_encoder(JpegEncoder::new_with_quality(&mut data, QUALITY))?;
         }
+        replace(&self.entry(original), |file| {
+            Ok(file.write_all(data.get_ref())?)
+        })
+    }
 
-        let entry = self.entry(original);
-        let folder = entry.parent().ok_or("a cache entry without a folder")?;
-        fs::create_dir_all(folder)?;
-        // Written under another name and then renamed, so that a reader never
-        // sees half an entry.
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let part = entry.with_extension(format!("{}-{number}.part", std::process::id()));
-        let written = fs::write(&part, data.into_inner()).and_then(|()| fs::rename(&part, &entry));
-        if written.is_err() {
-            let _ = fs::remove_file(&part);
-        }
-        Ok(written?)
+    /// Whether there is a preview of this version of `original` made with the
+    /// frame cap `fps`.
+    pub fn holds_preview(&self, original: &Path, stamp: Stamp, fps: u8) -> bool {
+        open(&self.preview_entry(original), &preview_header(stamp, fps)).is_some()
+    }
+
+    /// The preview of this version of `original` made with the frame cap `fps`,
+    /// if there is one.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the grid does not play them yet")
+    )]
+    pub fn preview(
+        &self,
+        original: &Path,
+        stamp: Stamp,
+        fps: u8,
+    ) -> Option<preview::Reader<BufReader<File>>> {
+        let file = open(&self.preview_entry(original), &preview_header(stamp, fps))?;
+        preview::Reader::new(BufReader::new(file)).ok()
+    }
+
+    /// Keeps what `write` writes as the preview of this version of `original`
+    /// made with the frame cap `fps`, unless it fails. It replaces the preview
+    /// made with another cap.
+    pub fn store_preview(
+        &self,
+        original: &Path,
+        stamp: Stamp,
+        fps: u8,
+        write: impl FnOnce(&mut BufWriter<File>) -> Result<()>,
+    ) -> Result<()> {
+        replace(&self.preview_entry(original), |file| {
+            file.write_all(&preview_header(stamp, fps))?;
+            write(file)
+        })
+    }
+
+    fn preview_entry(&self, original: &Path) -> PathBuf {
+        self.entry(original).with_extension("anim")
     }
 
     /// Where the entry for `original` is kept.
@@ -130,6 +160,45 @@ impl Cache {
         // Spread over 256 folders, so that none gets very large.
         self.folder.join(&name[..2]).join(name)
     }
+}
+
+/// The file at `entry`, read up to the end of its header, if the header is
+/// the expected one.
+fn open(entry: &Path, expected: &[u8]) -> Option<File> {
+    let mut file = File::open(entry).ok()?;
+    let mut header = vec![0; expected.len()];
+    file.read_exact(&mut header).ok()?;
+    (header == expected).then_some(file)
+}
+
+/// A preview also records the frame cap it was made with.
+fn preview_header(stamp: Stamp, fps: u8) -> [u8; HEADER + 1] {
+    let mut header = [fps; HEADER + 1];
+    header[..HEADER].copy_from_slice(&stamp.header(PREVIEW_MAGIC));
+    header
+}
+
+/// Writes a new file at `entry`. It is written under another name and then
+/// renamed, so that a reader never sees half an entry.
+fn replace(entry: &Path, write: impl FnOnce(&mut BufWriter<File>) -> Result<()>) -> Result<()> {
+    let folder = entry.parent().ok_or("a cache entry without a folder")?;
+    fs::create_dir_all(folder)?;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let part = entry.with_extension(format!("{}-{number}.part", std::process::id()));
+    let written = File::create(&part)
+        .map_err(Into::into)
+        .and_then(|file| {
+            let mut file = BufWriter::new(file);
+            write(&mut file)?;
+            file.flush()?;
+            Ok(())
+        })
+        .and_then(|()| Ok(fs::rename(&part, entry)?));
+    if written.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    written
 }
 
 /// 128 bit FNV-1a. The names have to stay the same from one build of the app to
@@ -201,5 +270,36 @@ mod tests {
             .store(&original, stamp, &DynamicImage::ImageRgba8(pixels.clone()))
             .unwrap();
         assert_eq!(cache.load(&original, stamp).unwrap().to_rgba8(), pixels);
+    }
+
+    #[test]
+    fn a_preview_is_kept_only_if_it_was_written_whole() {
+        let dir = TempDir::new("cache-preview");
+        let cache = Cache::new(dir.path().join("cache"));
+        let original = dir.path().join("original.gif");
+        fs::write(&original, b"x").unwrap();
+        let stamp = Stamp::of(&original).unwrap();
+
+        let failed = cache.store_preview(&original, stamp, 20, |_| Err("stopped".into()));
+        assert!(failed.is_err());
+        assert!(!cache.holds_preview(&original, stamp, 20));
+        let left = fs::read_dir(cache.entry(&original).parent().unwrap()).unwrap();
+        assert_eq!(left.count(), 0);
+
+        // One frame of one transparent pixel.
+        let preview = |file: &mut BufWriter<File>| -> Result<()> {
+            file.write_all(&[1, 0, 1, 0, 1, 0, 0, 0])?;
+            Ok(())
+        };
+        cache.store_preview(&original, stamp, 20, preview).unwrap();
+        assert!(cache.holds_preview(&original, stamp, 20));
+        assert_eq!(cache.preview(&original, stamp, 20).unwrap().frames, 1);
+        // One made with another cap is not used.
+        assert!(!cache.holds_preview(&original, stamp, 30));
+        assert!(cache.preview(&original, stamp, 30).is_none());
+        // It is kept apart from the thumbnail.
+        assert!(!cache.holds(&original, stamp));
+        let changed = Stamp { length: 2, ..stamp };
+        assert!(cache.preview(&original, changed, 20).is_none());
     }
 }

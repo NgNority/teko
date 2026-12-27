@@ -174,7 +174,7 @@ pub struct Room<'a> {
 }
 
 impl Gate {
-    fn enter(&self, bytes: u64) -> Room<'_> {
+    pub fn enter(&self, bytes: u64) -> Room<'_> {
         let mut used = self
             .used
             .lock()

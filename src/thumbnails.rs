@@ -56,8 +56,13 @@ pub struct Thumbnails {
 }
 
 impl Thumbnails {
-    pub fn start(files: Arc<[PathBuf]>, cache: Option<PathBuf>, ctx: egui::Context) -> Self {
-        Self::new(Loader::start(files, cache, ctx), BUDGET)
+    pub fn start(
+        files: Arc<[PathBuf]>,
+        cache: Option<PathBuf>,
+        preview_fps: u8,
+        ctx: egui::Context,
+    ) -> Self {
+        Self::new(Loader::start(files, cache, preview_fps, ctx), BUDGET)
     }
 
     fn new(loader: Loader, budget: u64) -> Self {
@@ -82,6 +87,14 @@ impl Thumbnails {
 
     pub fn progress(&self) -> Progress {
         self.loader.progress()
+    }
+
+    pub fn previews(&self) -> Progress {
+        self.loader.previews()
+    }
+
+    pub fn set_preview_fps(&self, fps: u8) {
+        self.loader.set_preview_fps(fps);
     }
 
     /// Call once a frame with what is on screen. `count` is the number of
@@ -290,7 +303,7 @@ mod tests {
         let ctx = egui::Context::default();
         let one = texture_bytes([64, 64]);
         // Room for ten thumbnails of the smallest size.
-        let loader = Loader::start(Arc::clone(&files), None, ctx.clone());
+        let loader = Loader::start(Arc::clone(&files), None, 20, ctx.clone());
         let mut thumbnails = Thumbnails::new(loader, 10 * one);
 
         let mut show = |visible: Range<usize>| {

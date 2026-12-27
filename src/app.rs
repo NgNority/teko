@@ -6,12 +6,14 @@ use std::time::Instant;
 
 use eframe::egui;
 
-use crate::bench::{Bench, Setup, Step, is_gif};
+use crate::bench::{Bench, Setup, Step};
 use crate::cache::Cache;
 use crate::grid::{CELL_SIZES, Grid};
 use crate::memory;
+use crate::preview::{FPS, is_gif};
 use crate::readout::Readout;
 use crate::scan::Scan;
+use crate::settings::Settings;
 use crate::stats::{Clock, Timing};
 use crate::thumbnails::{Picture, Thumbnails};
 
@@ -30,6 +32,9 @@ pub struct BooruManager {
     clock: Clock,
     readout: Readout,
     bench: Option<Bench>,
+    settings: Settings,
+    /// Where the settings are kept. `None` if the system has no such folder.
+    settings_file: Option<PathBuf>,
 }
 
 impl BooruManager {
@@ -42,13 +47,32 @@ impl BooruManager {
             }
             None => Folder::None,
         };
+        let settings_file = Settings::default_file();
+        let settings = settings_file
+            .as_deref()
+            .map(Settings::load)
+            .unwrap_or_default();
         Self {
+            settings,
+            settings_file,
             path,
             folder,
             grid: Grid::default(),
             clock: Clock::default(),
             readout: Readout::default(),
             bench: bench.map(Bench::new),
+        }
+    }
+
+    /// Puts a changed setting to use, and keeps it.
+    fn apply_settings(&self) {
+        if let Folder::Listed(_, thumbnails) = &self.folder {
+            thumbnails.set_preview_fps(self.settings.preview_fps);
+        }
+        if let Some(file) = &self.settings_file
+            && let Err(error) = self.settings.save(file)
+        {
+            eprintln!("could not save {}: {error}", file.display());
         }
     }
 
@@ -87,6 +111,8 @@ impl BooruManager {
                             cell: self.grid.cell,
                             graphics: graphics(frame),
                             thumbnails: thumbnails.progress(),
+                            previews: thumbnails.previews(),
+                            preview_fps: self.settings.preview_fps,
                             peak_memory: memory::process().map(|memory| memory.peak),
                         })
                     }
@@ -124,6 +150,7 @@ impl eframe::App for BooruManager {
                     let thumbnails = Thumbnails::start(
                         Arc::clone(&files),
                         Cache::default_folder(),
+                        self.settings.preview_fps,
                         ui.ctx().clone(),
                     );
                     Folder::Listed(files, thumbnails)
@@ -137,12 +164,26 @@ impl eframe::App for BooruManager {
 
         let path = self.path.as_deref().unwrap_or(Path::new("")).display();
 
+        // Applied after the bar, which borrows what this needs.
+        let mut chosen = false;
         egui::Panel::top("bar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 // The benchmark keeps the size it started with.
                 let slider = egui::Slider::new(&mut self.grid.cell, CELL_SIZES).show_value(false);
                 ui.add_enabled(self.bench.is_none(), slider);
                 ui.label("Size");
+                ui.separator();
+                ui.label("GIF previews up to");
+                let value = egui::DragValue::new(&mut self.settings.preview_fps)
+                    .range(FPS)
+                    .speed(0.2)
+                    .suffix(" fps")
+                    // Not while typing, or "30" would pass through 3.
+                    .update_while_editing(false);
+                let response = ui.add_enabled(self.bench.is_none(), value);
+                // Once chosen, not at every step of a drag, because each new
+                // value makes the previews again.
+                chosen = response.drag_stopped() || (response.changed() && !response.dragged());
                 ui.separator();
                 let status = match &self.folder {
                     Folder::None | Folder::Failed(_) => String::new(),
@@ -152,12 +193,18 @@ impl eframe::App for BooruManager {
                             1 => "1 file".to_owned(),
                             count => format!("{count} files"),
                         };
-                        let progress = thumbnails.progress();
+                        let (progress, previews) = (thumbnails.progress(), thumbnails.previews());
                         if progress.ready() < progress.total {
                             format!(
                                 "{files}, {} of {} thumbnails ready",
                                 progress.ready(),
                                 progress.total
+                            )
+                        } else if previews.ready() < previews.total {
+                            format!(
+                                "{files}, {} of {} GIF previews ready",
+                                previews.ready(),
+                                previews.total
                             )
                         } else {
                             files
@@ -168,6 +215,10 @@ impl eframe::App for BooruManager {
                 ui.add(egui::Label::new(path.to_string()).truncate());
             });
         });
+
+        if chosen {
+            self.apply_settings();
+        }
 
         egui::Panel::bottom("readout").show(ui, |ui| {
             let text = self.readout.text(now, textures);
