@@ -688,3 +688,20 @@ fn a_name_that_is_not_text_is_kept_exactly() {
     assert_eq!(library.folders().unwrap()[0].path, folder_path);
     assert_eq!(library.files().unwrap()[0].path, path);
 }
+
+#[test]
+fn a_new_library_can_be_opened_by_several_threads_at_once() {
+    let dir = TempDir::new("open-at-once");
+    for round in 0..50 {
+        let file = dir.path().join(format!("{round}.db"));
+        let start = std::sync::Barrier::new(6);
+        std::thread::scope(|scope| {
+            for _ in 0..6 {
+                scope.spawn(|| {
+                    start.wait();
+                    Library::open(&file).unwrap();
+                });
+            }
+        });
+    }
+}

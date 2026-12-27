@@ -1,0 +1,485 @@
+//! What can be done to a set of pictures by hand, and taken back.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use crate::library::{
+    Category, Edit, Folder, Library, PictureId, Rating, Records, RelativePath, Result, Source, Tag,
+    TagId, Tagging,
+};
+
+use super::typed::Wanted;
+
+/// The most actions that can be undone.
+const HISTORY: usize = 200;
+
+/// One action on a set of pictures.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    Add(Vec<Wanted>),
+    Remove(TagId),
+    /// Gives them all this rating. If they all have it already, takes it off.
+    Rating(Rating),
+    /// The same for stars, from 1 to 5.
+    Stars(u8),
+    /// Makes them all favourites. If they all are, none are.
+    Favorite,
+}
+
+/// One thing an action changed, with what it was before and after.
+#[derive(Debug)]
+enum Step {
+    Tag {
+        picture: PictureId,
+        tag: TagId,
+        before: Option<Tagging>,
+        after: Option<Tagging>,
+    },
+    Category {
+        tag: TagId,
+        before: Category,
+        after: Category,
+    },
+    Rating {
+        picture: PictureId,
+        before: (Option<Rating>, Option<Source>),
+        after: (Option<Rating>, Option<Source>),
+    },
+    Stars {
+        picture: PictureId,
+        before: u8,
+        after: u8,
+    },
+    Favorite {
+        picture: PictureId,
+        before: bool,
+        after: bool,
+    },
+}
+
+#[derive(Debug)]
+struct Action {
+    /// Says what it did, as "Added long_hair to 100 pictures".
+    label: String,
+    steps: Vec<Step>,
+}
+
+/// What was written, for whoever keeps a copy of the library.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Written {
+    /// Whose tags, rating, stars or favourite changed.
+    pub pictures: Vec<PictureId>,
+    /// Whether a tag's category changed.
+    pub categories: bool,
+    /// What was done, for the user.
+    pub message: String,
+}
+
+/// The actions of this run, to undo and redo.
+#[derive(Default)]
+pub struct History {
+    done: Vec<Action>,
+    undone: Vec<Action>,
+}
+
+impl History {
+    /// Does `change` to all of `pictures` as one action. An action that changes
+    /// nothing is not remembered.
+    pub fn apply(
+        &mut self,
+        library: &mut Library,
+        change: &Change,
+        pictures: &[PictureId],
+    ) -> Result<Written> {
+        if pictures.is_empty() {
+            return Ok(Written::default());
+        }
+        let action = library.edit(|edit| make(edit, change, pictures))?;
+        let written = written(&action.steps, action.label.clone());
+        if !action.steps.is_empty() {
+            self.undone.clear();
+            self.done.push(action);
+            if self.done.len() > HISTORY {
+                self.done.remove(0);
+            }
+        }
+        Ok(written)
+    }
+
+    pub fn undo(&mut self, library: &mut Library) -> Result<Written> {
+        let Some(action) = self.done.last() else {
+            return Ok(Written::default());
+        };
+        library.edit(|edit| {
+            for step in action.steps.iter().rev() {
+                put(edit, step, false)?;
+            }
+            Ok(())
+        })?;
+        let written = written(&action.steps, format!("Undone: {}", action.label));
+        self.undone.extend(self.done.pop());
+        Ok(written)
+    }
+
+    pub fn redo(&mut self, library: &mut Library) -> Result<Written> {
+        let Some(action) = self.undone.last() else {
+            return Ok(Written::default());
+        };
+        library.edit(|edit| {
+            for step in &action.steps {
+                put(edit, step, true)?;
+            }
+            Ok(())
+        })?;
+        let written = written(&action.steps, action.label.clone());
+        self.done.extend(self.undone.pop());
+        Ok(written)
+    }
+
+    /// What [`Self::undo`] would take back.
+    pub fn undoes(&self) -> Option<&str> {
+        self.done.last().map(|action| action.label.as_str())
+    }
+
+    /// What [`Self::redo`] would do again.
+    pub fn redoes(&self) -> Option<&str> {
+        self.undone.last().map(|action| action.label.as_str())
+    }
+}
+
+/// Writes what a step changed, as it was after or before.
+fn put(edit: &Edit, step: &Step, after: bool) -> Result<()> {
+    match step {
+        Step::Tag {
+            picture,
+            tag,
+            before,
+            after: then,
+        } => edit.restore_tag(*picture, *tag, if after { then } else { before }.as_ref()),
+        Step::Category {
+            tag,
+            before,
+            after: then,
+        } => {
+            edit.set_category(*tag, if after { *then } else { *before })?;
+            Ok(())
+        }
+        Step::Rating {
+            picture,
+            before,
+            after: then,
+        } => {
+            let (rating, by) = if after { then } else { before };
+            edit.restore_rating(*picture, *rating, by.as_ref())
+        }
+        Step::Stars {
+            picture,
+            before,
+            after: then,
+        } => edit.set_stars(*picture, if after { *then } else { *before }),
+        Step::Favorite {
+            picture,
+            before,
+            after: then,
+        } => edit.set_favorite(*picture, if after { *then } else { *before }),
+    }
+}
+
+fn written(steps: &[Step], message: String) -> Written {
+    let mut seen = HashSet::new();
+    let mut written = Written {
+        message,
+        ..Written::default()
+    };
+    for step in steps {
+        match step {
+            Step::Category { .. } => written.categories = true,
+            Step::Tag { picture, .. }
+            | Step::Rating { picture, .. }
+            | Step::Stars { picture, .. }
+            | Step::Favorite { picture, .. } => {
+                if seen.insert(*picture) {
+                    written.pictures.push(*picture);
+                }
+            }
+        }
+    }
+    written
+}
+
+fn make(edit: &Edit, change: &Change, pictures: &[PictureId]) -> Result<Action> {
+    let mut steps = Vec::new();
+    let label = match change {
+        Change::Add(wanted) => {
+            let mut names = Vec::with_capacity(wanted.len());
+            for wanted in wanted {
+                let tag = tag_wanted(edit, wanted, &mut steps)?;
+                names.push(tag.name);
+                for &picture in pictures {
+                    let before = edit.add_tag(picture, tag.id, &Source::Hand, 1.0)?;
+                    tag_step(edit, picture, tag.id, before, &mut steps)?;
+                }
+            }
+            format!("Added {} to", names.join(", "))
+        }
+        Change::Remove(tag) => {
+            let name = edit.tag(*tag)?.map(|tag| tag.name).unwrap_or_default();
+            for &picture in pictures {
+                let before = edit.remove_tag(picture, *tag)?;
+                tag_step(edit, picture, *tag, before, &mut steps)?;
+            }
+            format!("Removed {name} from")
+        }
+        Change::Rating(rating) => {
+            let all = read_all(edit, pictures)?;
+            let clear = all.iter().all(|picture| picture.rating == Some(*rating));
+            let to = (!clear).then_some(*rating);
+            for picture in all {
+                if picture.rating == to {
+                    continue;
+                }
+                let before = edit.set_rating(picture.id, to, &Source::Hand)?;
+                steps.push(Step::Rating {
+                    picture: picture.id,
+                    before,
+                    after: (to, Some(Source::Hand)),
+                });
+            }
+            match to {
+                Some(rating) => format!("Rated {}:", rating_name(rating)),
+                None => "Took the rating off".to_owned(),
+            }
+        }
+        Change::Stars(stars) => {
+            let all = read_all(edit, pictures)?;
+            let clear = all.iter().all(|picture| picture.stars == *stars);
+            let to = if clear { 0 } else { *stars };
+            for picture in all {
+                if picture.stars != to {
+                    edit.set_stars(picture.id, to)?;
+                    steps.push(Step::Stars {
+                        picture: picture.id,
+                        before: picture.stars,
+                        after: to,
+                    });
+                }
+            }
+            match to {
+                0 => "Took the stars off".to_owned(),
+                1 => "Gave 1 star to".to_owned(),
+                _ => format!("Gave {to} stars to"),
+            }
+        }
+        Change::Favorite => {
+            let all = read_all(edit, pictures)?;
+            let to = !all.iter().all(|picture| picture.favorite);
+            for picture in all {
+                if picture.favorite != to {
+                    edit.set_favorite(picture.id, to)?;
+                    steps.push(Step::Favorite {
+                        picture: picture.id,
+                        before: picture.favorite,
+                        after: to,
+                    });
+                }
+            }
+            if to {
+                "Made favorites of".to_owned()
+            } else {
+                "Removed from favorites:".to_owned()
+            }
+        }
+    };
+    let count = written(&steps, String::new()).pictures.len();
+    let label = match count {
+        0 => "Nothing to change".to_owned(),
+        1 => format!("{label} 1 picture"),
+        count => format!("{label} {count} pictures"),
+    };
+    Ok(Action { label, steps })
+}
+
+/// The tag asked for, made if need be. A category typed for a tag that no
+/// picture has is given to it, so that a slip can be put right.
+fn tag_wanted(edit: &Edit, wanted: &Wanted, steps: &mut Vec<Step>) -> Result<Tag> {
+    let id = edit.tag_for(&wanted.name, wanted.category.unwrap_or(Category::General))?;
+    let Some(mut tag) = edit.tag(id)? else {
+        unreachable!("the tag was just found or made");
+    };
+    if let Some(category) = wanted.category
+        && category != tag.category
+        && !edit.tag_in_use(id)?
+    {
+        let before = edit.set_category(id, category)?;
+        steps.push(Step::Category {
+            tag: id,
+            before,
+            after: category,
+        });
+        tag.category = category;
+    }
+    Ok(tag)
+}
+
+/// Remembers what became of a tag on a picture, if anything did.
+fn tag_step(
+    edit: &Edit,
+    picture: PictureId,
+    tag: TagId,
+    before: Option<Tagging>,
+    steps: &mut Vec<Step>,
+) -> Result<()> {
+    let after = edit.tagging(picture, tag)?;
+    if before != after {
+        steps.push(Step::Tag {
+            picture,
+            tag,
+            before,
+            after,
+        });
+    }
+    Ok(())
+}
+
+fn read_all(edit: &Edit, pictures: &[PictureId]) -> Result<Vec<crate::library::Picture>> {
+    let mut all = Vec::with_capacity(pictures.len());
+    for &picture in pictures {
+        all.extend(edit.picture(picture)?);
+    }
+    Ok(all)
+}
+
+pub fn rating_name(rating: Rating) -> &'static str {
+    match rating {
+        Rating::General => "general",
+        Rating::Sensitive => "sensitive",
+        Rating::Questionable => "questionable",
+        Rating::Explicit => "explicit",
+    }
+}
+
+/// Finds the picture in each file, by the added folder it is in.
+pub struct Places {
+    /// Those inside others first.
+    folders: Vec<Folder>,
+}
+
+impl Places {
+    pub fn read(records: &impl Records) -> Result<Self> {
+        let mut folders = records.folders()?;
+        folders.sort_by_key(|folder| std::cmp::Reverse(folder.path.as_os_str().len()));
+        Ok(Self { folders })
+    }
+
+    /// `None` for a file that has not been recorded yet.
+    pub fn picture(&self, records: &impl Records, file: &Path) -> Result<Option<PictureId>> {
+        for folder in &self.folders {
+            if let Ok(inside) = file.strip_prefix(&folder.path)
+                && let Some(path) = RelativePath::new(inside)
+                && let Some(picture) = records.picture_at(folder.id, &path)?
+            {
+                return Ok(Some(picture));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// The pictures in these files, each once, and how many of the files have not
+/// been recorded yet.
+pub fn pictures_in<'a>(
+    records: &impl Records,
+    files: impl Iterator<Item = &'a PathBuf>,
+) -> Result<(Vec<PictureId>, usize)> {
+    let places = Places::read(records)?;
+    let (mut pictures, mut seen, mut unknown) = (Vec::new(), HashSet::new(), 0);
+    for file in files {
+        match places.picture(records, file)? {
+            Some(picture) => {
+                if seen.insert(picture) {
+                    pictures.push(picture);
+                }
+            }
+            None => unknown += 1,
+        }
+    }
+    Ok((pictures, unknown))
+}
+
+/// What a set of pictures has, to show in the panel.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Summary {
+    pub pictures: usize,
+    /// Files not in the library yet, which cannot be tagged.
+    pub unknown: usize,
+    /// Every tag any of them has, with how many have it. By category, then
+    /// name.
+    pub tags: Vec<(Tag, usize)>,
+    /// The rating they all have. `None` if they differ.
+    pub rating: Option<Option<Rating>>,
+    /// The stars they all have. `None` if they differ.
+    pub stars: Option<u8>,
+    pub favorites: usize,
+}
+
+/// The order categories are shown in.
+pub const CATEGORIES: [Category; 5] = [
+    Category::Artist,
+    Category::Series,
+    Category::Character,
+    Category::General,
+    Category::Meta,
+];
+
+pub fn summarize<'a>(
+    records: &impl Records,
+    files: impl Iterator<Item = &'a PathBuf>,
+) -> Result<Summary> {
+    let (pictures, unknown) = pictures_in(records, files)?;
+    let mut summary = Summary {
+        unknown,
+        ..Summary::default()
+    };
+    let mut counts = std::collections::HashMap::new();
+    for id in pictures {
+        let Some(picture) = records.picture(id)? else {
+            continue;
+        };
+        if summary.pictures == 0 {
+            summary.rating = Some(picture.rating);
+            summary.stars = Some(picture.stars);
+        }
+        summary.pictures += 1;
+        summary.rating = summary.rating.filter(|&rating| rating == picture.rating);
+        summary.stars = summary.stars.filter(|&stars| stars == picture.stars);
+        summary.favorites += usize::from(picture.favorite);
+        for on in records.tags_of(id)? {
+            counts.entry(on.tag.id).or_insert((on.tag, 0)).1 += 1;
+        }
+    }
+    summary.tags = counts.into_values().collect();
+    summary.tags.sort_by(|(a, _), (b, _)| {
+        let place = |tag: &Tag| CATEGORIES.iter().position(|&c| c == tag.category);
+        (place(a), &a.name).cmp(&(place(b), &b.name))
+    });
+    Ok(summary)
+}
+
+/// The next file after `from` whose picture has no tags, going round to the
+/// start.
+pub fn next_untagged(
+    records: &impl Records,
+    files: &[PathBuf],
+    from: usize,
+) -> Result<Option<usize>> {
+    let places = Places::read(records)?;
+    let after = (from + 1).min(files.len());
+    for index in (after..files.len()).chain(0..from.min(files.len())) {
+        if let Some(picture) = places.picture(records, &files[index])?
+            && records.tags_of(picture)?.is_empty()
+        {
+            return Ok(Some(index));
+        }
+    }
+    Ok(None)
+}

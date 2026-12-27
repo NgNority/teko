@@ -32,8 +32,6 @@ impl Changes {
     /// Tags were renamed, deleted or moved to another category, or aliases or
     /// implications changed. After a merge, also call [`Self::pictures`] with
     /// those that were retagged.
-    // Nothing in the window edits tags yet.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn tags(&self) {
         self.send(Command::Tags);
     }

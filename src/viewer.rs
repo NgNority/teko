@@ -210,7 +210,8 @@ impl Viewer {
         true
     }
 
-    fn go(&mut self, index: usize) {
+    /// Shows another file.
+    pub fn go(&mut self, index: usize) {
         if index != self.index && index < self.files.len() {
             self.index = index;
             self.placing = Placing::default();

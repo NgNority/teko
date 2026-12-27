@@ -104,6 +104,11 @@ impl SearchBar {
         self.searcher.changes()
     }
 
+    /// The tags to suggest.
+    pub fn vocabulary(&self) -> Arc<Vocabulary> {
+        self.searcher.vocabulary()
+    }
+
     /// The files the grid can show.
     pub fn listing(&mut self, listing: Arc<Listing>) {
         self.searcher.listing(Arc::clone(&listing));

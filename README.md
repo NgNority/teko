@@ -60,6 +60,35 @@ and a double click switches between fitted and actual size. Drag, or scroll
 with two fingers on a trackpad, to move around. GIFs play at full size and at
 their own speed.
 
+### Tagging
+
+The panel at the side shows the tags, rating, stars and favorite of the selected
+pictures, or of the one shown large. "Tags" in the top bar hides it. What you do
+there applies to all of them at once, and one undo takes it back.
+
+Type in the box and press Enter to add tags, separated by spaces. A new tag can
+be given a category as you type it, as in `artist:name`, `character:name`,
+`series:name` or `meta:name`; `art:`, `char:`, `copy:` and `copyright:` work too.
+Tags you already have are suggested as you type: Tab takes the first, or pick one
+with the up and down arrows and press Enter. A tag that pictures already have
+keeps its category. Each tag in the list has a
+button to remove it. A tag that only some of the pictures have shows how many,
+with a button to add it to the rest.
+
+| Keys | Does |
+| --- | --- |
+| T | type tags; Esc leaves the box |
+| G, S, Q, E | rate general, sensitive, questionable or explicit |
+| Cmd or Ctrl + 1 to 5 | give stars |
+| H | make favorites |
+| N | go to the next picture without tags |
+| Cmd or Ctrl + Enter, in the box | add what is typed and go on to the next one without tags |
+| Cmd or Ctrl + Z | undo |
+| Cmd or Ctrl + Shift + Z, or Ctrl + Y | redo |
+
+The same rating, stars or favorite again takes it off. These keys work while the
+panel is shown. Undo lasts until the app is closed.
+
 ### GIFs in the grid
 
 GIFs move in the grid. "moving at once" in the top bar limits how many do, 100

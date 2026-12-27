@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 use super::path::from_value;
 use super::{
     Alias, ContentHash, Edit, FileRecord, Folder, FolderId, Implication, Library, Picture,
-    PictureId, PictureTag, Result, Tag, TagId, Tagging, tag_name,
+    PictureId, PictureTag, RelativePath, Result, Tag, TagId, Tagging, tag_name,
 };
 
 mod sealed {
@@ -65,6 +65,14 @@ pub trait Records: sealed::Database {
     fn files_in(&self, folder: FolderId) -> Result<Vec<FileRecord>> {
         let query = format!("{FILES} WHERE folder_id = ?1 ORDER BY path");
         all(self.database(), &query, [folder], file)
+    }
+
+    /// The picture in the file at `path` in `folder`, if it has been recorded.
+    fn picture_at(&self, folder: FolderId, path: &RelativePath) -> Result<Option<PictureId>> {
+        let query = "SELECT picture_id FROM files WHERE folder_id = ?1 AND path = ?2";
+        one(self.database(), query, params![folder, path], |row| {
+            row.get(0)
+        })
     }
 
     /// The files with this picture's contents.
@@ -138,6 +146,12 @@ pub trait Records: sealed::Database {
                 removed: row.get(2)?,
             })
         })
+    }
+
+    /// Whether any picture has the tag.
+    fn tag_in_use(&self, tag: TagId) -> Result<bool> {
+        let query = "SELECT 1 FROM picture_tags WHERE tag_id = ?1 AND NOT removed LIMIT 1";
+        Ok(one(self.database(), query, [tag], |_| Ok(()))?.is_some())
     }
 
     /// Calls `each` with every tag every picture has, ordered by picture. For

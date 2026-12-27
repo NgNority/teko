@@ -88,14 +88,16 @@ pub const MIGRATIONS: &[&str] = &[
 /// How many migrations the database has had: 0 for a new one. Refuses a file
 /// that is not ours, or is from a newer version.
 pub fn version(db: &Connection, migrations: &[&str]) -> Result<u32> {
-    let id: i32 = db.query_row("PRAGMA application_id", [], |row| row.get(0))?;
-    let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if id != APPLICATION_ID {
-        let tables: u32 =
-            db.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
-        if id != 0 || version != 0 || tables != 0 {
-            return Err(Error::NotALibrary);
-        }
+    // Read as one statement, so that all three are from the same moment even if
+    // another copy of the app is making the library just then.
+    let (id, version, tables): (i32, u32, u32) = db.query_row(
+        "SELECT (SELECT * FROM pragma_application_id), (SELECT * FROM pragma_user_version), \
+         (SELECT count(*) FROM sqlite_schema)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    if id != APPLICATION_ID && (id != 0 || version != 0 || tables != 0) {
+        return Err(Error::NotALibrary);
     }
     let supported = migrations.len() as u32;
     if version > supported {

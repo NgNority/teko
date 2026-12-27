@@ -28,6 +28,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, TransactionBehavior};
@@ -42,6 +43,10 @@ pub use types::{
 
 /// How long a write waits for another connection to finish its own.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Held while a library is opened. Making or upgrading one takes several steps,
+/// and at first launch the app's threads all want it at once. Another of them
+/// would see it half made, or be turned away without waiting.
+static OPENING: Mutex<()> = Mutex::new(());
 
 #[derive(Debug)]
 pub enum Error {
@@ -122,6 +127,8 @@ impl Library {
     }
 
     fn open_with(file: &Path, migrations: &[&str]) -> Result<Self> {
+        // It guards no data, so a panic elsewhere does not spoil it.
+        let _opening = OPENING.lock().unwrap_or_else(|poison| poison.into_inner());
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder)?;
         }

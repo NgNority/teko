@@ -7,6 +7,8 @@ pub struct Selection {
     chosen: BTreeSet<usize>,
     /// The file the arrow keys move from and Enter opens.
     cursor: Option<usize>,
+    /// Goes up whenever which files are selected may have changed.
+    revision: u64,
     /// The other end of a Shift selection.
     anchor: Option<usize>,
 }
@@ -20,12 +22,23 @@ impl Selection {
         self.chosen.len()
     }
 
+    /// The selected files, in the order of the list.
+    pub fn chosen(&self) -> impl Iterator<Item = usize> + '_ {
+        self.chosen.iter().copied()
+    }
+
+    /// Differs from before if the selection may have changed.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn cursor(&self) -> Option<usize> {
         self.cursor
     }
 
     /// Selects `index` and nothing else.
     pub fn only(&mut self, index: usize) {
+        self.revision += 1;
         self.chosen = BTreeSet::from([index]);
         self.cursor = Some(index);
         self.anchor = Some(index);
@@ -33,6 +46,7 @@ impl Selection {
 
     /// Adds `index`, or takes it out if it is in.
     pub fn toggle(&mut self, index: usize) {
+        self.revision += 1;
         if !self.chosen.remove(&index) {
             self.chosen.insert(index);
         }
@@ -43,6 +57,7 @@ impl Selection {
     /// Selects from where the selection started to `index`. With `keep`, what
     /// was selected stays.
     pub fn extend(&mut self, index: usize, keep: bool) {
+        self.revision += 1;
         let anchor = self.anchor.unwrap_or(index);
         if !keep {
             self.chosen.clear();
@@ -54,12 +69,14 @@ impl Selection {
 
     /// Selects the first `count` files.
     pub fn all(&mut self, count: usize) {
+        self.revision += 1;
         self.chosen = (0..count).collect();
     }
 
     /// The list of files changed. `moved` says where each is now, if it is
     /// still in it.
     pub fn remap(&mut self, moved: impl Fn(usize) -> Option<usize>) {
+        self.revision += 1;
         self.chosen = self
             .chosen
             .iter()
@@ -70,6 +87,7 @@ impl Selection {
     }
 
     pub fn clear(&mut self) {
+        self.revision += 1;
         self.chosen.clear();
         self.anchor = self.cursor;
     }
@@ -103,7 +121,7 @@ mod tests {
     use super::*;
 
     fn chosen(selection: &Selection) -> Vec<usize> {
-        selection.chosen.iter().copied().collect()
+        selection.chosen().collect()
     }
 
     #[test]

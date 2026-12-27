@@ -23,6 +23,7 @@ use crate::searcher::Results;
 use crate::selection::Selection;
 use crate::settings::{MOVING, Settings};
 use crate::stats::{Clock, Timing};
+use crate::tagging::{Panel, Targets};
 use crate::thumbnails::{Picture, Thumbnails};
 use crate::viewer::Viewer;
 
@@ -45,6 +46,8 @@ pub struct BooruManager {
     folder: Folder,
     /// The library's folders. `None` in a benchmark.
     folders: Option<Folders>,
+    /// The tags of what is selected. `None` in a benchmark.
+    tagging: Option<Panel>,
     /// `None` in a benchmark.
     search: Option<SearchBar>,
     /// What a search found, shown in place of all the files. The grid, the
@@ -83,7 +86,7 @@ impl BooruManager {
         if let Some(cell) = cell {
             grid.cell = cell;
         }
-        let (mut path, mut folders, mut search) = (None, None, None);
+        let (mut path, mut folders, mut search, mut tagging) = (None, None, None, None);
         let folder = if bench.is_some() {
             path = paths.into_iter().next();
             let ctx = ctx.clone();
@@ -91,6 +94,7 @@ impl BooruManager {
                 ctx.request_repaint()
             }))
         } else if let Some(file) = Library::default_file() {
+            tagging = Some(Panel::start(file.clone(), ctx));
             let bar = SearchBar::new(file.clone(), History::default_file(), ctx);
             folders = Some(Folders::start(file, paths, bar.changes(), ctx));
             search = Some(bar);
@@ -109,6 +113,7 @@ impl BooruManager {
             path,
             folder,
             folders,
+            tagging,
             search,
             found: None,
             grid,
@@ -244,6 +249,51 @@ impl BooruManager {
         }
     }
 
+    /// The panel with the tags of what is selected or shown large.
+    fn details(&mut self, ui: &mut egui::Ui) {
+        let Some(panel) = &mut self.tagging else {
+            return;
+        };
+        let changes = self.search.as_ref().map(SearchBar::changes);
+        if let Some(written) = panel.written()
+            && let Some(changes) = changes
+        {
+            changes.pictures(written.pictures);
+            if written.categories {
+                changes.tags();
+            }
+        }
+        let Folder::Listed(all, _) = &self.folder else {
+            return;
+        };
+        let files = self.found.as_ref().map_or(all, |found| &found.files);
+        let vocabulary = self
+            .search
+            .as_ref()
+            .map(SearchBar::vocabulary)
+            .unwrap_or_default();
+        if !self.settings.details || files.is_empty() {
+            return;
+        }
+        let targets = Targets {
+            files,
+            viewing: self.viewer.as_ref().map(Viewer::index),
+            selection: &self.selection,
+        };
+        let recorded = self.folders.as_ref().and_then(Folders::recorded);
+        let Some(index) = panel.show(ui, targets, &vocabulary, recorded) else {
+            return;
+        };
+        match &mut self.viewer {
+            Some(viewer) => viewer.go(index),
+            None => {
+                self.selection.only(index);
+                self.grid.restore(Some(index));
+            }
+        }
+        ui.ctx().request_repaint();
+    }
+
     /// Goes back to the grid. If the arrows moved to another file, that one
     /// is selected and scrolled to.
     fn close_viewer(&mut self, ctx: &egui::Context) {
@@ -366,12 +416,33 @@ impl eframe::App for BooruManager {
 
         // Applied after the bar, which borrows what this needs.
         let mut chosen = false;
-        let mut close = self
-            .viewer
-            .as_mut()
-            .is_some_and(|viewer| viewer.keys(ui.ctx()));
+        // The keys for tags come first, and none are anyone else's while a tag
+        // is being typed.
+        let mut typing = false;
+        if let Some(panel) = &mut self.tagging
+            && self.settings.details
+            && let Folder::Listed(all, _) = &self.folder
+        {
+            let files = self.found.as_ref().map_or(all, |found| &found.files);
+            let targets = Targets {
+                files,
+                viewing: self.viewer.as_ref().map(Viewer::index),
+                selection: &self.selection,
+            };
+            typing = panel.keys(ui.ctx(), targets);
+        }
+        let mut close = !typing
+            && self
+                .viewer
+                .as_mut()
+                .is_some_and(|viewer| viewer.keys(ui.ctx()));
         egui::Panel::top("bar").show(ui, |ui| {
             ui.horizontal(|ui| {
+                if self.tagging.is_some() {
+                    let shown = ui.toggle_value(&mut self.settings.details, "Tags");
+                    chosen |= shown.changed();
+                    ui.separator();
+                }
                 if let Some(viewer) = &mut self.viewer {
                     close |= viewer.bar(ui);
                     return;
@@ -395,7 +466,7 @@ impl eframe::App for BooruManager {
                 let response = ui.add_enabled(self.bench.is_none(), value);
                 // Once chosen, not at every step of a drag, because each new
                 // value makes the previews again.
-                chosen = response.drag_stopped() || (response.changed() && !response.dragged());
+                chosen |= response.drag_stopped() || (response.changed() && !response.dragged());
                 ui.label("moving at once");
                 let value = egui::DragValue::new(&mut self.settings.moving_gifs)
                     .range(MOVING)
@@ -467,6 +538,8 @@ impl eframe::App for BooruManager {
             let text = self.readout.text(now, textures, self.moving);
             ui.add(egui::Label::new(egui::RichText::new(text).monospace()).truncate());
         });
+
+        self.details(ui);
 
         (self.moving, self.sleep, self.settled) = (0, None, false);
         egui::CentralPanel::default().show(ui, |ui| match &mut self.folder {

@@ -20,6 +20,8 @@ pub struct Settings {
     pub preview_fps: u8,
     /// The most GIFs that move at once.
     pub moving_gifs: u16,
+    /// Whether the panel with the selected pictures' tags is shown.
+    pub details: bool,
 }
 
 impl Default for Settings {
@@ -27,6 +29,7 @@ impl Default for Settings {
         Self {
             preview_fps: DEFAULT_FPS,
             moving_gifs: DEFAULT_MOVING,
+            details: true,
         }
     }
 }
@@ -50,8 +53,10 @@ impl Settings {
             fs::create_dir_all(folder)?;
         }
         let text = format!(
-            "preview_fps = {}\nmoving_gifs = {}\n",
-            self.preview_fps, self.moving_gifs
+            "preview_fps = {}\nmoving_gifs = {}\ndetails = {}\n",
+            self.preview_fps,
+            self.moving_gifs,
+            u8::from(self.details)
         );
         fs::write(file, text)
     }
@@ -73,6 +78,7 @@ impl Settings {
                     let most = within(&((*MOVING.start()).into()..=(*MOVING.end()).into()));
                     settings.moving_gifs = most as u16;
                 }
+                "details" => settings.details = number != 0,
                 _ => {}
             }
         }
@@ -93,6 +99,7 @@ mod tests {
         let chosen = Settings {
             preview_fps: 30,
             moving_gifs: 7,
+            details: false,
         };
         chosen.save(&file).unwrap();
         assert_eq!(Settings::load(&file), chosen);

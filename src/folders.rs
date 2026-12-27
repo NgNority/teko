@@ -112,6 +112,12 @@ impl Folders {
         }
     }
 
+    /// How many files have been read into the library since the start, or
+    /// `None` while it is busy with more.
+    pub fn recorded(&self) -> Option<usize> {
+        (self.status.activity == Activity::Idle).then_some(self.status.read)
+    }
+
     /// The button in the top bar and its menu.
     pub fn menu(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         if self.failed().is_some() {
