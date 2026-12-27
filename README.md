@@ -44,6 +44,20 @@ how many GIFs are moving. While only GIFs move, the window redraws no more often
 than they change, and the waits between their frames are not counted against the
 frame rate.
 
+## Library
+
+Tags, ratings and where your pictures are will be kept in one SQLite database.
+The window does not use it yet. It will be `booru-manager/library.db` inside:
+
+- macOS: `~/Library/Application Support`
+- Linux: `$XDG_DATA_HOME`, or `~/.local/share`
+- Windows: `%LOCALAPPDATA%`
+
+Copies are kept in `backups` beside it: one a day, the last seven, and the last
+three from before an upgrade changed the database. To go back to one, close the
+app, delete `library.db` and any `library.db-wal` and `library.db-shm` beside
+it, and copy the backup to `library.db`.
+
 ## Benchmark
 
 ```sh

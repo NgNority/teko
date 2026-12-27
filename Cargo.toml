@@ -15,6 +15,8 @@ fast_image_resize = "6.2.0"
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "qoi", "webp"] }
 # `image` uses it too. Used directly to decode JPEGs at a fraction of their size.
 zune-jpeg = "0.5.19"
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
+blake3 = "1.8.9"
 
 # Both are only used to ask the system how much memory the app is using.
 [target.'cfg(target_os = "macos")'.dependencies]

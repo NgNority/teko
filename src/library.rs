@@ -1,0 +1,176 @@
+//! The library: every picture the user has added, and what they have said about
+//! it, kept in one SQLite file.
+//!
+//! A picture is known by a hash of its contents, so its tags stay with it when
+//! the file is renamed or moved, and identical files share them. Where the
+//! files are is recorded apart from that: each added folder's location once,
+//! and every file relative to it, so that a library can move between computers.
+//!
+//! Tags cannot be made again, so the file belongs in the data folder, not the
+//! cache. It is copied before its layout is upgraded, and [`Library::backup_if_due`]
+//! copies it once a day.
+//!
+//! Changes are made through [`Library::edit`], all or nothing. Reading is done
+//! through [`Records`], on the library or in the middle of an edit.
+//!
+//! A `Library` is one connection. A thread that needs one opens its own.
+
+mod backup;
+mod edit;
+mod path;
+mod read;
+mod schema;
+#[cfg(test)]
+mod tests;
+mod types;
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, TransactionBehavior};
+
+pub use edit::Edit;
+pub use path::RelativePath;
+pub use read::Records;
+pub use types::{
+    Alias, Category, ContentHash, FileRecord, Folder, FolderId, Implication, Kind, NewPicture,
+    Picture, PictureId, PictureTag, Rating, Source, Tag, TagId, Tagging, tag_name,
+};
+
+/// How long a write waits for another connection to finish its own.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug)]
+pub enum Error {
+    Database(rusqlite::Error),
+    Io(io::Error),
+    /// The file is a database, but not one of this app's.
+    NotALibrary,
+    /// The library was written by a newer version of the app.
+    Newer {
+        found: u32,
+        supported: u32,
+    },
+    /// What was asked for cannot be done. Says why, for the user.
+    Refused(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Database(error) => write!(f, "the library database failed: {error}"),
+            Self::Io(error) => write!(f, "the library could not be read or written: {error}"),
+            Self::NotALibrary => write!(f, "this file is not a booru-manager library"),
+            Self::Newer { found, supported } => write!(
+                f,
+                "this library was made by a newer version of booru-manager \
+                 (layout {found}, this version knows {supported}); update the app to open it"
+            ),
+            Self::Refused(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Database(error) => Some(error),
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+pub struct Library {
+    db: Connection,
+    file: PathBuf,
+}
+
+impl Library {
+    /// The library's place inside the system's folder for data.
+    pub fn default_file() -> Option<PathBuf> {
+        // The local folder: on Windows the other one may be copied between
+        // computers while the database is in use.
+        Some(
+            dirs::data_local_dir()?
+                .join("booru-manager")
+                .join("library.db"),
+        )
+    }
+
+    /// Opens the library in `file`, making an empty one if there is none, and
+    /// upgrading an older one after making a copy of it.
+    pub fn open(file: &Path) -> Result<Self> {
+        Self::open_with(file, schema::MIGRATIONS)
+    }
+
+    fn open_with(file: &Path, migrations: &[&str]) -> Result<Self> {
+        if let Some(folder) = file.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let db = Connection::open(file)?;
+        db.busy_timeout(BUSY_TIMEOUT)?;
+        let mut library = Self {
+            db,
+            file: file.to_owned(),
+        };
+        // Looked at before anything is written, so that a file which is not
+        // ours, or too new, is left as it was.
+        let version = schema::version(&library.db, migrations)?;
+        // With a write-ahead log, readers do not wait for a writer. A full
+        // sync makes each change last through a power cut.
+        library
+            .db
+            .pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+        library.db.pragma_update(None, "synchronous", "FULL")?;
+        if (version as usize) < migrations.len() {
+            if version > 0 {
+                library.back_up_before_upgrade(version)?;
+            }
+            // Off while upgrading, so that a table can be rebuilt. Checked
+            // again before the upgrade is kept.
+            library.db.pragma_update(None, "foreign_keys", false)?;
+            schema::upgrade(&mut library.db, migrations)?;
+        }
+        library.db.pragma_update(None, "foreign_keys", true)?;
+        Ok(library)
+    }
+
+    /// Makes several changes as one. If `change` fails, or the app stops before
+    /// this returns, none of them are made.
+    pub fn edit<T>(&mut self, change: impl FnOnce(&Edit) -> Result<T>) -> Result<T> {
+        // Immediate takes the write lock at the start. Taking it part way
+        // through can fail without waiting.
+        let transaction = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let edit = Edit::new(transaction);
+        let value = change(&edit)?;
+        edit.commit()?;
+        Ok(value)
+    }
+}
+
+/// Seconds since 1970.
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64)
+}

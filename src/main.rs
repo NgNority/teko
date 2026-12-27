@@ -5,6 +5,9 @@ mod app;
 mod bench;
 mod cache;
 mod grid;
+// Nothing in the window uses it yet: adding folders to it comes next.
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+mod library;
 mod loader;
 mod memory;
 mod playback;

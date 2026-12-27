@@ -1,0 +1,130 @@
+//! The layout of the database, and bringing an older one up to date.
+
+use rusqlite::{Connection, TransactionBehavior};
+
+use super::{Error, Result};
+
+/// Marks the file as ours ("BMLB"), in SQLite's header.
+const APPLICATION_ID: i32 = 0x424d_4c42;
+
+/// Each entry takes the layout from the one before it to the next. A library
+/// records how many it has had. Once released, an entry is never changed: add
+/// another.
+pub const MIGRATIONS: &[&str] = &[
+    // 1
+    "
+    CREATE TABLE folders (
+        id INTEGER PRIMARY KEY,
+        -- Where the folder is on this computer.
+        path NOT NULL UNIQUE
+    );
+
+    CREATE TABLE pictures (
+        id INTEGER PRIMARY KEY,
+        -- BLAKE3 of the file's contents.
+        hash BLOB NOT NULL UNIQUE,
+        size INTEGER NOT NULL,
+        width INTEGER NOT NULL,
+        height INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        -- How long one loop of an animation lasts. NULL for a still.
+        duration_ms INTEGER,
+        -- Seconds since 1970.
+        added INTEGER NOT NULL,
+        rating TEXT CHECK (rating IN ('g', 's', 'q', 'e')),
+        -- Who set the rating. A rating cleared by hand is NULL, set by hand.
+        rating_by TEXT,
+        stars INTEGER NOT NULL DEFAULT 0 CHECK (stars BETWEEN 0 AND 5),
+        favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1))
+    );
+
+    CREATE TABLE files (
+        folder_id INTEGER NOT NULL REFERENCES folders ON DELETE CASCADE,
+        -- Relative to the folder, with '/' between its parts.
+        path NOT NULL,
+        picture_id INTEGER NOT NULL REFERENCES pictures ON DELETE CASCADE,
+        -- The file's date, in nanoseconds since 1970.
+        modified INTEGER NOT NULL,
+        missing INTEGER NOT NULL DEFAULT 0 CHECK (missing IN (0, 1)),
+        PRIMARY KEY (folder_id, path)
+    ) WITHOUT ROWID;
+    CREATE INDEX files_by_picture ON files (picture_id);
+
+    CREATE TABLE tags (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        category TEXT NOT NULL
+            CHECK (category IN ('general', 'character', 'series', 'artist', 'meta'))
+    );
+
+    CREATE TABLE picture_tags (
+        picture_id INTEGER NOT NULL REFERENCES pictures ON DELETE CASCADE,
+        tag_id INTEGER NOT NULL REFERENCES tags ON DELETE CASCADE,
+        -- 'hand', 'import' or 'tagger:<name>'.
+        source TEXT NOT NULL,
+        confidence REAL NOT NULL CHECK (confidence BETWEEN 0 AND 1),
+        -- Taken off by hand. Kept so that nothing but a hand puts it back.
+        removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1)),
+        PRIMARY KEY (picture_id, tag_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX picture_tags_by_tag ON picture_tags (tag_id);
+
+    -- Other names for a tag.
+    CREATE TABLE aliases (
+        name TEXT PRIMARY KEY,
+        tag_id INTEGER NOT NULL REFERENCES tags ON DELETE CASCADE
+    ) WITHOUT ROWID;
+
+    -- A picture with the first tag also counts as having the second.
+    CREATE TABLE implications (
+        tag_id INTEGER NOT NULL REFERENCES tags ON DELETE CASCADE,
+        implies_id INTEGER NOT NULL REFERENCES tags ON DELETE CASCADE,
+        PRIMARY KEY (tag_id, implies_id),
+        CHECK (tag_id <> implies_id)
+    ) WITHOUT ROWID;
+    ",
+];
+
+/// How many migrations the database has had: 0 for a new one. Refuses a file
+/// that is not ours, or is from a newer version.
+pub fn version(db: &Connection, migrations: &[&str]) -> Result<u32> {
+    let id: i32 = db.query_row("PRAGMA application_id", [], |row| row.get(0))?;
+    let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if id != APPLICATION_ID {
+        let tables: u32 =
+            db.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
+        if id != 0 || version != 0 || tables != 0 {
+            return Err(Error::NotALibrary);
+        }
+    }
+    let supported = migrations.len() as u32;
+    if version > supported {
+        return Err(Error::Newer {
+            found: version,
+            supported,
+        });
+    }
+    Ok(version)
+}
+
+/// Applies the migrations the database has not had, all or none.
+pub fn upgrade(db: &mut Connection, migrations: &[&str]) -> Result<()> {
+    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Read again: another connection may have upgraded it while we waited.
+    let done = version(&transaction, migrations)?;
+    for migration in &migrations[done as usize..] {
+        transaction.execute_batch(migration)?;
+    }
+    let broken = transaction
+        .prepare("PRAGMA foreign_key_check")?
+        .exists([])?;
+    if broken {
+        return Err(Error::Refused(
+            "upgrading the library would have left it inconsistent".to_owned(),
+        ));
+    }
+    transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
+    transaction.pragma_update(None, "user_version", migrations.len() as u32)?;
+    transaction.commit()?;
+    Ok(())
+}
