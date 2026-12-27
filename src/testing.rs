@@ -26,3 +26,19 @@ impl Drop for TempDir {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+
+/// Adds EXIF data to a JPEG that says how to turn it. 6 is a quarter turn
+/// clockwise.
+pub fn with_orientation(mut jpeg: Vec<u8>, orientation: u8) -> Vec<u8> {
+    #[rustfmt::skip]
+    let exif = [
+        0xFF, 0xE1, 0, 34, b'E', b'x', b'i', b'f', 0, 0,
+        // A little endian TIFF header, then one entry: the orientation.
+        b'I', b'I', 42, 0, 8, 0, 0, 0,
+        1, 0,
+        0x12, 0x01, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0,
+        0, 0, 0, 0,
+    ];
+    jpeg.splice(2..2, exif);
+    jpeg
+}

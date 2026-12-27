@@ -1,4 +1,4 @@
-//! The window contents: a top bar and the grid.
+//! The window contents: a top bar, and the grid or one file shown large.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,9 +13,11 @@ use crate::memory;
 use crate::preview::{FPS, is_gif};
 use crate::readout::Readout;
 use crate::scan::Scan;
+use crate::selection::Selection;
 use crate::settings::{MOVING, Settings};
 use crate::stats::{Clock, Timing};
 use crate::thumbnails::{Picture, Thumbnails};
+use crate::viewer::Viewer;
 
 /// A sleep shorter than this is no longer than a frame of the screen.
 const SHORT_SLEEP: Duration = Duration::from_millis(20);
@@ -32,6 +34,9 @@ pub struct BooruManager {
     path: Option<PathBuf>,
     folder: Folder,
     grid: Grid,
+    selection: Selection,
+    /// The file shown large, in place of the grid.
+    viewer: Option<Viewer>,
     clock: Clock,
     readout: Readout,
     bench: Option<Bench>,
@@ -77,6 +82,8 @@ impl BooruManager {
             path,
             folder,
             grid,
+            selection: Selection::default(),
+            viewer: None,
             moving: 0,
             sleep: None,
             settled: false,
@@ -96,6 +103,20 @@ impl BooruManager {
         {
             eprintln!("could not save {}: {error}", file.display());
         }
+    }
+
+    /// Goes back to the grid. If the arrows moved to another file, that one
+    /// is selected and scrolled to.
+    fn close_viewer(&mut self, ctx: &egui::Context) {
+        let Some(viewer) = self.viewer.take() else {
+            return;
+        };
+        let reveal = viewer.moved().then_some(viewer.index());
+        if let Some(index) = reveal {
+            self.selection.only(index);
+        }
+        self.grid.restore(reveal);
+        ctx.request_repaint();
     }
 
     /// Moves the benchmark along by one frame, and closes the window when it
@@ -194,8 +215,16 @@ impl eframe::App for BooruManager {
 
         // Applied after the bar, which borrows what this needs.
         let mut chosen = false;
+        let mut close = self
+            .viewer
+            .as_mut()
+            .is_some_and(|viewer| viewer.keys(ui.ctx()));
         egui::Panel::top("bar").show(ui, |ui| {
             ui.horizontal(|ui| {
+                if let Some(viewer) = &mut self.viewer {
+                    close |= viewer.bar(ui);
+                    return;
+                }
                 // The benchmark keeps the size it started with.
                 let slider = egui::Slider::new(&mut self.grid.cell, CELL_SIZES).show_value(false);
                 ui.add_enabled(self.bench.is_none(), slider);
@@ -248,12 +277,18 @@ impl eframe::App for BooruManager {
                     }
                 };
                 ui.label(status);
+                if self.selection.len() > 0 {
+                    ui.label(format!("{} selected", self.selection.len()));
+                }
                 ui.add(egui::Label::new(path.to_string()).truncate());
             });
         });
 
         if chosen {
             self.apply_settings();
+        }
+        if close {
+            self.close_viewer(ui.ctx());
         }
 
         egui::Panel::bottom("readout").show(ui, |ui| {
@@ -271,8 +306,28 @@ impl eframe::App for BooruManager {
             Folder::Listed(files, _) if files.is_empty() => {
                 message(ui, &format!("No JPEG, PNG, WebP or GIF files in {path}"));
             }
+            Folder::Listed(_, thumbnails) if self.viewer.is_some() => {
+                if let Some(viewer) = &mut self.viewer {
+                    let placeholder = match thumbnails.picture(viewer.index()) {
+                        Picture::Ready(shown) => Some(shown),
+                        Picture::Loading | Picture::Broken => None,
+                    };
+                    viewer.show(ui, placeholder);
+                    self.sleep = viewer.sleep;
+                }
+            }
             Folder::Listed(files, thumbnails) => {
-                let view = self.grid.show(ui, files, |index| thumbnails.picture(index));
+                let shown = self.grid.show(ui, files, &mut self.selection, |index| {
+                    thumbnails.picture(index)
+                });
+                // Not while the benchmark drives the grid.
+                if let Some(index) = shown.open
+                    && self.bench.is_none()
+                {
+                    self.viewer = Some(Viewer::open(Arc::clone(files), index, ui.ctx()));
+                    ui.ctx().request_repaint();
+                }
+                let view = shown.view;
                 if let Some(bench) = &mut self.bench {
                     let shown = view
                         .visible

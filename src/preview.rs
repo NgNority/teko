@@ -138,7 +138,7 @@ fn small(picture: RgbaImage) -> Result<RgbaImage> {
 
 /// The smallest rectangle holding every pixel that differs, as x, y, width and
 /// height. `None` if the pictures are the same.
-fn changed(before: &RgbaImage, after: &RgbaImage) -> Option<[u32; 4]> {
+pub fn changed(before: &RgbaImage, after: &RgbaImage) -> Option<[u32; 4]> {
     let row = after.width() as usize * 4;
     let (mut left, mut top, mut right, mut bottom) = (row, usize::MAX, 0, 0);
     let rows = after.chunks_exact(row).zip(before.chunks_exact(row));

@@ -3,8 +3,11 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use eframe::egui::{self, Align2, Color32, Rect, pos2, vec2};
+use eframe::egui::{
+    self, Align2, Color32, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2,
+};
 
+use crate::selection::{Direction, Selection, step};
 use crate::thumbnails::{Picture, View};
 
 /// Range of the cell size setting, in points. The smallest size fits more than
@@ -81,6 +84,34 @@ impl Layout {
         let start = row * self.columns;
         start..(start + self.columns).min(self.count)
     }
+
+    /// The file whose cell is at `point`, measured from the top left of the
+    /// first cell.
+    fn cell_at(&self, point: Pos2) -> Option<usize> {
+        if point.x < 0.0 || point.y < 0.0 {
+            return None;
+        }
+        let column = (point.x / self.pitch()) as usize;
+        let row = (point.y / self.pitch()) as usize;
+        let on_cell = point.x % self.pitch() <= self.cell && point.y % self.pitch() <= self.cell;
+        let index = row * self.columns + column;
+        (on_cell && column < self.columns && index < self.count).then_some(index)
+    }
+
+    /// The scroll offset nearest `offset` that shows the whole row of `index`
+    /// in a view of this height.
+    fn showing(&self, index: usize, offset: f32, view_height: f32) -> f32 {
+        let top = (index / self.columns) as f32 * self.pitch();
+        // A cell taller than the view shows its top.
+        offset.max(top + self.cell - view_height).min(top)
+    }
+}
+
+/// What the user did in the grid in one frame.
+pub struct Shown {
+    pub view: View,
+    /// A file to open large.
+    pub open: Option<usize>,
 }
 
 /// Scroll position and cell size of the grid, kept between frames.
@@ -94,6 +125,10 @@ pub struct Grid {
     view_height: f32,
     /// Set for one frame by [`Grid::drive_to`].
     driven: Option<f32>,
+    /// A file to scroll into view in the next frame.
+    reveal: Option<usize>,
+    /// Set after the grid was out of sight, to put it back where it was.
+    restore: bool,
 }
 
 impl Default for Grid {
@@ -105,6 +140,8 @@ impl Default for Grid {
             layout: None,
             view_height: 0.0,
             driven: None,
+            reveal: None,
+            restore: false,
         }
     }
 }
@@ -126,14 +163,23 @@ impl Grid {
         self.driven = Some(offset);
     }
 
-    /// Draws the files with what `picture` has for each, and returns which
-    /// are on screen.
+    /// Call when the grid comes back after other things were shown in its
+    /// place. It stays where it was, or scrolls just far enough to show
+    /// `reveal`.
+    pub fn restore(&mut self, reveal: Option<usize>) {
+        self.restore = true;
+        self.reveal = reveal;
+    }
+
+    /// Draws the files with what `picture` has for each, changes `selection`
+    /// as the mouse and keys ask, and returns which files are on screen.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         files: &[PathBuf],
+        selection: &mut Selection,
         picture: impl Fn(usize) -> Picture,
-    ) -> View {
+    ) -> Shown {
         // A scroll bar with its own space never covers the last column.
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         let width = ui.available_width() - ui.spacing().scroll.allocated_width();
@@ -141,6 +187,7 @@ impl Grid {
         let reflowed = self.layout != Some(layout);
         self.layout = Some(layout);
         self.view_height = ui.available_height();
+        let mut open = self.keys(ui, layout, selection);
         if reflowed {
             // egui springs an offset that is past the end of the previous
             // frame's content back to that end. A taller layout needs it to
@@ -151,19 +198,65 @@ impl Grid {
         let mut area = egui::ScrollArea::vertical()
             .auto_shrink(false)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
+        let restore = std::mem::take(&mut self.restore);
         if let Some(offset) = self.driven.take() {
             area = area
                 .scroll_source(egui::scroll_area::ScrollSource::NONE)
                 .vertical_scroll_offset(offset);
-        } else if reflowed {
-            let row = self.anchor / layout.columns;
+        } else {
             let lowest = (layout.height() - self.view_height).max(0.0);
-            area = area.vertical_scroll_offset((row as f32 * layout.pitch()).min(lowest));
+            let mut offset = if reflowed {
+                let row = self.anchor / layout.columns;
+                Some((row as f32 * layout.pitch()).min(lowest))
+            } else {
+                restore.then_some(self.offset)
+            };
+            if let Some(index) = self.reveal.take() {
+                let from = offset.unwrap_or(self.offset);
+                let to = layout.showing(index, from, self.view_height);
+                if to != from {
+                    offset = Some(to.clamp(0.0, lowest));
+                }
+            }
+            if let Some(offset) = offset {
+                area = area.vertical_scroll_offset(offset);
+            }
         }
 
         let output = area.show_viewport(ui, |ui, viewport| {
             ui.set_height(layout.height());
-            draw(ui, layout, viewport, files, &picture)
+            let used = layout.columns as f32 * layout.pitch() - GAP;
+            let margin = ((ui.max_rect().width() - used) / 2.0).max(0.0).floor();
+            let origin = ui.max_rect().min + vec2(margin, 0.0);
+            // Not focusable, or the arrow keys would move the focus instead.
+            let response = ui.interact(ui.clip_rect(), ui.scope_id().with("cells"), Sense::CLICK);
+            if response.clicked_by(PointerButton::Primary)
+                && let Some(at) = response.interact_pointer_pos()
+            {
+                // Keys go to the grid again, not to a control in the top bar.
+                ui.memory_mut(|memory| {
+                    if let Some(focused) = memory.focused() {
+                        memory.surrender_focus(focused);
+                    }
+                });
+                let (command, shift) = ui.input(|input| {
+                    let held = input.modifiers;
+                    (held.command || held.ctrl, held.shift)
+                });
+                match layout.cell_at((at - origin).to_pos2()) {
+                    Some(index) if shift => selection.extend(index, command),
+                    Some(index) if command => selection.toggle(index),
+                    Some(index) => {
+                        selection.only(index);
+                        if response.double_clicked_by(PointerButton::Primary) {
+                            open = Some(index);
+                        }
+                    }
+                    None if !shift && !command => selection.clear(),
+                    None => {}
+                }
+            }
+            draw(ui, layout, origin, viewport, files, selection, &picture)
         });
 
         let offset = output.state.clamped_offset().y;
@@ -172,12 +265,71 @@ impl Grid {
         }
         self.offset = offset;
         let (visible, hovered) = output.inner;
-        View {
-            visible,
-            hovered,
-            columns: layout.columns,
-            cell_pixels: layout.cell * ui.ctx().pixels_per_point(),
+        Shown {
+            view: View {
+                visible,
+                hovered,
+                columns: layout.columns,
+                cell_pixels: layout.cell * ui.ctx().pixels_per_point(),
+            },
+            open,
         }
+    }
+
+    /// Moves and changes the selection with the keys, unless a control has
+    /// them. Returns the file to open.
+    fn keys(&mut self, ui: &egui::Ui, layout: Layout, selection: &mut Selection) -> Option<usize> {
+        if layout.count == 0 || ui.memory(|memory| memory.focused().is_some()) {
+            return None;
+        }
+        let mut open = None;
+        let events = ui.input(|input| input.events.clone());
+        for event in events {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            let command = modifiers.command || modifiers.ctrl;
+            let direction = match key {
+                Key::ArrowLeft => Direction::Left,
+                Key::ArrowRight => Direction::Right,
+                Key::ArrowUp => Direction::Up,
+                Key::ArrowDown => Direction::Down,
+                Key::A if command => {
+                    selection.all(layout.count);
+                    continue;
+                }
+                Key::Enter => {
+                    open = selection.cursor();
+                    continue;
+                }
+                Key::Escape => {
+                    selection.clear();
+                    continue;
+                }
+                _ => continue,
+            };
+            // With nothing to move from, start at the top of the screen.
+            let to = match selection.cursor() {
+                Some(from) => step(from, direction, layout.columns, layout.count),
+                None => {
+                    let row = (self.offset / layout.pitch()).ceil() as usize;
+                    (row * layout.columns).min(layout.count - 1)
+                }
+            };
+            if modifiers.shift {
+                selection.extend(to, false);
+            } else {
+                selection.only(to);
+            }
+            self.reveal = Some(to);
+        }
+        open
     }
 }
 
@@ -186,16 +338,15 @@ impl Grid {
 fn draw(
     ui: &egui::Ui,
     layout: Layout,
+    origin: Pos2,
     viewport: Rect,
     files: &[PathBuf],
+    selection: &Selection,
     picture: &impl Fn(usize) -> Picture,
 ) -> (Range<usize>, Option<usize>) {
     let painter = ui.painter();
     let visuals = ui.visuals();
     let font = egui::FontId::proportional(11.0);
-    let used = layout.columns as f32 * layout.pitch() - GAP;
-    let margin = ((ui.max_rect().width() - used) / 2.0).max(0.0).floor();
-    let origin = ui.max_rect().min + vec2(margin, 0.0);
 
     let rows = layout.visible_rows(viewport.min.y, viewport.max.y);
     let visible = (rows.start * layout.columns).min(layout.count)
@@ -204,6 +355,8 @@ fn draw(
     // that use the same texture are drawn together, so this keeps the number
     // of draw calls near the number of pictures.
     let mut pictures = Vec::with_capacity(visible.len());
+    // And the marks of the selection go over the pictures.
+    let mut marks = Vec::new();
     // Not the pointer resting over the bars around the grid.
     let pointer = ui
         .input(|input| input.pointer.hover_pos())
@@ -217,6 +370,10 @@ fn draw(
             painter.rect_filled(rect, 4.0, visuals.faint_bg_color);
             if pointer.is_some_and(|at| rect.contains(at)) {
                 hovered = Some(index);
+            }
+            let selected = selection.contains(index);
+            if selected || selection.cursor() == Some(index) {
+                marks.push((rect, selected));
             }
 
             let colour = match picture(index) {
@@ -243,6 +400,19 @@ fn draw(
     }
     for (shown, rect) in pictures {
         painter.image(shown.texture, rect, shown.uv, Color32::WHITE);
+    }
+    let accent = visuals.selection.stroke.color;
+    for (rect, selected) in marks {
+        if selected {
+            let tint = visuals.selection.bg_fill.gamma_multiply(0.35);
+            painter.rect_filled(rect, 4.0, tint);
+            let stroke = Stroke::new(3.0, accent);
+            painter.rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
+        } else {
+            // Where the arrow keys are, after it was taken out.
+            let stroke = Stroke::new(1.0, accent);
+            painter.rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
+        }
     }
     (visible, hovered)
 }
@@ -315,7 +485,7 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
-            grid.show(ui, files, |_| Picture::Loading);
+            grid.show(ui, files, &mut Selection::default(), |_| Picture::Loading);
         });
         // There is no GPU to give the font texture to.
         output.textures_delta.clear();
@@ -394,5 +564,201 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_point_finds_its_cell() {
+        let layout = Layout::new(10, 396.0, 96.0);
+        assert_eq!(layout.cell_at(pos2(0.0, 0.0)), Some(0));
+        assert_eq!(layout.cell_at(pos2(150.0, 250.0)), Some(9));
+        // The gap between cells, past the last column and past the last file.
+        assert_eq!(layout.cell_at(pos2(98.0, 10.0)), None);
+        assert_eq!(layout.cell_at(pos2(410.0, 10.0)), None);
+        assert_eq!(layout.cell_at(pos2(250.0, 250.0)), None);
+        assert_eq!(layout.cell_at(pos2(-1.0, 10.0)), None);
+    }
+
+    #[test]
+    fn scrolls_no_further_than_to_show_a_row() {
+        let layout = Layout::new(100, 396.0, 96.0);
+        // Row 5 runs from 500 to 596.
+        assert_eq!(layout.showing(20, 450.0, 300.0), 450.0);
+        assert_eq!(layout.showing(20, 0.0, 300.0), 296.0);
+        assert_eq!(layout.showing(20, 900.0, 300.0), 500.0);
+        assert_eq!(layout.showing(20, 0.0, 50.0), 500.0);
+    }
+
+    /// A window 800 by 600 showing only the grid, driven by events.
+    struct Window {
+        ctx: egui::Context,
+        grid: Grid,
+        selection: Selection,
+        files: Vec<PathBuf>,
+        time: f64,
+    }
+
+    impl Window {
+        fn new(count: usize) -> Self {
+            let mut window = Self {
+                ctx: egui::Context::default(),
+                grid: Grid::default(),
+                selection: Selection::default(),
+                files: files(count),
+                time: 0.0,
+            };
+            window.run(Vec::new(), egui::Modifiers::NONE);
+            window
+        }
+
+        fn run(&mut self, events: Vec<egui::Event>, modifiers: egui::Modifiers) -> Option<usize> {
+            // Far enough apart that two clicks are only double when meant.
+            self.time += 1.0;
+            self.run_at(self.time, events, modifiers)
+        }
+
+        fn run_at(
+            &mut self,
+            time: f64,
+            events: Vec<egui::Event>,
+            modifiers: egui::Modifiers,
+        ) -> Option<usize> {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+                time: Some(time),
+                events: [vec![egui::Event::ModifiersChanged(modifiers)], events].concat(),
+                ..Default::default()
+            };
+            let mut open = None;
+            let mut output = self.ctx.run_ui(input, |ui| {
+                let shown = self
+                    .grid
+                    .show(ui, &self.files, &mut self.selection, |_| Picture::Loading);
+                open = shown.open;
+            });
+            output.textures_delta.clear();
+            open
+        }
+
+        /// The middle of the cell of a file on the first screen.
+        fn middle(&self, index: usize) -> Pos2 {
+            let layout = self.grid.layout.unwrap();
+            let used = layout.columns as f32 * layout.pitch() - GAP;
+            let bar = egui::style::ScrollStyle::solid().allocated_width();
+            let margin = ((800.0 - bar - used) / 2.0).floor();
+            let column = (index % layout.columns) as f32;
+            let row = (index / layout.columns) as f32;
+            pos2(
+                margin + column * layout.pitch() + layout.cell / 2.0,
+                row * layout.pitch() + layout.cell / 2.0,
+            )
+        }
+
+        fn click(&mut self, index: usize, modifiers: egui::Modifiers) -> Option<usize> {
+            let at = self.middle(index);
+            self.run(vec![egui::Event::PointerMoved(at)], modifiers);
+            self.run(clicks(at), modifiers)
+        }
+
+        fn key(&mut self, key: Key, modifiers: egui::Modifiers) -> Option<usize> {
+            let event = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            self.run(vec![event], modifiers)
+        }
+
+        fn chosen(&self) -> Vec<usize> {
+            (0..self.files.len())
+                .filter(|&index| self.selection.contains(index))
+                .collect()
+        }
+    }
+
+    fn clicks(at: Pos2) -> Vec<egui::Event> {
+        [true, false]
+            .map(|pressed| egui::Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .into()
+    }
+
+    #[test]
+    fn the_mouse_selects_and_opens() {
+        use egui::Modifiers;
+        let mut window = Window::new(100);
+        assert_eq!(window.click(2, Modifiers::NONE), None);
+        assert_eq!(window.chosen(), [2]);
+        window.click(4, Modifiers::COMMAND);
+        assert_eq!(window.chosen(), [2, 4]);
+        window.click(7, Modifiers::SHIFT);
+        assert_eq!(window.chosen(), [4, 5, 6, 7]);
+
+        window.click(1, Modifiers::NONE);
+        let at = window.middle(1);
+        let time = window.time + 0.1;
+        let open = window.run_at(time, clicks(at), Modifiers::NONE);
+        assert_eq!(open, Some(1));
+    }
+
+    #[test]
+    fn the_keys_move_select_and_open() {
+        use egui::Modifiers;
+        let mut window = Window::new(1_000);
+        let columns = window.grid.layout.unwrap().columns;
+        window.key(Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(window.chosen(), [0]);
+        window.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(window.chosen(), [columns]);
+        window.key(Key::ArrowRight, Modifiers::SHIFT);
+        assert_eq!(window.chosen(), [columns, columns + 1]);
+        assert_eq!(window.key(Key::Enter, Modifiers::NONE), Some(columns + 1));
+
+        window.key(Key::A, Modifiers::COMMAND);
+        assert_eq!(window.selection.len(), 1_000);
+        window.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(window.selection.len(), 0);
+
+        // Moving off the bottom of the screen scrolls after it.
+        for _ in 0..10 {
+            window.key(Key::ArrowDown, Modifiers::NONE);
+        }
+        window.run(Vec::new(), Modifiers::NONE);
+        let layout = window.grid.layout.unwrap();
+        let cursor = window.selection.cursor().unwrap();
+        let top = (cursor / layout.columns) as f32 * layout.pitch();
+        let (offset, height) = (window.grid.offset, window.grid.view_height);
+        assert!(offset <= top && top + layout.cell <= offset + height + 0.5);
+        assert!(offset > 0.0);
+    }
+
+    #[test]
+    fn coming_back_stays_in_place_or_shows_the_file() {
+        let mut window = Window::new(10_000);
+        window.grid.drive_to(5_000.0);
+        window.run(Vec::new(), egui::Modifiers::NONE);
+        let columns = window.grid.layout.unwrap().columns;
+        let offset = window.grid.offset;
+        assert_eq!(offset, 5_000.0);
+
+        // Something else is shown in the grid's place for a while.
+        let mut output = window.ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+        window
+            .grid
+            .restore(Some((offset / 132.0) as usize * columns + columns));
+        window.run(Vec::new(), egui::Modifiers::NONE);
+        assert_eq!(window.grid.offset, offset);
+
+        window.grid.restore(Some(9_999));
+        window.run(Vec::new(), egui::Modifiers::NONE);
+        window.run(Vec::new(), egui::Modifiers::NONE);
+        let extent = window.grid.extent().unwrap();
+        assert_eq!(window.grid.offset, extent.max_offset());
     }
 }

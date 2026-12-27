@@ -1,9 +1,11 @@
 // Stops Windows from opening a console window behind the app in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod animation;
 mod app;
 mod bench;
 mod cache;
+mod full;
 mod grid;
 // Nothing in the window uses it yet: adding folders to it comes next.
 #[cfg_attr(not(test), allow(dead_code, unused_imports))]
@@ -15,12 +17,15 @@ mod player;
 mod preview;
 mod readout;
 mod scan;
+mod selection;
 mod settings;
 mod stats;
 #[cfg(test)]
 mod testing;
 mod thumbnail;
 mod thumbnails;
+mod tiles;
+mod viewer;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

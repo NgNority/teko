@@ -14,6 +14,26 @@ cargo run --release -- <folder>
 Shows the JPEG, PNG, WebP and GIF files directly inside the folder (not its
 subfolders) as a grid, sorted by name.
 
+### Selecting
+
+Click a picture to select it. Cmd-click (Ctrl-click on Windows and Linux) adds
+or takes one out, and Shift-click selects everything in between. The arrow keys
+move the selection, with Shift to extend it, Cmd or Ctrl+A selects everything
+and Esc selects nothing.
+
+### Looking at one picture
+
+Double-click a picture or press Enter to see it large. The left and right arrow
+keys go to the previous and next file, and Esc goes back to the grid.
+
+A picture starts fitted to the window. F or 0 fits it again, 1 shows it at its
+actual size, and + and - zoom. So do a mouse wheel and a pinch on a trackpad,
+and a double click switches between fitted and actual size. Drag, or scroll
+with two fingers on a trackpad, to move around. GIFs play at full size and at
+their own speed.
+
+### GIFs in the grid
+
 GIFs move in the grid. "moving at once" in the top bar limits how many do, 100
 unless changed. The rest show their first frame and move while the pointer is
 over them.

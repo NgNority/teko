@@ -135,26 +135,36 @@ pub fn shrink(image: DynamicImage, size: u32) -> Result<DynamicImage> {
         let side = (u64::from(side) * u64::from(size) + u64::from(long) / 2) / u64::from(long);
         (side as u32).max(1)
     };
-    let (to_width, to_height) = (scaled(width), scaled(height));
-    let options =
-        fr::ResizeOptions::new().resize_alg(fr::ResizeAlg::Convolution(fr::FilterType::CatmullRom));
+    let to = [scaled(width), scaled(height)];
+    let image = match image {
+        DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_) => image,
+        other => DynamicImage::ImageRgba8(other.into_rgba8()),
+    };
+    resize(&image, to, fr::FilterType::CatmullRom)
+}
+
+/// Scales an 8 bit RGB or RGBA image to `to`, which neither side of may be 0.
+pub fn resize(image: &DynamicImage, to: [u32; 2], filter: fr::FilterType) -> Result<DynamicImage> {
+    let [to_width, to_height] = to;
+    let options = fr::ResizeOptions::new().resize_alg(fr::ResizeAlg::Convolution(filter));
     // The resizer weights colours by alpha, so that the colour of transparent
     // pixels does not bleed into the edges.
-    let resize = |pixels: Vec<u8>, kind: fr::PixelType| -> Result<Vec<u8>> {
-        let source = fr::images::Image::from_vec_u8(width, height, pixels, kind)?;
+    let resize = |pixels: &[u8], kind: fr::PixelType| -> Result<Vec<u8>> {
+        let source = fr::images::ImageRef::new(image.width(), image.height(), pixels, kind)?;
         let mut target = fr::images::Image::new(to_width, to_height, kind);
         fr::Resizer::new().resize(&source, &mut target, &options)?;
         Ok(target.into_vec())
     };
     let resized = match image {
         DynamicImage::ImageRgb8(rgb) => {
-            let pixels = resize(rgb.into_raw(), fr::PixelType::U8x3)?;
+            let pixels = resize(rgb.as_raw(), fr::PixelType::U8x3)?;
             RgbImage::from_raw(to_width, to_height, pixels).map(DynamicImage::ImageRgb8)
         }
-        other => {
-            let pixels = resize(other.into_rgba8().into_raw(), fr::PixelType::U8x4)?;
+        DynamicImage::ImageRgba8(rgba) => {
+            let pixels = resize(rgba.as_raw(), fr::PixelType::U8x4)?;
             RgbaImage::from_raw(to_width, to_height, pixels).map(DynamicImage::ImageRgba8)
         }
+        _ => return Err("only 8 bit RGB and RGBA can be resized".into()),
     };
     Ok(resized.ok_or("the resized image has the wrong length")?)
 }
@@ -208,7 +218,7 @@ mod tests {
     use image::{Frame, ImageFormat, Rgb, Rgba};
 
     use super::*;
-    use crate::testing::TempDir;
+    use crate::testing::{TempDir, with_orientation};
 
     fn thumbnail(dir: &TempDir, name: &str, data: &[u8]) -> Result<DynamicImage> {
         let path = dir.path().join(name);
@@ -264,18 +274,7 @@ mod tests {
 
     /// A JPEG with EXIF data that says how to turn it.
     fn oriented_jpeg(image: RgbImage, orientation: u8) -> Vec<u8> {
-        let mut data = encoded(image, ImageFormat::Jpeg);
-        #[rustfmt::skip]
-        let exif = [
-            0xFF, 0xE1, 0, 34, b'E', b'x', b'i', b'f', 0, 0,
-            // A little endian TIFF header, then one entry: the orientation.
-            b'I', b'I', 42, 0, 8, 0, 0, 0,
-            1, 0,
-            0x12, 0x01, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0,
-            0, 0, 0, 0,
-        ];
-        data.splice(2..2, exif);
-        data
+        with_orientation(encoded(image, ImageFormat::Jpeg), orientation)
     }
 
     #[test]
