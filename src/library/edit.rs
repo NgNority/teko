@@ -163,6 +163,29 @@ impl<'a> Edit<'a> {
         Ok(before.category)
     }
 
+    /// Gives the tag numbered `tag` this name and category, making it again if
+    /// it was deleted. With `None`, deletes it, and with it its aliases, its
+    /// implications and what pictures say of it.
+    pub fn write_tag(&self, tag: TagId, to: Option<(&str, Category)>) -> Result<()> {
+        let Some((name, category)) = to else {
+            self.run("DELETE FROM tags WHERE id = ?1", [tag])?;
+            return Ok(());
+        };
+        let name = usable_name(name)?;
+        if self
+            .tag_exactly(&name)?
+            .is_some_and(|other| other.id != tag)
+        {
+            return refused(format!("there is already a tag called {name}"));
+        }
+        self.run(
+            "INSERT INTO tags (id, name, category) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (id) DO UPDATE SET name = ?2, category = ?3",
+            params![tag, name, category],
+        )?;
+        Ok(())
+    }
+
     /// Puts a tag on a picture. A hand overrides anything. An import does not
     /// change what a hand has done, and a tagger changes neither, so a tag
     /// removed by hand stays off.

@@ -182,6 +182,26 @@ fn what_stops_matching_stays_until_searched_again() {
 }
 
 #[test]
+fn after_the_tags_are_managed_only_what_matches_is_shown() {
+    let mut test = Test::new("searcher-managed", &["a.png", "bb.png"]);
+    test.tag("a.png", "cat");
+    test.tag("bb.png", "cat");
+    test.search("cat");
+    assert_eq!(test.found(|names| names.len() == 2).0.len(), 2);
+
+    // As when the tag is taken off a picture by a merge or a deletion.
+    let mut library = Library::open(&test.dir.path().join("library.db")).unwrap();
+    let cat = library.tag_named("cat").unwrap().unwrap().id;
+    let picture = library.taggings_with(cat).unwrap()[0].0;
+    library
+        .edit(|edit| edit.restore_tag(picture, cat, None))
+        .unwrap();
+    test.searcher.changes().managed(vec![picture]);
+    let (names, stale) = test.found(|names| names.len() == 1);
+    assert_eq!((names.len(), stale), (1, false));
+}
+
+#[test]
 fn new_and_removed_files_follow() {
     let mut test = Test::new("searcher-files", &["bb.png", "ccc.png"]);
     test.search("width:>0");

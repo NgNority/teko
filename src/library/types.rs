@@ -148,7 +148,7 @@ pub enum Source {
 
 impl Source {
     /// A source only replaces what one of its own rank or lower has said.
-    pub(super) fn rank(&self) -> u8 {
+    pub fn rank(&self) -> u8 {
         match self {
             Self::Hand => 2,
             Self::Import => 1,

@@ -89,6 +89,27 @@ with a button to add it to the rest.
 The same rating, stars or favorite again takes it off. These keys work while the
 panel is shown. Undo lasts until the app is closed.
 
+### Managing tags
+
+"Manage tags" in the top bar opens a window with every tag and how many pictures
+a search for it finds, the most used first. Type to filter by name or alias, and
+click a tag to work on it.
+
+- **Category and name.** A rename keeps the old name as an alias, unless you
+  untick that. Saved searches that use the old name then go on working.
+- **Aliases** are other names for a tag. Typing or importing one gives the tag,
+  and searching for one finds it.
+- **Implies.** Pictures with the tag also count as having the tags it implies, as
+  a character's pictures count as their series. A new tag can be made here, as in
+  `series:name`. Pictures only store the tags they were given, so removing a rule
+  undoes its effect. Rules that would go round in a loop are refused.
+- **Merge into** moves the tag's pictures, aliases and implied tags to another,
+  and leaves its name behind as an alias of that one.
+- **Delete** takes the tag off every picture.
+
+Each change shows in the search at once. "Undo" and "Redo", or their keys, take
+back changes made here and tagging done by hand, newest first.
+
 ### GIFs in the grid
 
 GIFs move in the grid. "moving at once" in the top bar limits how many do, 100

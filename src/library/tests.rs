@@ -506,6 +506,30 @@ fn an_interrupted_write_leaves_the_library_usable() {
 }
 
 #[test]
+fn a_deleted_tags_number_is_not_used_again_also_after_an_upgrade() {
+    let dir = TempDir::new("library-numbers");
+    let file = dir.path().join("library.db");
+    // As made before numbers were kept apart.
+    let mut library = Library::open_with(&file, &MIGRATIONS[..2]).unwrap();
+    let (_, picture) = with_one(&mut library, dir.path());
+    let sky = tag_by_hand(&mut library, picture, "sky");
+    drop(library);
+
+    let mut library = open(&dir);
+    assert_eq!(names(&library, picture), ["sky"]);
+    assert_eq!(library.tag_named("sky").unwrap().unwrap().id, sky);
+    library
+        .edit(|edit| {
+            edit.write_tag(sky, None)?;
+            // And what pictures said of it went with it.
+            assert_eq!(edit.tagging(picture, sky)?, None);
+            assert_ne!(edit.tag_for("cloud", Category::General)?, sky);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn an_older_library_is_copied_and_then_upgraded() {
     let dir = TempDir::new("library-upgrade");
     let file = dir.path().join("library.db");
@@ -534,6 +558,7 @@ fn an_older_library_is_copied_and_then_upgraded() {
     // Already up to date, so it is not copied again.
     drop(Library::open_with(&file, &newer).unwrap());
     let library = open_with_error(&file);
+    let now = MIGRATIONS.len() as u32;
     assert!(matches!(
         library,
         Error::Newer { found, supported } if (found, supported) == (now + 1, now)
@@ -551,7 +576,7 @@ fn open_with_error(file: &Path) -> Error {
 fn a_library_from_before_saved_searches_gets_them() {
     let dir = TempDir::new("library-first-layout");
     let file = dir.path().join("library.db");
-    drop(Library::open_with(&file, &MIGRATIONS[..1]).unwrap());
+    drop(Library::open_with(&file, &MIGRATIONS[..2]).unwrap());
 
     let mut library = Library::open(&file).unwrap();
     assert_eq!(library.saved_searches().unwrap(), []);

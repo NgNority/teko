@@ -132,6 +132,68 @@ pub trait Records: sealed::Database {
         one(self.database(), query, [name], tag)
     }
 
+    /// The tag whose own name is `name`, aliases aside.
+    fn tag_exactly(&self, name: &str) -> Result<Option<Tag>> {
+        let query = format!("{TAGS} WHERE name = ?1");
+        one(self.database(), &query, [name], tag)
+    }
+
+    /// The tag that the alias `name` stands for.
+    fn alias_target(&self, name: &str) -> Result<Option<TagId>> {
+        let query = "SELECT tag_id FROM aliases WHERE name = ?1";
+        one(self.database(), query, [name], |row| row.get(0))
+    }
+
+    /// The other names of a tag.
+    fn aliases_of(&self, tag: TagId) -> Result<Vec<String>> {
+        let query = "SELECT name FROM aliases WHERE tag_id = ?1 ORDER BY name";
+        all(self.database(), query, [tag], |row| row.get(0))
+    }
+
+    /// The implications that `tag` is either end of.
+    fn implications_of(&self, tag: TagId) -> Result<Vec<Implication>> {
+        let query = "SELECT tag_id, implies_id FROM implications \
+                     WHERE tag_id = ?1 OR implies_id = ?1 ORDER BY tag_id, implies_id";
+        all(self.database(), query, [tag], |row| {
+            Ok(Implication {
+                tag: row.get(0)?,
+                implies: row.get(1)?,
+            })
+        })
+    }
+
+    /// What every picture records about a tag, also that it was removed.
+    fn taggings_with(&self, tag: TagId) -> Result<Vec<(PictureId, Tagging)>> {
+        let query = "SELECT picture_id, source, confidence, removed FROM picture_tags \
+                     WHERE tag_id = ?1 ORDER BY picture_id";
+        all(self.database(), query, [tag], |row| {
+            let tagging = Tagging {
+                source: row.get(1)?,
+                confidence: row.get(2)?,
+                removed: row.get(3)?,
+            };
+            Ok((row.get(0)?, tagging))
+        })
+    }
+
+    /// How many pictures have the tag.
+    fn tag_count(&self, tag: TagId) -> Result<usize> {
+        let query = "SELECT count(*) FROM picture_tags WHERE tag_id = ?1 AND NOT removed";
+        let count = one(self.database(), query, [tag], |row| row.get::<_, i64>(0))?;
+        Ok(count.unwrap_or(0) as usize)
+    }
+
+    /// Whether nothing refers to the tag: no picture, not even one it was
+    /// taken off, and no alias or implication.
+    fn tag_unused(&self, tag: TagId) -> Result<bool> {
+        let query = "SELECT 1 WHERE \
+                     EXISTS (SELECT 1 FROM picture_tags WHERE tag_id = ?1) \
+                     OR EXISTS (SELECT 1 FROM aliases WHERE tag_id = ?1) \
+                     OR EXISTS (SELECT 1 FROM implications \
+                                WHERE tag_id = ?1 OR implies_id = ?1)";
+        Ok(one(self.database(), query, [tag], |_| Ok(()))?.is_none())
+    }
+
     /// The tags a picture has, by name.
     fn tags_of(&self, id: PictureId) -> Result<Vec<PictureTag>> {
         let query = "SELECT id, name, category, source, confidence \

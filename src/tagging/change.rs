@@ -4,10 +4,11 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::library::{
-    Category, Edit, Folder, Library, PictureId, Rating, Records, RelativePath, Result, Source, Tag,
-    TagId, Tagging,
+    Category, Edit, Error, Folder, Library, PictureId, Rating, Records, RelativePath, Result,
+    Source, Tag, TagId, Tagging,
 };
 
+use super::rules::{self, TagChange};
 use super::typed::Wanted;
 
 /// The most actions that can be undone.
@@ -26,19 +27,41 @@ pub enum Change {
     Favorite,
 }
 
+/// What a tag is called, and what sort it is.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Named {
+    pub name: String,
+    pub category: Category,
+}
+
 /// One thing an action changed, with what it was before and after.
 #[derive(Debug)]
-enum Step {
+pub(super) enum Step {
     Tag {
         picture: PictureId,
         tag: TagId,
         before: Option<Tagging>,
         after: Option<Tagging>,
     },
-    Category {
+    /// A tag that was typed for the first time. An undo leaves it, unused, and
+    /// a redo makes sure it is there.
+    Made(Tag),
+    /// A tag's name or category. `None` when there is no such tag.
+    Named {
         tag: TagId,
-        before: Category,
-        after: Category,
+        before: Option<Named>,
+        after: Option<Named>,
+    },
+    Alias {
+        name: String,
+        before: Option<TagId>,
+        after: Option<TagId>,
+    },
+    Implication {
+        tag: TagId,
+        implies: TagId,
+        before: bool,
+        after: bool,
     },
     Rating {
         picture: PictureId,
@@ -62,6 +85,8 @@ struct Action {
     /// Says what it did, as "Added long_hair to 100 pictures".
     label: String,
     steps: Vec<Step>,
+    /// A change to the tags themselves, not to what some pictures have.
+    managed: bool,
 }
 
 /// What was written, for whoever keeps a copy of the library.
@@ -69,8 +94,11 @@ struct Action {
 pub struct Written {
     /// Whose tags, rating, stars or favourite changed.
     pub pictures: Vec<PictureId>,
-    /// Whether a tag's category changed.
-    pub categories: bool,
+    /// Whether tags' names, categories, aliases or implications changed.
+    pub tags: bool,
+    /// The change was to the tags themselves, so what a search shows should
+    /// be found afresh.
+    pub managed: bool,
     /// What was done, for the user.
     pub message: String,
 }
@@ -95,7 +123,27 @@ impl History {
             return Ok(Written::default());
         }
         let action = library.edit(|edit| make(edit, change, pictures))?;
-        let written = written(&action.steps, action.label.clone());
+        Ok(self.keep(action))
+    }
+
+    /// Makes a change to the tags themselves, as one action. Also returns the
+    /// tag to show afterwards.
+    pub fn manage(
+        &mut self,
+        library: &mut Library,
+        change: &TagChange,
+    ) -> Result<(Written, Option<TagId>)> {
+        let done = library.edit(|edit| rules::make(edit, change))?;
+        let action = Action {
+            label: done.label,
+            steps: done.steps,
+            managed: true,
+        };
+        Ok((self.keep(action), done.show))
+    }
+
+    fn keep(&mut self, action: Action) -> Written {
+        let written = written(&action, action.label.clone());
         if !action.steps.is_empty() {
             self.undone.clear();
             self.done.push(action);
@@ -103,20 +151,28 @@ impl History {
                 self.done.remove(0);
             }
         }
-        Ok(written)
+        written
     }
 
     pub fn undo(&mut self, library: &mut Library) -> Result<Written> {
         let Some(action) = self.done.last() else {
             return Ok(Written::default());
         };
-        library.edit(|edit| {
+        let undone = library.edit(|edit| {
             for step in action.steps.iter().rev() {
                 put(edit, step, false)?;
             }
             Ok(())
-        })?;
-        let written = written(&action.steps, format!("Undone: {}", action.label));
+        });
+        if let Err(error) = undone {
+            // One that can never be undone would keep all before it from being
+            // undone too. A database that is only busy can be asked again.
+            if matches!(error, Error::Refused(_)) {
+                self.done.pop();
+            }
+            return Err(error);
+        }
+        let written = written(action, format!("Undone: {}", action.label));
         self.undone.extend(self.done.pop());
         Ok(written)
     }
@@ -125,13 +181,19 @@ impl History {
         let Some(action) = self.undone.last() else {
             return Ok(Written::default());
         };
-        library.edit(|edit| {
+        let redone = library.edit(|edit| {
             for step in &action.steps {
                 put(edit, step, true)?;
             }
             Ok(())
-        })?;
-        let written = written(&action.steps, action.label.clone());
+        });
+        if let Err(error) = redone {
+            if matches!(error, Error::Refused(_)) {
+                self.undone.pop();
+            }
+            return Err(error);
+        }
+        let written = written(action, action.label.clone());
         self.done.extend(self.undone.pop());
         Ok(written)
     }
@@ -147,6 +209,18 @@ impl History {
     }
 }
 
+/// Frees `name` for a tag or an alias of `tag`. A tag left behind by an undone
+/// action can be in the way: one that nothing refers to is deleted.
+fn clear_name(edit: &Edit, name: &str, tag: TagId) -> Result<()> {
+    if let Some(other) = edit.tag_exactly(name)?
+        && other.id != tag
+        && edit.tag_unused(other.id)?
+    {
+        edit.write_tag(other.id, None)?;
+    }
+    Ok(())
+}
+
 /// Writes what a step changed, as it was after or before.
 fn put(edit: &Edit, step: &Step, after: bool) -> Result<()> {
     match step {
@@ -156,13 +230,48 @@ fn put(edit: &Edit, step: &Step, after: bool) -> Result<()> {
             before,
             after: then,
         } => edit.restore_tag(*picture, *tag, if after { then } else { before }.as_ref()),
-        Step::Category {
+        Step::Made(tag) => {
+            if after && edit.tag(tag.id)?.is_none() {
+                clear_name(edit, &tag.name, tag.id)?;
+                edit.write_tag(tag.id, Some((&tag.name, tag.category)))?;
+            }
+            Ok(())
+        }
+        Step::Named {
             tag,
             before,
             after: then,
+        } => match if after { then } else { before } {
+            Some(named) => {
+                clear_name(edit, &named.name, *tag)?;
+                edit.write_tag(*tag, Some((&named.name, named.category)))
+            }
+            // Taking back the making of a tag: not if it has found a use.
+            None if !after && !edit.tag_unused(*tag)? => Ok(()),
+            None => edit.write_tag(*tag, None),
+        },
+        Step::Alias {
+            name,
+            before,
+            after: then,
+        } => match if after { then } else { before } {
+            Some(tag) => {
+                clear_name(edit, name, *tag)?;
+                edit.add_alias(name, *tag)
+            }
+            None => edit.remove_alias(name),
+        },
+        Step::Implication {
+            tag,
+            implies,
+            before,
+            after: then,
         } => {
-            edit.set_category(*tag, if after { *then } else { *before })?;
-            Ok(())
+            if *(if after { then } else { before }) {
+                edit.add_implication(*tag, *implies)
+            } else {
+                edit.remove_implication(*tag, *implies)
+            }
         }
         Step::Rating {
             picture,
@@ -185,15 +294,19 @@ fn put(edit: &Edit, step: &Step, after: bool) -> Result<()> {
     }
 }
 
-fn written(steps: &[Step], message: String) -> Written {
+fn written(action: &Action, message: String) -> Written {
     let mut seen = HashSet::new();
     let mut written = Written {
+        managed: action.managed,
         message,
         ..Written::default()
     };
-    for step in steps {
+    for step in &action.steps {
         match step {
-            Step::Category { .. } => written.categories = true,
+            Step::Made(_) => {}
+            Step::Named { .. } | Step::Alias { .. } | Step::Implication { .. } => {
+                written.tags = true;
+            }
             Step::Tag { picture, .. }
             | Step::Rating { picture, .. }
             | Step::Stars { picture, .. }
@@ -290,31 +403,52 @@ fn make(edit: &Edit, change: &Change, pictures: &[PictureId]) -> Result<Action> 
             }
         }
     };
-    let count = written(&steps, String::new()).pictures.len();
-    let label = match count {
+    let mut action = Action {
+        label: String::new(),
+        steps,
+        managed: false,
+    };
+    // A tag made for no picture is nothing to take back.
+    if action
+        .steps
+        .iter()
+        .all(|step| matches!(step, Step::Made(_)))
+    {
+        action.steps.clear();
+    }
+    action.label = match written(&action, String::new()).pictures.len() {
         0 => "Nothing to change".to_owned(),
         1 => format!("{label} 1 picture"),
         count => format!("{label} {count} pictures"),
     };
-    Ok(Action { label, steps })
+    Ok(action)
 }
 
 /// The tag asked for, made if need be. A category typed for a tag that no
 /// picture has is given to it, so that a slip can be put right.
 fn tag_wanted(edit: &Edit, wanted: &Wanted, steps: &mut Vec<Step>) -> Result<Tag> {
+    let new = edit.tag_named(&wanted.name)?.is_none();
     let id = edit.tag_for(&wanted.name, wanted.category.unwrap_or(Category::General))?;
     let Some(mut tag) = edit.tag(id)? else {
         unreachable!("the tag was just found or made");
     };
-    if let Some(category) = wanted.category
+    if new {
+        steps.push(Step::Made(tag.clone()));
+    } else if let Some(category) = wanted.category
         && category != tag.category
         && !edit.tag_in_use(id)?
     {
         let before = edit.set_category(id, category)?;
-        steps.push(Step::Category {
+        let named = |category| {
+            Some(Named {
+                name: tag.name.clone(),
+                category,
+            })
+        };
+        steps.push(Step::Named {
             tag: id,
-            before,
-            after: category,
+            before: named(before),
+            after: named(category),
         });
         tag.category = category;
     }

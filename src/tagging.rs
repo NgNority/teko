@@ -2,10 +2,13 @@
 //!
 //! What can be done to a set of pictures, and taken back, is in [`change`]. It
 //! is done on a thread of its own ([`worker`]), so that the window never waits
-//! for the library. [`panel`] is what the user sees.
+//! for the library. [`panel`] is what the user sees, with [`manager`], the
+//! window for changing the tags themselves ([`rules`]).
 
 mod change;
+mod manager;
 mod panel;
+mod rules;
 #[cfg(test)]
 mod tests;
 mod typed;

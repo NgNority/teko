@@ -41,6 +41,23 @@ pub fn split_category(typed: &str) -> (Option<Category>, &str) {
     (None, typed)
 }
 
+/// The one tag named in `typed`, where spaces are part of the name, or why it
+/// cannot be a tag.
+pub fn one(typed: &str) -> Result<Wanted, String> {
+    let typed = typed.trim();
+    let (category, rest) = split_category(typed);
+    let Some(name) = tag_name(rest) else {
+        return Err(format!("`{typed}` cannot be a tag name."));
+    };
+    // Search would read it as a filter, and never find the tag.
+    if let Some((key, _)) = name.split_once(':')
+        && search::KEYS.contains(&key)
+    {
+        return Err(format!("`{name}` is a search filter, not a tag name."));
+    }
+    Ok(Wanted { name, category })
+}
+
 /// The tags in `typed`, which are separated by spaces or commas, as booru
 /// tags are. Also says why any part of it cannot be a tag.
 pub fn parse(typed: &str) -> (Vec<Wanted>, Vec<String>) {
@@ -49,19 +66,10 @@ pub fn parse(typed: &str) -> (Vec<Wanted>, Vec<String>) {
         if word.is_empty() {
             continue;
         }
-        let (category, rest) = split_category(word);
-        let Some(name) = tag_name(rest) else {
-            problems.push(format!("`{word}` cannot be a tag name."));
-            continue;
-        };
-        // Search would read it as a filter, and never find the tag.
-        if let Some((key, _)) = name.split_once(':')
-            && search::KEYS.contains(&key)
-        {
-            problems.push(format!("`{name}` is a search filter, not a tag name."));
-            continue;
+        match one(word) {
+            Ok(tag) => wanted.push(tag),
+            Err(why) => problems.push(why),
         }
-        wanted.push(Wanted { name, category });
     }
     (wanted, problems)
 }

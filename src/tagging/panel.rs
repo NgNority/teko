@@ -12,6 +12,7 @@ use crate::selection::Selection;
 use crate::suggest::{self, colour};
 
 use super::change::{CATEGORIES, Change, Summary, rating_name};
+use super::manager::Manager;
 use super::typed::{self, Wanted};
 use super::worker::{Files, Request, Worker};
 
@@ -108,6 +109,8 @@ pub struct Panel {
     message: String,
     /// How many files the library had read when it was last idle.
     recorded: usize,
+    /// The window for managing tags.
+    manager: Manager,
 }
 
 /// What was written since the last call to [`Panel::written`].
@@ -129,6 +132,7 @@ impl Panel {
             problems: Vec::new(),
             message: String::new(),
             recorded: 0,
+            manager: Manager::default(),
         }
     }
 
@@ -146,15 +150,36 @@ impl Panel {
         if !written.message.is_empty() {
             self.message.clone_from(&written.message);
         }
-        (!written.pictures.is_empty() || written.categories).then_some(written)
+        (!written.pictures.is_empty() || written.tags).then_some(written)
+    }
+
+    /// The button that opens the window for managing tags.
+    pub fn manage_button(&mut self, ui: &mut egui::Ui) {
+        ui.toggle_value(&mut self.manager.open, "Manage tags");
+    }
+
+    /// Whether that window is open.
+    pub fn managing(&self) -> bool {
+        self.manager.open
+    }
+
+    /// Draws that window, if it is open. Call whether or not the panel is
+    /// shown.
+    pub fn manage(&mut self, ctx: &egui::Context, vocabulary: &Arc<Vocabulary>) {
+        self.manager
+            .show(ctx, &self.worker, vocabulary, &mut self.message);
     }
 
     /// Acts on the keys, taking the ones it uses out of the input. Call before
-    /// anything else reads them, and only while the panel is shown. Returns
-    /// whether the tag box has the keyboard, so that nothing else should act
-    /// on keys.
-    pub fn keys(&mut self, ctx: &egui::Context, targets: Targets) -> bool {
-        if self.typing {
+    /// anything else reads them, and only while the panel is shown or tags are
+    /// being managed. `shown` says whether the panel is: only undo and redo
+    /// work without it. Returns whether a tag is being typed, so that nothing
+    /// else should act on keys.
+    pub fn keys(&mut self, ctx: &egui::Context, targets: Targets, shown: bool) -> bool {
+        if self.manager.confirming(ctx) {
+            return true;
+        }
+        if self.manager.typing || (shown && self.typing) {
             // Outside the list of suggestions, Esc has already taken the box's
             // focus away. It should do no more.
             if !self.suggesting {
@@ -165,7 +190,7 @@ impl Panel {
         if ctx.memory(|memory| memory.focused().is_some()) {
             return false;
         }
-        let count = targets.count();
+        let count = if shown { targets.count() } else { 0 };
         let mut used = Vec::new();
         ctx.input_mut(|input| {
             input.events.retain(|event| {
@@ -184,7 +209,7 @@ impl Panel {
                     _ if STARS.contains(&key) => command && !modifiers.alt && count > 0,
                     _ if command || modifiers.alt || modifiers.shift => false,
                     TYPE => count > 0,
-                    NEXT => !targets.files.is_empty(),
+                    NEXT => shown && !targets.files.is_empty(),
                     FAVORITE => count > 0,
                     _ => count > 0 && RATINGS.iter().any(|&(rating, ..)| rating == key),
                 };
@@ -583,7 +608,11 @@ fn tag_row(
 }
 
 /// The tags that fit the word being typed, which may start with a category.
-fn suggestions(vocabulary: &Vocabulary, word: &str, dark: bool) -> Vec<egui::Suggestion> {
+pub(super) fn suggestions(
+    vocabulary: &Vocabulary,
+    word: &str,
+    dark: bool,
+) -> Vec<egui::Suggestion> {
     let (category, name) = typed::split_category(word);
     let prefix = &word[..word.len() - name.len()];
     // More are asked for than shown when only one category will do.

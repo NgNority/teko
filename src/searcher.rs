@@ -40,6 +40,14 @@ impl Changes {
         self.send(Command::Tags);
     }
 
+    /// The user changed the tags themselves, such as by merging two, and these
+    /// pictures' tags with them. Unlike after other changes, the search on
+    /// screen then shows exactly what it finds, and keeps nothing that has
+    /// stopped matching.
+    pub fn managed(&self, pictures: Vec<PictureId>) {
+        self.send(Command::Managed(pictures));
+    }
+
     /// Folders were moved or removed, or files are now recorded under other
     /// folders.
     pub fn files(&self) {
@@ -63,6 +71,7 @@ enum Command {
     Listing(Arc<Listing>),
     Pictures(Vec<PictureId>),
     Tags,
+    Managed(Vec<PictureId>),
     Files,
     Search(Option<Query>),
     /// Stops the thread.
@@ -244,6 +253,8 @@ struct News {
     listing: bool,
     search: bool,
     tags: bool,
+    /// The user changed them.
+    managed: bool,
     files: bool,
     pictures: Vec<PictureId>,
 }
@@ -290,6 +301,11 @@ impl Worker {
                 }
                 Command::Pictures(pictures) => news.pictures.extend(pictures),
                 Command::Tags => news.tags = true,
+                Command::Managed(pictures) => {
+                    news.tags = true;
+                    news.managed = true;
+                    news.pictures.extend(pictures);
+                }
                 Command::Files => news.files = true,
                 Command::Search(query) => {
                     news.search = query.is_some();
@@ -340,6 +356,9 @@ impl Worker {
         };
         if changed {
             self.found.clear();
+        }
+        if news.managed {
+            self.shown = None;
         }
         let vocabulary = match &self.index {
             Some((_, index)) if changed => Some(index.vocabulary()),

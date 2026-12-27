@@ -8,9 +8,10 @@ use std::thread;
 
 use eframe::egui;
 
-use crate::library::{Library, Result};
+use crate::library::{Library, Result, TagId};
 
 use super::change::{self, Change, History, Summary, Written};
+use super::rules::{self, Details, Look, TagChange};
 
 /// Some of the files in the grid.
 #[derive(Clone)]
@@ -30,6 +31,10 @@ pub enum Request {
     /// Say what these have. The number comes back with the answer.
     Show(u64, Files),
     Apply(Change, Files),
+    /// Change the tags themselves.
+    Manage(TagChange),
+    /// Say all there is about this tag. The number comes back with the answer.
+    Look(u64, Look),
     Undo,
     Redo,
     /// Find the next file without tags after `from`.
@@ -57,6 +62,10 @@ pub struct News {
     pub undoes: Option<String>,
     pub redoes: Option<String>,
     pub found: Option<Found>,
+    /// The tag of the latest [`Request::Look`]. `None` inside if it is gone.
+    pub tag: Option<(u64, Option<Arc<Details>>)>,
+    /// The tag that a [`Request::Manage`] left to be shown.
+    pub show: Option<TagId>,
     /// What could not be done.
     pub error: Option<String>,
 }
@@ -112,16 +121,31 @@ fn run(file: &std::path::Path, requests: Receiver<Request>, news: &Mutex<News>, 
     let mut history = History::default();
     // What the panel last asked about, to say again after a change.
     let mut shown: Option<(u64, Files)> = None;
+    let mut looked: Option<(u64, Look)> = None;
     loop {
         // Everything waiting is done before looking at what is selected, so
         // that selections which have already gone by are not read.
         let mut look = false;
+        let mut look_at_tag = false;
         for request in std::iter::once(first).chain(requests.try_iter()) {
             let done = match request {
                 Request::Show(number, files) => {
                     shown = Some((number, files));
                     look = true;
                     continue;
+                }
+                Request::Look(number, tag) => {
+                    looked = Some((number, tag));
+                    look_at_tag = true;
+                    continue;
+                }
+                Request::Manage(change) => {
+                    history
+                        .manage(&mut library, &change)
+                        .map(|(written, show)| {
+                            lock(news).show = show;
+                            written
+                        })
                 }
                 Request::Apply(change, files) => apply(&mut library, &mut history, &change, &files),
                 Request::Undo => history.undo(&mut library),
@@ -140,11 +164,13 @@ fn run(file: &std::path::Path, requests: Receiver<Request>, news: &Mutex<News>, 
                 }
             };
             look = true;
+            look_at_tag = true;
             let mut news = lock(news);
             match done {
                 Ok(written) => {
                     news.written.pictures.extend(written.pictures);
-                    news.written.categories |= written.categories;
+                    news.written.tags |= written.tags;
+                    news.written.managed |= written.managed;
                     news.written.message = written.message;
                 }
                 Err(error) => news.error = Some(error.to_string()),
@@ -155,6 +181,12 @@ fn run(file: &std::path::Path, requests: Receiver<Request>, news: &Mutex<News>, 
         if look && let Some((number, files)) = &shown {
             match change::summarize(&library, files.paths()) {
                 Ok(summary) => lock(news).summary = Some((*number, Arc::new(summary))),
+                Err(error) => lock(news).error = Some(error.to_string()),
+            }
+        }
+        if look_at_tag && let Some((number, tag)) = &looked {
+            match rules::details(&library, tag) {
+                Ok(details) => lock(news).tag = Some((*number, details.map(Arc::new))),
                 Err(error) => lock(news).error = Some(error.to_string()),
             }
         }

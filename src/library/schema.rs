@@ -91,6 +91,20 @@ pub const MIGRATIONS: &[&str] = &[
         search TEXT NOT NULL
     ) WITHOUT ROWID;
     ",
+    // 3
+    // A tag's number is never given to another, so that an undo which still
+    // holds it can only mean that tag.
+    "
+    CREATE TABLE new_tags (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        category TEXT NOT NULL
+            CHECK (category IN ('general', 'character', 'series', 'artist', 'meta'))
+    );
+    INSERT INTO new_tags (id, name, category) SELECT id, name, category FROM tags;
+    DROP TABLE tags;
+    ALTER TABLE new_tags RENAME TO tags;
+    ",
 ];
 
 /// How many migrations the database has had: 0 for a new one. Refuses a file
