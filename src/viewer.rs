@@ -181,6 +181,35 @@ impl Viewer {
         self.index != self.opened
     }
 
+    /// The list of files changed. `moved` says where a file is now, and `kept`
+    /// the same for one whose contents did not change. Returns false if the
+    /// file on screen is no longer in the list.
+    pub fn relist(
+        &mut self,
+        files: Arc<[PathBuf]>,
+        moved: impl Fn(usize) -> Option<usize>,
+        kept: impl Fn(usize) -> Option<usize>,
+        ctx: &egui::Context,
+    ) -> bool {
+        let Some(index) = moved(self.index) else {
+            return false;
+        };
+        let decoded = self.decoded.remove(&self.index);
+        self.decoded.clear();
+        if kept(self.index).is_some() {
+            self.decoded.extend(decoded.map(|decoded| (index, decoded)));
+        } else {
+            self.tiles = Tiles::default();
+            self.playing = None;
+        }
+        self.opened = moved(self.opened).unwrap_or(index);
+        self.index = index;
+        // What is being decoded is asked for by its old place.
+        self.decoders = Decoders::start(Arc::clone(&files), ctx.clone());
+        self.files = files;
+        true
+    }
+
     fn go(&mut self, index: usize) {
         if index != self.index && index < self.files.len() {
             self.index = index;

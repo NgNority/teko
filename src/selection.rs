@@ -57,6 +57,18 @@ impl Selection {
         self.chosen = (0..count).collect();
     }
 
+    /// The list of files changed. `moved` says where each is now, if it is
+    /// still in it.
+    pub fn remap(&mut self, moved: impl Fn(usize) -> Option<usize>) {
+        self.chosen = self
+            .chosen
+            .iter()
+            .filter_map(|&index| moved(index))
+            .collect();
+        self.cursor = self.cursor.and_then(&moved);
+        self.anchor = self.anchor.and_then(&moved);
+    }
+
     pub fn clear(&mut self) {
         self.chosen.clear();
         self.anchor = self.cursor;
@@ -120,6 +132,18 @@ mod tests {
         let mut selection = Selection::default();
         selection.extend(4, false);
         assert_eq!(chosen(&selection), [4]);
+    }
+
+    #[test]
+    fn the_selection_follows_its_files_when_the_list_changes() {
+        let mut selection = Selection::default();
+        selection.only(1);
+        selection.toggle(2);
+        selection.toggle(4);
+        // File 2 is gone, and two new ones come first.
+        selection.remap(|index| (index != 2).then_some(index + 2));
+        assert_eq!(chosen(&selection), [3, 6]);
+        assert_eq!(selection.cursor(), Some(6));
     }
 
     #[test]

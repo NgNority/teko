@@ -278,6 +278,37 @@ impl<'a> Edit<'a> {
         )
     }
 
+    /// Gives `to` what was said about `from`: its tags, also those taken off,
+    /// its rating, stars and favourite, and when it was added. For a file that
+    /// was edited, which to its owner is the same picture. Does nothing if
+    /// anything has been said about `to`.
+    pub fn carry_over(&self, from: PictureId, to: PictureId) -> Result<()> {
+        let untouched = self
+            .0
+            .prepare_cached(
+                "SELECT 1 FROM pictures WHERE id = ?1 AND rating_by IS NULL \
+                 AND stars = 0 AND NOT favorite \
+                 AND NOT EXISTS (SELECT 1 FROM picture_tags WHERE picture_id = ?1)",
+            )?
+            .exists([to])?;
+        if from == to || !untouched {
+            return Ok(());
+        }
+        self.run(
+            "INSERT INTO picture_tags (picture_id, tag_id, source, confidence, removed) \
+             SELECT ?2, tag_id, source, confidence, removed FROM picture_tags \
+             WHERE picture_id = ?1",
+            params![from, to],
+        )?;
+        self.run(
+            "UPDATE pictures SET (rating, rating_by, stars, favorite, added) = \
+             (SELECT rating, rating_by, stars, favorite, added FROM pictures WHERE id = ?1) \
+             WHERE id = ?2",
+            params![from, to],
+        )?;
+        Ok(())
+    }
+
     /// From 0, for none, to 5.
     pub fn set_stars(&self, picture: PictureId, stars: u8) -> Result<()> {
         if stars > 5 {

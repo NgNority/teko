@@ -8,11 +8,39 @@ Early prototype. The plan lives in this repository's GitHub milestones and issue
 ## Run
 
 ```sh
-cargo run --release -- <folder>
+cargo run --release -- [<folder>...]
 ```
 
-Shows the JPEG, PNG, WebP and GIF files directly inside the folder (not its
-subfolders) as a grid, sorted by name.
+Shows the JPEG, PNG, WebP and GIF files in your library as a grid, folder by
+folder, sorted by name. Folders given on the command line are added to it.
+
+## Folders
+
+Add a folder with "Add folder…" (in the "Folders" menu), by dropping it on the
+window, or on the command line. Its subfolders are included. Hidden files and
+folders, the Windows recycle bin and Mac Photos libraries are left out. Your
+files are only ever read.
+
+The pictures appear as soon as the folder has been listed. Recording them in the
+library then goes on in the background, with its progress in the top bar.
+
+At each start, and on "Check for changes", the app looks for new, changed, moved
+and removed files. A file whose size and date are unchanged is not read again.
+
+- A moved or renamed file keeps its tags.
+- A file that was edited in place keeps its tags, rating, stars and favorite.
+- A removed file leaves the grid. Its tags are kept, and it has them again if it
+  returns.
+- A folder that cannot be found, such as one on an unplugged drive, is left as
+  it was.
+
+If a whole folder moved, or its drive has another name, use "Locate…" beside it
+in the "Folders" menu to say where it is now. "Remove" takes a folder out of the
+library without touching its files. Its pictures keep their tags, and have them
+again if you add it back.
+
+Dropping folders does not work on Linux under Wayland. The "Add folder…" button
+needs the desktop's file chooser portal (or `zenity`) on Linux.
 
 ### Selecting
 
@@ -66,8 +94,8 @@ frame rate.
 
 ## Library
 
-Tags, ratings and where your pictures are will be kept in one SQLite database.
-The window does not use it yet. It will be `booru-manager/library.db` inside:
+Tags, ratings and the places of your pictures are kept in one SQLite database,
+`booru-manager/library.db` inside:
 
 - macOS: `~/Library/Application Support`
 - Linux: `$XDG_DATA_HOME`, or `~/.local/share`
@@ -128,6 +156,9 @@ cargo test --release search_speed -- --ignored --nocapture
 ```sh
 cargo run --release -- <folder> --bench summary.txt
 ```
+
+The benchmark shows the files directly inside the folder, without subfolders,
+and does not use the library.
 
 Scrolls through the folder by itself in a fixed pattern for about half a minute,
 including pauses on the screen with the most GIFs, then writes the average, 95th

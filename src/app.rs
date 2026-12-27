@@ -1,6 +1,7 @@
 //! The window contents: a top bar, and the grid or one file shown large.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,7 +9,10 @@ use eframe::egui;
 
 use crate::bench::{Bench, Setup, Step};
 use crate::cache::Cache;
+use crate::folders::Folders;
 use crate::grid::{CELL_SIZES, Grid};
+use crate::indexer::Listing;
+use crate::library::Library;
 use crate::memory;
 use crate::preview::{FPS, is_gif};
 use crate::readout::Readout;
@@ -22,17 +26,22 @@ use crate::viewer::Viewer;
 /// A sleep shorter than this is no longer than a frame of the screen.
 const SHORT_SLEEP: Duration = Duration::from_millis(20);
 
+/// The files in the grid: those of the library, or of the one folder the
+/// benchmark was given.
 enum Folder {
-    /// The app was started without one.
-    None,
+    /// The library has not been read yet.
+    Opening,
     Scanning(Scan),
     Listed(Arc<[PathBuf]>, Box<Thumbnails>),
     Failed(String),
 }
 
 pub struct BooruManager {
+    /// The benchmark's folder.
     path: Option<PathBuf>,
     folder: Folder,
+    /// The library's folders. `None` in a benchmark.
+    folders: Option<Folders>,
     grid: Grid,
     selection: Selection,
     /// The file shown large, in place of the grid.
@@ -52,11 +61,13 @@ pub struct BooruManager {
 }
 
 impl BooruManager {
-    /// With `bench` set, the app runs the scroll test and then closes. `cell`
-    /// is the size of the cells to start with.
+    /// `paths` are folders to add to the library. With `bench` set, the app
+    /// instead runs the scroll test on the first of them and then closes,
+    /// without opening the library. `cell` is the size of the cells to start
+    /// with.
     pub fn new(
         ctx: &egui::Context,
-        path: Option<PathBuf>,
+        paths: Vec<PathBuf>,
         bench: Option<PathBuf>,
         cell: Option<f32>,
     ) -> Self {
@@ -64,12 +75,18 @@ impl BooruManager {
         if let Some(cell) = cell {
             grid.cell = cell;
         }
-        let folder = match &path {
-            Some(path) => {
-                let ctx = ctx.clone();
-                Folder::Scanning(Scan::start(path.clone(), move || ctx.request_repaint()))
-            }
-            None => Folder::None,
+        let (mut path, mut folders) = (None, None);
+        let folder = if bench.is_some() {
+            path = paths.into_iter().next();
+            let ctx = ctx.clone();
+            Folder::Scanning(Scan::start(path.clone().unwrap_or_default(), move || {
+                ctx.request_repaint()
+            }))
+        } else if let Some(file) = Library::default_file() {
+            folders = Some(Folders::start(file, paths, ctx));
+            Folder::Opening
+        } else {
+            Folder::Failed("the system has no folder for data".to_owned())
         };
         let settings_file = Settings::default_file();
         let settings = settings_file
@@ -81,6 +98,7 @@ impl BooruManager {
             settings_file,
             path,
             folder,
+            folders,
             grid,
             selection: Selection::default(),
             viewer: None,
@@ -91,6 +109,51 @@ impl BooruManager {
             readout: Readout::default(),
             bench: bench.map(Bench::new),
         }
+    }
+
+    /// Puts the library's files in the grid. What is selected, open or loaded
+    /// stays with its file.
+    fn show_listing(
+        &mut self,
+        ctx: &egui::Context,
+        before: Option<Arc<Listing>>,
+        after: Arc<Listing>,
+    ) {
+        let files = Arc::clone(&after.files);
+        let Folder::Listed(shown, thumbnails) = &mut self.folder else {
+            let thumbnails = Thumbnails::start(
+                Arc::clone(&files),
+                Cache::default_folder(),
+                self.settings.preview_fps,
+                ctx.clone(),
+            );
+            self.folder = Folder::Listed(files, Box::new(thumbnails));
+            return;
+        };
+        let before = before.unwrap_or_default();
+        let places: HashMap<&Path, usize> = files
+            .iter()
+            .enumerate()
+            .map(|(index, path)| (path.as_path(), index))
+            .collect();
+        let moved = |old: usize| places.get(before.files.get(old)?.as_path()).copied();
+        // Not one whose contents changed.
+        let kept = |old: usize| moved(old).filter(|&new| before.marks[old] == after.marks[new]);
+        thumbnails.relist(
+            Arc::clone(&files),
+            Cache::default_folder(),
+            kept,
+            ctx.clone(),
+        );
+        self.selection.remap(moved);
+        self.grid.relist(before.files.len(), moved);
+        if let Some(viewer) = &mut self.viewer
+            && !viewer.relist(Arc::clone(&files), moved, kept, ctx)
+        {
+            self.viewer = None;
+            self.grid.restore(None);
+        }
+        *shown = Arc::clone(&files);
     }
 
     /// Puts a changed setting to use, and keeps it.
@@ -164,7 +227,7 @@ impl BooruManager {
             }
             Folder::Listed(..) => "The benchmark failed: no images in the folder.\n".to_owned(),
             Folder::Failed(error) => format!("The benchmark failed: {error}\n"),
-            Folder::None => "The benchmark failed: no folder was given.\n".to_owned(),
+            Folder::Opening => return,
         };
         println!("{text}");
         if let Err(error) = std::fs::write(&bench.output, text) {
@@ -206,6 +269,15 @@ impl eframe::App for BooruManager {
             };
         }
 
+        if let Some(folders) = &mut self.folders {
+            let changed = folders.update(ui.ctx());
+            if let Some(error) = folders.failed() {
+                self.folder = Folder::Failed(error.to_owned());
+            } else if let Some((before, after)) = changed {
+                self.show_listing(ui.ctx(), before, after);
+            }
+        }
+
         let textures = texture_bytes(ui.ctx());
         self.run_bench(ui.ctx(), frame, now, timing, textures);
 
@@ -224,6 +296,10 @@ impl eframe::App for BooruManager {
                 if let Some(viewer) = &mut self.viewer {
                     close |= viewer.bar(ui);
                     return;
+                }
+                if let Some(folders) = &mut self.folders {
+                    folders.menu(ui, frame);
+                    ui.separator();
                 }
                 // The benchmark keeps the size it started with.
                 let slider = egui::Slider::new(&mut self.grid.cell, CELL_SIZES).show_value(false);
@@ -251,7 +327,8 @@ impl eframe::App for BooruManager {
                 chosen |= response.drag_stopped() || (response.changed() && !response.dragged());
                 ui.separator();
                 let status = match &self.folder {
-                    Folder::None | Folder::Failed(_) => String::new(),
+                    Folder::Failed(_) => String::new(),
+                    Folder::Opening => "Opening the library…".to_owned(),
                     Folder::Scanning(scan) => format!("Scanning… {} found", scan.found()),
                     Folder::Listed(files, thumbnails) => {
                         let files = match files.len() {
@@ -259,7 +336,10 @@ impl eframe::App for BooruManager {
                             count => format!("{count} files"),
                         };
                         let (progress, previews) = (thumbnails.progress(), thumbnails.previews());
-                        if progress.ready() < progress.total {
+                        let activity = self.folders.as_ref().and_then(Folders::activity);
+                        if let Some(activity) = activity {
+                            format!("{files}, {activity}")
+                        } else if progress.ready() < progress.total {
                             format!(
                                 "{files}, {} of {} thumbnails ready",
                                 progress.ready(),
@@ -284,6 +364,10 @@ impl eframe::App for BooruManager {
             });
         });
 
+        if let Some(folders) = &mut self.folders {
+            folders.notices(ui);
+        }
+
         if chosen {
             self.apply_settings();
         }
@@ -298,14 +382,17 @@ impl eframe::App for BooruManager {
 
         (self.moving, self.sleep, self.settled) = (0, None, false);
         egui::CentralPanel::default().show(ui, |ui| match &mut self.folder {
-            Folder::None => message(ui, "Start the app with a folder: booru-manager <folder>"),
-            Folder::Scanning(_) => {
+            Folder::Opening | Folder::Scanning(_) => {
                 ui.centered_and_justified(|ui| ui.spinner());
             }
-            Folder::Failed(error) => message(ui, &format!("Could not open {path}: {error}")),
-            Folder::Listed(files, _) if files.is_empty() => {
-                message(ui, &format!("No JPEG, PNG, WebP or GIF files in {path}"));
+            Folder::Failed(error) if self.folders.is_some() => {
+                message(ui, &format!("Could not open the library: {error}"));
             }
+            Folder::Failed(error) => message(ui, &format!("Could not open {path}: {error}")),
+            Folder::Listed(files, _) if files.is_empty() => match &mut self.folders {
+                Some(folders) => folders.empty(ui, frame),
+                None => message(ui, &format!("No JPEG, PNG, WebP or GIF files in {path}")),
+            },
             Folder::Listed(_, thumbnails) if self.viewer.is_some() => {
                 if let Some(viewer) = &mut self.viewer {
                     let placeholder = match thumbnails.picture(viewer.index()) {

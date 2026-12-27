@@ -173,6 +173,22 @@ impl Grid {
 
     /// Draws the files with what `picture` has for each, changes `selection`
     /// as the mouse and keys ask, and returns which files are on screen.
+    /// The list of files changed. Keeps the place in it: `moved` says where
+    /// each of the `before` files is now.
+    pub fn relist(&mut self, before: usize, moved: impl Fn(usize) -> Option<usize>) {
+        // At the top, stays at the top, where new files may appear.
+        self.anchor = if self.offset > 0.0 {
+            let anchor = self.anchor.min(before);
+            (anchor..before)
+                .find_map(&moved)
+                .or_else(|| (0..anchor).rev().find_map(&moved))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        self.reveal = None;
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,

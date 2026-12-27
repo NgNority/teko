@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::thread;
 use std::time::Instant;
 
 use eframe::egui::{self, Rect, TextureHandle, TextureId, TextureOptions, pos2};
@@ -99,6 +100,41 @@ impl Thumbnails {
             bytes: 0,
             budget,
         }
+    }
+
+    /// The list of files changed. `kept` says where each file that did not
+    /// change is now, and what is loaded for it stays.
+    pub fn relist(
+        &mut self,
+        files: Arc<[PathBuf]>,
+        cache: Option<PathBuf>,
+        kept: impl Fn(usize) -> Option<usize>,
+        ctx: egui::Context,
+    ) {
+        let playback = Playback::new(Arc::clone(&files), cache.clone(), ctx.clone());
+        let loader = Loader::start(files, cache, self.preview_fps, ctx);
+        let old = (
+            std::mem::replace(&mut self.loader, loader),
+            std::mem::replace(&mut self.playback, playback),
+        );
+        // Stopping the old threads can mean waiting for them.
+        thread::spawn(move || drop(old));
+        self.textures = std::mem::take(&mut self.textures)
+            .into_iter()
+            .filter_map(|(index, entry)| Some((kept(index)?, entry)))
+            .collect();
+        self.bytes = self
+            .textures
+            .values()
+            .map(|entry| texture_bytes(entry.texture.resolution()))
+            .sum();
+        self.broken = self
+            .broken
+            .iter()
+            .filter_map(|&index| kept(index))
+            .collect();
+        self.waiting.clear();
+        self.hurried.clear();
     }
 
     pub fn picture(&self, index: usize) -> Picture {
@@ -310,7 +346,6 @@ fn near(view: &View, count: usize, most: usize) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
-    use std::thread;
     use std::time::Duration;
 
     use image::{Rgb, RgbImage};

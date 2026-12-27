@@ -86,7 +86,7 @@ fn list_images(dir: &Path, mut on_found: impl FnMut()) -> io::Result<Vec<PathBuf
     Ok(files)
 }
 
-fn is_image_name(name: &OsStr) -> bool {
+pub fn is_image_name(name: &OsStr) -> bool {
     // Hidden files include the `._name.jpg` metadata files macOS leaves on
     // external drives, which are not images.
     if name.as_encoded_bytes().starts_with(b".") {

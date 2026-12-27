@@ -1,0 +1,800 @@
+//! Keeps the library in step with the folders that were added to it, on a
+//! thread of its own.
+//!
+//! A pass over the folders first lists them all, which opens no file: what is
+//! there goes to the grid at once, and what is gone is marked as missing. Then
+//! the new and changed files are read and recorded, a batch at a time.
+//!
+//! A file that moved is read at its new place and found to be a picture the
+//! library has, so its tags are still on it. A file that was edited is a new
+//! picture, which is given what was said about the old one.
+
+mod probe;
+#[cfg(test)]
+mod tests;
+mod walk;
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fs;
+use std::panic::{self, AssertUnwindSafe};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::library::{
+    Edit, Error, FolderId, Library, NewPicture, PictureId, Records, RelativePath, Result,
+};
+pub use walk::Mark;
+
+/// The most files recorded in one change to the database, and the longest one
+/// waits to be recorded.
+const BATCH: usize = 256;
+const BATCH_AGE: Duration = Duration::from_millis(500);
+/// How many files are found between two progress reports.
+const PROGRESS_STEP: usize = 256;
+
+/// The files for the grid, in the order to show them.
+#[derive(Debug, Default, PartialEq)]
+pub struct Listing {
+    pub files: Arc<[PathBuf]>,
+    /// The size and date of each.
+    pub marks: Vec<Mark>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FolderStatus {
+    pub id: FolderId,
+    pub path: PathBuf,
+    /// Files that are there.
+    pub files: usize,
+    /// Files that were there and are not. Their tags are kept.
+    pub missing: usize,
+    /// Whether the folder itself could be listed.
+    pub found: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Activity {
+    #[default]
+    Idle,
+    /// Listing the folders.
+    Looking { found: usize },
+    /// Reading new and changed files.
+    Adding { done: usize, total: usize },
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Status {
+    /// `None` until the library has been read.
+    pub listing: Option<Arc<Listing>>,
+    /// In the order they were added.
+    pub folders: Arc<[FolderStatus]>,
+    pub activity: Activity,
+    /// Why there is no library.
+    pub failed: Option<String>,
+    /// Things that could not be done, for the user. See [`Indexer::notices`].
+    notices: Vec<String>,
+    /// Files whose contents have been read since the start.
+    pub read: usize,
+    /// One more than the number of requests the last whole pass came after.
+    settled: usize,
+}
+
+enum Command {
+    Add(Vec<PathBuf>),
+    Remove(FolderId),
+    Relocate(FolderId, PathBuf),
+    Rescan,
+}
+
+#[derive(Default)]
+struct Shared {
+    status: Mutex<Status>,
+    closing: AtomicBool,
+}
+
+impl Shared {
+    fn status(&self) -> MutexGuard<'_, Status> {
+        // Only ever replaced a field at a time, so it stays usable.
+        self.status
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+}
+
+/// The thread that looks after the folders. It stops when this is dropped.
+pub struct Indexer {
+    commands: Option<Sender<Command>>,
+    shared: Arc<Shared>,
+    #[cfg(test)]
+    thread: Option<JoinHandle<()>>,
+    #[cfg(test)]
+    sent: std::cell::Cell<usize>,
+}
+
+impl Indexer {
+    /// Opens the library in `file`, adds the folders in `add` to it and looks
+    /// at them all. `wake` is called when there is something new in
+    /// [`Self::status`].
+    pub fn start(file: PathBuf, add: Vec<PathBuf>, wake: impl Fn() + Send + 'static) -> Self {
+        let (commands, received) = mpsc::channel();
+        let shared = Arc::new(Shared::default());
+        let theirs = Arc::clone(&shared);
+        let thread = thread::Builder::new()
+            .name("library".to_owned())
+            .spawn(move || run(&file, add, &theirs, received, &wake))
+            .expect("the system can start a thread");
+        #[cfg(not(test))]
+        drop(thread);
+        Self {
+            commands: Some(commands),
+            shared,
+            #[cfg(test)]
+            thread: Some(thread),
+            #[cfg(test)]
+            sent: Default::default(),
+        }
+    }
+
+    pub fn status(&self) -> Status {
+        self.shared.status().clone()
+    }
+
+    /// What could not be done since the last call.
+    pub fn notices(&self) -> Vec<String> {
+        std::mem::take(&mut self.shared.status().notices)
+    }
+
+    /// Adds folders, with their subfolders.
+    pub fn add(&self, folders: Vec<PathBuf>) {
+        self.send(Command::Add(folders));
+    }
+
+    /// Takes a folder out of the library. Its files are left as they are, and
+    /// their tags are kept.
+    pub fn remove(&self, folder: FolderId) {
+        self.send(Command::Remove(folder));
+    }
+
+    /// Says where a folder is now.
+    pub fn relocate(&self, folder: FolderId, to: PathBuf) {
+        self.send(Command::Relocate(folder, to));
+    }
+
+    /// Looks at every folder again.
+    pub fn rescan(&self) {
+        self.send(Command::Rescan);
+    }
+
+    /// Stops the thread and waits for it, so that its folder can be removed.
+    #[cfg(test)]
+    fn close(mut self) {
+        let thread = self.thread.take();
+        drop(self);
+        if let Some(thread) = thread {
+            thread.join().unwrap();
+        }
+    }
+
+    fn send(&self, command: Command) {
+        #[cfg(test)]
+        self.sent.set(self.sent.get() + 1);
+        if let Some(commands) = &self.commands {
+            // The thread is only gone if the library could not be opened.
+            let _ = commands.send(command);
+        }
+    }
+}
+
+impl Drop for Indexer {
+    fn drop(&mut self) {
+        // Not waited for: a huge file or a drive that has stopped answering
+        // must not keep the window open. A change cut short is not made at all.
+        self.shared.closing.store(true, Ordering::Relaxed);
+        self.commands = None;
+    }
+}
+
+/// What is shown of one folder.
+struct View {
+    path: PathBuf,
+    /// Sorted as they are shown.
+    files: Vec<(RelativePath, Mark)>,
+    missing: usize,
+    found: bool,
+}
+
+/// A file to read.
+struct Job {
+    folder: FolderId,
+    path: RelativePath,
+    file: PathBuf,
+    mark: Mark,
+    /// The picture it held when last read.
+    before: Option<PictureId>,
+}
+
+struct Worker<'a> {
+    library: Library,
+    shared: &'a Shared,
+    commands: Receiver<Command>,
+    wake: &'a dyn Fn(),
+    /// Requests not yet acted on.
+    waiting: VecDeque<Command>,
+    /// Requests received so far.
+    received: usize,
+    views: BTreeMap<FolderId, View>,
+    /// Pictures found at a path that did not hold them, since the last whole
+    /// pass.
+    arrived: HashSet<PictureId>,
+}
+
+fn run(
+    file: &Path,
+    add: Vec<PathBuf>,
+    shared: &Shared,
+    commands: Receiver<Command>,
+    wake: &dyn Fn(),
+) {
+    let library = match Library::open(file) {
+        Ok(library) => library,
+        Err(error) => {
+            shared.status().failed = Some(error.to_string());
+            wake();
+            return;
+        }
+    };
+    let mut worker = Worker {
+        library,
+        shared,
+        commands,
+        wake,
+        waiting: VecDeque::new(),
+        received: 0,
+        views: BTreeMap::new(),
+        arrived: HashSet::new(),
+    };
+    // What was there last time is shown before any folder is looked at.
+    let shown = worker.show_recorded();
+    worker.report(shown);
+    let backup = back_up(file.to_owned());
+    if !add.is_empty() {
+        let added = worker.add(add);
+        worker.report(added);
+    }
+    while !shared.closing.load(Ordering::Relaxed) {
+        let whole = match worker.pass() {
+            Ok(whole) => whole,
+            Err(error) => {
+                worker.report(Err(error));
+                true
+            }
+        };
+        // One that came in as the pass ended must not wait for another.
+        if whole && worker.waiting.is_empty() {
+            let mut status = shared.status();
+            status.activity = Activity::Idle;
+            status.settled = worker.received + 1;
+            drop(status);
+            wake();
+            match worker.commands.recv() {
+                Ok(command) => worker.take(command),
+                Err(_) => break,
+            }
+        }
+        worker.interrupted();
+        while let Some(command) = worker.waiting.pop_front() {
+            let done = worker.act(command);
+            worker.report(done);
+        }
+    }
+    // A copy being written is finished, unless the app has already gone.
+    let _ = backup.join();
+}
+
+/// Takes the day's copy of the library, which can take a while.
+fn back_up(file: PathBuf) -> JoinHandle<()> {
+    thread::spawn(move || {
+        if let Err(error) = Library::open(&file).and_then(|library| library.backup_if_due()) {
+            eprintln!("could not back up the library: {error}");
+        }
+    })
+}
+
+impl Worker<'_> {
+    fn take(&mut self, command: Command) {
+        self.received += 1;
+        self.waiting.push_back(command);
+    }
+
+    /// Whether to leave the pass, to do something that was asked for.
+    fn interrupted(&mut self) -> bool {
+        while let Ok(command) = self.commands.try_recv() {
+            self.take(command);
+        }
+        !self.waiting.is_empty() || self.shared.closing.load(Ordering::Relaxed)
+    }
+
+    /// Tells the user of something that could not be done.
+    fn report(&self, done: Result<()>) {
+        if let Err(error) = done {
+            let text = error.to_string();
+            eprintln!("{text}");
+            self.shared.status().notices.push(text);
+            (self.wake)();
+        }
+    }
+
+    fn activity(&self, activity: Activity) {
+        self.shared.status().activity = activity;
+        (self.wake)();
+    }
+
+    /// Hands what is in the folders to the window.
+    fn publish(&self) {
+        let (mut files, mut marks) = (Vec::new(), Vec::new());
+        let mut folders = Vec::with_capacity(self.views.len());
+        for (&id, view) in &self.views {
+            for (path, mark) in &view.files {
+                files.push(path.under(&view.path));
+                marks.push(*mark);
+            }
+            folders.push(FolderStatus {
+                id,
+                path: view.path.clone(),
+                files: view.files.len(),
+                missing: view.missing,
+                found: view.found,
+            });
+        }
+        let before = self.shared.status().listing.clone();
+        let same = before.is_some_and(|before| *before.files == *files && before.marks == marks);
+        let mut status = self.shared.status();
+        if !same {
+            status.listing = Some(Arc::new(Listing {
+                files: files.into(),
+                marks,
+            }));
+        }
+        status.folders = folders.into();
+        drop(status);
+        (self.wake)();
+    }
+
+    /// Shows the folders as they were last recorded, without looking through
+    /// them.
+    fn show_recorded(&mut self) -> Result<()> {
+        for folder in self.library.folders()? {
+            let found = folder.path.is_dir();
+            let records = self.library.files_in(folder.id)?;
+            let missing = records.iter().filter(|record| record.missing).count();
+            let mut files: Vec<_> = records
+                .into_iter()
+                .filter(|record| found && !record.missing)
+                .map(|record| {
+                    let mark = Mark {
+                        size: record.size,
+                        modified: record.modified,
+                    };
+                    (record.path, mark)
+                })
+                .collect();
+            sort(&mut files);
+            let view = View {
+                path: folder.path,
+                files,
+                missing,
+                found,
+            };
+            self.views.insert(folder.id, view);
+        }
+        self.publish();
+        Ok(())
+    }
+
+    fn act(&mut self, command: Command) -> Result<()> {
+        match command {
+            Command::Add(folders) => self.add(folders)?,
+            Command::Remove(folder) => {
+                self.library.edit(|edit| edit.remove_folder(folder))?;
+                self.views.remove(&folder);
+                self.publish();
+            }
+            Command::Relocate(folder, to) => self.relocate(folder, &to)?,
+            Command::Rescan => {}
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, folders: Vec<PathBuf>) -> Result<()> {
+        for folder in folders {
+            let added = self.add_one(&folder);
+            self.report(added);
+        }
+        Ok(())
+    }
+
+    /// Records a folder. Its files are read by the next pass.
+    fn add_one(&mut self, folder: &Path) -> Result<()> {
+        let (path, real) = usable(folder)?;
+        // Folders that are inside the new one.
+        let mut within = Vec::new();
+        for other in self.library.folders()? {
+            let theirs = real_path(&other.path);
+            if theirs == real {
+                return Ok(());
+            }
+            if let Ok(inside) = real.strip_prefix(&theirs)
+                && walk::reaches(inside)
+            {
+                return refused(format!(
+                    "{} is already in the library, as part of {}",
+                    path.display(),
+                    other.path.display()
+                ));
+            }
+            if let Ok(inside) = theirs.strip_prefix(&real)
+                && walk::reaches(inside)
+            {
+                within.push((other.id, inside.to_owned()));
+            }
+        }
+        // What they held is now held by the new folder, so that no file is
+        // listed twice, and none is read again.
+        let id = self.library.edit(|edit| {
+            let id = edit.add_folder(&path)?;
+            for (other, inside) in &within {
+                for record in edit.files_in(*other)? {
+                    let under = inside.join(record.path.as_os_str());
+                    let Some(under) = RelativePath::new(&under) else {
+                        continue;
+                    };
+                    edit.record_file(id, &under, record.picture, record.modified)?;
+                    edit.set_missing(id, &under, record.missing)?;
+                }
+                edit.remove_folder(*other)?;
+            }
+            Ok(id)
+        })?;
+        for (other, _) in within {
+            self.views.remove(&other);
+        }
+        self.views.entry(id).or_insert_with(|| View {
+            path,
+            files: Vec::new(),
+            missing: 0,
+            found: true,
+        });
+        Ok(())
+    }
+
+    fn relocate(&mut self, folder: FolderId, to: &Path) -> Result<()> {
+        let (path, real) = usable(to)?;
+        for other in self.library.folders()? {
+            let theirs = real_path(&other.path);
+            if other.id != folder && (theirs.starts_with(&real) || real.starts_with(&theirs)) {
+                return refused(format!(
+                    "{} overlaps {}, which is already in the library",
+                    path.display(),
+                    other.path.display()
+                ));
+            }
+        }
+        self.library.edit(|edit| edit.move_folder(folder, &path))?;
+        self.views.remove(&folder);
+        Ok(())
+    }
+
+    /// Brings the library up to date with every folder. Returns whether it got
+    /// to the end: a request stops it, and the next pass carries on.
+    fn pass(&mut self) -> Result<bool> {
+        let folders = self.library.folders()?;
+        self.views
+            .retain(|id, _| folders.iter().any(|folder| folder.id == *id));
+        let mut jobs = Vec::new();
+        let mut found = 0;
+        for folder in folders {
+            if self.interrupted() {
+                return Ok(false);
+            }
+            self.activity(Activity::Looking { found });
+            let walked = walk::walk(&folder.path, || {
+                found += 1;
+                if found.is_multiple_of(PROGRESS_STEP) {
+                    self.activity(Activity::Looking { found });
+                }
+            });
+            self.look(folder.id, folder.path, walked.ok(), &mut jobs)?;
+            self.publish();
+        }
+        let whole = self.read(&jobs)?;
+        if whole {
+            // What moved is no longer counted as missing from where it was.
+            for (&id, view) in &mut self.views {
+                if view.missing > 0 {
+                    let records = self.library.files_in(id)?;
+                    view.missing = records.iter().filter(|record| record.missing).count();
+                }
+            }
+            self.publish();
+        }
+        Ok(whole)
+    }
+
+    /// Takes in what a folder holds now, without opening any file, and notes
+    /// which have to be read. `walked` is `None` if it could not be listed.
+    fn look(
+        &mut self,
+        id: FolderId,
+        root: PathBuf,
+        walked: Option<walk::Walked>,
+        jobs: &mut Vec<Job>,
+    ) -> Result<()> {
+        let records = self.library.files_in(id)?;
+        let Some(mut walked) = walked else {
+            // The drive may be unplugged. Nothing is known about its files, so
+            // nothing is changed.
+            let view = View {
+                path: root,
+                files: Vec::new(),
+                missing: records.iter().filter(|record| record.missing).count(),
+                found: false,
+            };
+            self.views.insert(id, view);
+            return Ok(());
+        };
+        sort(&mut walked.files);
+
+        let mut known: HashMap<_, _> = records
+            .into_iter()
+            .map(|record| (record.path.clone(), record))
+            .collect();
+        let (mut back, mut gone, mut missing) = (Vec::new(), Vec::new(), 0);
+        for (path, mark) in &walked.files {
+            let record = known.remove(path);
+            let unchanged = record
+                .as_ref()
+                .is_some_and(|record| (record.size, record.modified) == (mark.size, mark.modified));
+            match record {
+                Some(record) if unchanged => {
+                    if record.missing {
+                        back.push(record);
+                    }
+                }
+                record => jobs.push(Job {
+                    folder: id,
+                    path: path.clone(),
+                    file: path.under(&root),
+                    mark: *mark,
+                    before: record.map(|record| record.picture),
+                }),
+            }
+        }
+        for record in known.into_values() {
+            if record.missing {
+                missing += 1;
+            } else if !walked.hides(&record.path) {
+                missing += 1;
+                gone.push(record);
+            }
+        }
+        if !back.is_empty() || !gone.is_empty() {
+            self.library.edit(|edit| {
+                for record in &back {
+                    edit.set_missing(id, &record.path, false)?;
+                }
+                for record in &gone {
+                    edit.set_missing(id, &record.path, true)?;
+                }
+                Ok(())
+            })?;
+        }
+        let view = View {
+            path: root,
+            files: walked.files,
+            missing,
+            found: true,
+        };
+        self.views.insert(id, view);
+        Ok(())
+    }
+
+    /// Reads the files and records them. Returns whether it got to the end.
+    fn read(&mut self, jobs: &[Job]) -> Result<bool> {
+        let total = jobs.len();
+        if total > 0 {
+            self.activity(Activity::Adding { done: 0, total });
+        }
+        let cores = thread::available_parallelism().map_or(2, usize::from);
+        // Half the cores: the pictures on screen are being made at the same
+        // time.
+        let threads = (cores / 2).clamp(1, 4).min(total);
+        let next = AtomicUsize::new(0);
+        let stop = AtomicBool::new(false);
+        // Edited files, which are recorded together at the end: what is carried
+        // over depends on where the other pictures turned up.
+        let mut edited = Vec::new();
+        let whole = thread::scope(|scope| {
+            let (sender, results) = mpsc::sync_channel(BATCH);
+            for _ in 0..threads {
+                let sender = sender.clone();
+                let (next, stop) = (&next, &stop);
+                scope.spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let number = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(job) = jobs.get(number) else { break };
+                        if sender.send((number, read_file(job))).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(sender);
+            let result = self.record(jobs, &results, &mut edited);
+            // Lets the readers go.
+            stop.store(true, Ordering::Relaxed);
+            drop(results);
+            result
+        })?;
+        if whole {
+            self.record_edited(&edited)?;
+            self.arrived.clear();
+        }
+        Ok(whole)
+    }
+
+    fn record<'j>(
+        &mut self,
+        jobs: &'j [Job],
+        results: &Receiver<(usize, Option<NewPicture>)>,
+        edited: &mut Vec<(&'j Job, NewPicture)>,
+    ) -> Result<bool> {
+        let mut batch = Vec::new();
+        let mut since = Instant::now();
+        let mut done = 0;
+        loop {
+            let received = results.recv_timeout(BATCH_AGE);
+            let over = matches!(received, Err(RecvTimeoutError::Disconnected));
+            if let Ok((number, picture)) = received {
+                done += 1;
+                // One that cannot be opened is tried again next time.
+                if let Some(picture) = picture {
+                    self.shared.status().read += 1;
+                    batch.push((&jobs[number], picture));
+                }
+            }
+            let interrupted = self.interrupted();
+            if over || interrupted || batch.len() >= BATCH || since.elapsed() >= BATCH_AGE {
+                self.record_batch(&batch, edited)?;
+                batch.clear();
+                since = Instant::now();
+                if !jobs.is_empty() {
+                    self.activity(Activity::Adding {
+                        done,
+                        total: jobs.len(),
+                    });
+                }
+            }
+            if over {
+                return Ok(true);
+            }
+            if interrupted {
+                return Ok(false);
+            }
+        }
+    }
+
+    fn record_batch<'j>(
+        &mut self,
+        batch: &[(&'j Job, NewPicture)],
+        edited: &mut Vec<(&'j Job, NewPicture)>,
+    ) -> Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let arrived = &mut self.arrived;
+        self.library.edit(|edit| {
+            for (job, picture) in batch {
+                let known = edit
+                    .picture_by_hash(picture.hash)?
+                    .map(|picture| picture.id);
+                if job.before.is_some() && known != job.before {
+                    edited.push((job, picture.clone()));
+                    continue;
+                }
+                let id = edit.add_picture(picture)?;
+                edit.record_file(job.folder, &job.path, id, job.mark.modified)?;
+                if job.before.is_none() {
+                    arrived.insert(id);
+                    forget_old_places(edit, id)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Records the files whose contents changed. The new picture is given what
+    /// was said about the old one, unless the old one has moved elsewhere.
+    fn record_edited(&mut self, edited: &[(&Job, NewPicture)]) -> Result<()> {
+        if edited.is_empty() {
+            return Ok(());
+        }
+        let arrived = &mut self.arrived;
+        self.library.edit(|edit| {
+            let mut changes = Vec::with_capacity(edited.len());
+            for (job, picture) in edited {
+                let id = edit.add_picture(picture)?;
+                edit.record_file(job.folder, &job.path, id, job.mark.modified)?;
+                arrived.insert(id);
+                forget_old_places(edit, id)?;
+                changes.extend(job.before.map(|before| (before, id)));
+            }
+            for (before, after) in changes {
+                if !arrived.contains(&before) {
+                    edit.carry_over(before, after)?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Drops the records of where a picture was before it turned up elsewhere.
+fn forget_old_places(edit: &Edit, picture: PictureId) -> Result<()> {
+    for file in edit.files_of(picture)? {
+        if file.missing {
+            edit.forget_file(file.folder, &file.path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads one file. `None` if it cannot be opened.
+fn read_file(job: &Job) -> Option<NewPicture> {
+    let data = match fs::read(&job.file) {
+        Ok(data) => data,
+        Err(error) => {
+            eprintln!("could not read {}: {error}", job.file.display());
+            return None;
+        }
+    };
+    // A decoder that panics on a damaged file must not end the pass.
+    panic::catch_unwind(AssertUnwindSafe(|| probe::describe(&job.file, &data))).ok()
+}
+
+/// By name, without regard to case, with what is in a folder kept together.
+fn sort(files: &mut [(RelativePath, Mark)]) {
+    files.sort_by_cached_key(|(path, _)| {
+        let name = path.as_os_str();
+        let folded = name.to_string_lossy().to_lowercase().replace('/', "\0");
+        (folded, name.to_os_string())
+    });
+}
+
+/// The path to keep for a folder the user chose, and where it really is.
+fn usable(folder: &Path) -> Result<(PathBuf, PathBuf)> {
+    if !folder.is_dir() {
+        return refused(format!("{} is not a folder", folder.display()));
+    }
+    let real = real_path(folder);
+    // `..` cannot be taken out of a path by looking at its text.
+    let up = folder.components().any(|part| part == Component::ParentDir);
+    let path = if up {
+        real.clone()
+    } else {
+        std::path::absolute(folder)?.components().collect()
+    };
+    Ok((path, real))
+}
+
+/// Where a folder is once links are followed, to tell whether two overlap.
+fn real_path(folder: &Path) -> PathBuf {
+    fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned())
+}
+
+fn refused<T>(why: String) -> Result<T> {
+    Err(Error::Refused(why))
+}
