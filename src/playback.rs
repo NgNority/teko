@@ -325,8 +325,9 @@ impl Playback {
     fn choose(&self, scene: &Scene<'_>, tick: &mut Tick) -> HashSet<usize> {
         let ready = scene.previews.ready();
         let mut chosen = HashSet::new();
-        let visible = scene.view.visible.clone().map(|index| (index, false));
-        let hovered = scene.view.hovered.map(|index| (index, true));
+        let view = scene.view;
+        let visible = view.visible.clone().map(|at| (view.file(at), false));
+        let hovered = view.hovered.map(|at| (view.file(at), true));
         for (index, hovered) in visible.chain(hovered) {
             let room = hovered || chosen.len() < scene.most;
             if !room || !self.files.get(index).is_some_and(|path| is_gif(path)) {
@@ -391,6 +392,7 @@ mod tests {
                     columns: 4,
                     cell_pixels: 64.0,
                     hovered: None,
+                    order: None,
                 },
                 most: 100,
                 fps: 20,

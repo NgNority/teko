@@ -26,6 +26,10 @@ impl Bits {
         }
     }
 
+    pub fn contains(&self, place: u32) -> bool {
+        self.0[place as usize / 64] & (1 << (place % 64)) != 0
+    }
+
     pub fn intersect(&mut self, other: &Self) {
         self.0.iter_mut().zip(&other.0).for_each(|(a, b)| *a &= b);
     }

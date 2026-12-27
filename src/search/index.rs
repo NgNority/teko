@@ -19,6 +19,32 @@ use crate::library::{
 };
 
 const CATEGORIES: usize = 5;
+/// The categories by their numbers.
+const CATEGORY: [Category; CATEGORIES] = [
+    Category::General,
+    Category::Character,
+    Category::Series,
+    Category::Artist,
+    Category::Meta,
+];
+
+/// The tags there are to search for, for suggesting them.
+#[derive(Debug, Default)]
+pub struct Vocabulary {
+    /// The most used first.
+    pub tags: Vec<Word>,
+}
+
+/// One tag in a [`Vocabulary`].
+#[derive(Debug, PartialEq)]
+pub struct Word {
+    pub name: String,
+    pub category: Category,
+    /// How many pictures a search for it finds.
+    pub count: u32,
+    /// Other names a search finds it by.
+    pub aliases: Vec<String>,
+}
 
 struct Item {
     picture: Picture,
@@ -123,17 +149,61 @@ impl Index {
     }
 
     /// How many pictures a search can find.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.shown.count()
     }
 
-    /// Where one of a picture's files is, the same one that `order:name` sorts
-    /// by. `None` for a picture that cannot be found.
-    pub fn file(&self, picture: PictureId) -> Option<PathBuf> {
-        let file = self.items[*self.places.get(&picture)? as usize]
-            .files
-            .first()?;
-        Some(file.path.under(self.folders.get(&file.folder)?))
+    /// Where a picture's files are, the one that `order:name` sorts by first.
+    /// Nothing for a picture that cannot be found.
+    pub fn files(&self, picture: PictureId) -> impl Iterator<Item = PathBuf> {
+        let item = self
+            .places
+            .get(&picture)
+            .map(|&place| &self.items[place as usize]);
+        item.into_iter()
+            .flat_map(|item| &item.files)
+            .filter_map(|file| Some(file.path.under(self.folders.get(&file.folder)?)))
+    }
+
+    /// Every tag with its aliases and how many pictures a search for it finds,
+    /// the most used first.
+    pub fn vocabulary(&self) -> Vocabulary {
+        let mut aliases: Vec<Vec<String>> = vec![Vec::new(); self.tags.len()];
+        for (name, &number) in &self.names {
+            if *name != self.tags[number as usize].name {
+                aliases[number as usize].push(name.clone());
+            }
+        }
+        let mut tags: Vec<Word> = self
+            .numbers
+            .values()
+            .map(|&number| {
+                let tag = &self.tags[number as usize];
+                let count = if tag.implied_by.is_empty() {
+                    let found = tag.pictures.iter();
+                    found.filter(|&&place| self.shown.contains(place)).count()
+                } else {
+                    let mut found = Bits::none(self.items.len());
+                    let implying = tag.implied_by.iter().map(|&n| &self.tags[n as usize]);
+                    for tag in std::iter::once(tag).chain(implying) {
+                        tag.pictures.iter().for_each(|&place| found.insert(place));
+                    }
+                    found.intersect(&self.shown);
+                    found.count()
+                };
+                let mut aliases = std::mem::take(&mut aliases[number as usize]);
+                aliases.sort_unstable();
+                Word {
+                    name: tag.name.clone(),
+                    category: CATEGORY[tag.category],
+                    count: count as u32,
+                    aliases,
+                }
+            })
+            .collect();
+        tags.sort_unstable_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+        Vocabulary { tags }
     }
 
     /// Reads these pictures again, with their tags and files. Takes in new ones

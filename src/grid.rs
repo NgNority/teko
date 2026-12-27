@@ -171,8 +171,15 @@ impl Grid {
         self.reveal = reveal;
     }
 
-    /// Draws the files with what `picture` has for each, changes `selection`
-    /// as the mouse and keys ask, and returns which files are on screen.
+    /// Shows the first files again, as for a new search.
+    pub fn scroll_to_top(&mut self) {
+        self.anchor = 0;
+        self.offset = 0.0;
+        self.reveal = None;
+        // The next frame scrolls there.
+        self.restore = true;
+    }
+
     /// The list of files changed. Keeps the place in it: `moved` says where
     /// each of the `before` files is now.
     pub fn relist(&mut self, before: usize, moved: impl Fn(usize) -> Option<usize>) {
@@ -189,6 +196,8 @@ impl Grid {
         self.reveal = None;
     }
 
+    /// Draws the files with what `picture` has for each, changes `selection`
+    /// as the mouse and keys ask, and returns which files are on screen.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -287,6 +296,7 @@ impl Grid {
                 hovered,
                 columns: layout.columns,
                 cell_pixels: layout.cell * ui.ctx().pixels_per_point(),
+                order: None,
             },
             open,
         }

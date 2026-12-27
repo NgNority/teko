@@ -27,11 +27,19 @@ mod speed;
 #[cfg(test)]
 mod tests;
 
-pub use index::Index;
-pub use query::Problem;
+pub use filter::{KEYS, values};
+pub use index::{Index, Vocabulary, Word};
+pub use query::{Problem, order_terms};
+pub use sort::{By, ORDERS, Order};
 
 use jiff::tz::TimeZone;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Reads a search in which no word is a tag, to check the terms in it.
+#[cfg(test)]
+pub fn parse_for_test(text: &str, zone: &TimeZone, problems: &mut Vec<Problem>) {
+    query::parse(text, &|_| false, zone, problems);
+}
 
 /// What a search depends on besides the library and its text.
 pub struct Context {

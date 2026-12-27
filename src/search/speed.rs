@@ -173,6 +173,22 @@ fn search_speed() {
         format!("({first} or {second} or *_dress) -rating:e -folder:set3 width:>500 order:name"),
     ];
 
+    // Suggestions are made on the UI thread, so must fit in a frame.
+    let started = Instant::now();
+    let vocabulary = index.vocabulary();
+    println!("listed the tags to suggest in {:.1?}", started.elapsed());
+    for word in [
+        "t", "tag1", "hair", "_h", "alias1", "-tag19", "rating:", "nothing",
+    ] {
+        let started = Instant::now();
+        let found = crate::suggest::for_search(&vocabulary, word).len();
+        let took = started.elapsed();
+        println!("{took:>9.2?} {found:>3} suggestions for {word:?}");
+        if !cfg!(debug_assertions) {
+            assert!(took < Duration::from_millis(16), "{word:?} took {took:?}");
+        }
+    }
+
     let mut slowest = Duration::ZERO;
     println!("{:>9} {:>9} {:>7}  search", "median", "worst", "found");
     for text in &searches {

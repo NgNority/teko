@@ -1,3 +1,4 @@
+use crate::searcher::Changes;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -41,7 +42,7 @@ impl Test {
     /// looked at everything.
     fn start(&self, add: &[&str]) -> Indexer {
         let add = add.iter().map(|folder| self.path(folder)).collect();
-        let indexer = Indexer::start(self.path("data/library.db"), add, || ());
+        let indexer = Indexer::start(self.path("data/library.db"), add, Changes::none(), || ());
         settle(&indexer);
         indexer
     }
@@ -393,7 +394,12 @@ fn a_library_that_cannot_be_opened_says_why() {
         "data/library.db",
         "this is not a database, but it is long enough to tell",
     );
-    let indexer = Indexer::start(test.path("data/library.db"), Vec::new(), || ());
+    let indexer = Indexer::start(
+        test.path("data/library.db"),
+        Vec::new(),
+        Changes::none(),
+        || (),
+    );
     let start = Instant::now();
     while indexer.status().failed.is_none() {
         assert!(start.elapsed() < Duration::from_secs(60), "timed out");

@@ -108,8 +108,25 @@ it, and copy the backup to `library.db`.
 
 ## Search
 
-The search engine is in place, and the search bar that will use it comes next.
-It follows Danbooru's syntax.
+Type in the bar above the grid, which `/` or Cmd or Ctrl+F goes to. The grid
+follows as you type, with the number of results beside the bar, or what is wrong
+with the search.
+
+While you type a word, tags and filters that fit it are listed, tags in the
+colour of their category and with how many pictures have them, found by their
+aliases too. The up and down arrows choose one, and Enter, Tab or a click takes
+it. Esc closes the list. With no list open, Enter leaves the bar for the grid,
+and up and down go through your past searches, which are kept in `searches.txt`
+beside the settings.
+
+Results stay in the grid's own order, folder by folder, unless the sort picker
+or an `order:` in the search says otherwise. The button beside the picker turns
+the order round.
+
+A picture that stops matching, because its tags changed, stays in the results
+until you press Enter in the bar to search again.
+
+The syntax is Danbooru's.
 
 | Typed | Finds pictures |
 | --- | --- |
@@ -141,7 +158,7 @@ Numbers and dates take `10`, `>10`, `>=10`, `<10`, `<=10`, `5..20`, `..20`,
 `mpixels:`, `filesize:` and `duration:` alone match all that rounds to what was
 typed, so `filesize:2mb` finds 1.5 to 2.5 MB and `filesize:2.0mb` 1.95 to 2.05.
 
-`order:` takes `added` (the default, newest first), `date`, `name`, `filesize`,
+`order:` takes `added` (newest first), `date`, `name`, `filesize`,
 `width`, `height`, `mpixels`, `landscape`, `portrait`, `tagcount`, `duration`,
 `stars` and `random`. Add `_asc` or `_desc` to choose the direction.
 

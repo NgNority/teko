@@ -11,6 +11,7 @@ use eframe::egui;
 
 use crate::indexer::{Activity, FolderStatus, Indexer, Listing, Status};
 use crate::library::FolderId;
+use crate::searcher::Changes;
 
 /// How soon after the library thread has news the window is redrawn. Progress
 /// comes often, and is not worth a frame each time.
@@ -39,9 +40,9 @@ pub struct Folders {
 
 impl Folders {
     /// Opens the library in `file` and adds the folders in `add`.
-    pub fn start(file: PathBuf, add: Vec<PathBuf>, ctx: &egui::Context) -> Self {
+    pub fn start(file: PathBuf, add: Vec<PathBuf>, changes: Changes, ctx: &egui::Context) -> Self {
         let ctx = ctx.clone();
-        let indexer = Indexer::start(file, add, move || ctx.request_repaint_after(NEWS));
+        let indexer = Indexer::start(file, add, changes, move || ctx.request_repaint_after(NEWS));
         Self {
             indexer,
             status: Status::default(),

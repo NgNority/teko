@@ -39,15 +39,29 @@ pub enum Picture {
     Broken,
 }
 
-/// The files on screen, as last drawn.
+/// What is on screen, as last drawn. `visible` and `hovered` are places in the
+/// grid.
 #[derive(Clone, Debug)]
 pub struct View {
     pub visible: Range<usize>,
     pub columns: usize,
     /// The size of a cell in pixels of the screen.
     pub cell_pixels: f32,
-    /// The file under the pointer.
+    /// The place under the pointer.
     pub hovered: Option<usize>,
+    /// Which file is at each place, when the grid does not show all the files
+    /// in their own order. A search does that.
+    pub order: Option<Arc<[u32]>>,
+}
+
+impl View {
+    /// The file at a place in the grid.
+    pub fn file(&self, place: usize) -> usize {
+        match &self.order {
+            Some(order) => order[place] as usize,
+            None => place,
+        }
+    }
 }
 
 struct Entry {
@@ -166,7 +180,7 @@ impl Thumbnails {
     }
 
     /// Call once a frame with what is on screen. `count` is the number of
-    /// files, and `moving` the most GIFs that move at once.
+    /// files in the grid, and `moving` the most GIFs that move at once.
     pub fn update(
         &mut self,
         ctx: &egui::Context,
@@ -180,7 +194,10 @@ impl Thumbnails {
         // No thumbnail takes more than this, so what is kept for one view
         // always fits the budget.
         let most = (self.budget / texture_bytes([size as usize; 2])).max(1) as usize;
-        let near = near(view, count, most);
+        let near: Vec<usize> = near(view, count, most)
+            .into_iter()
+            .map(|place| view.file(place))
+            .collect();
         let near_set: HashSet<usize> = near.iter().copied().collect();
 
         for loaded in self.loader.collect() {
@@ -195,7 +212,8 @@ impl Thumbnails {
                 entry.used = self.frame;
             }
         }
-        self.drop_over_budget(view.visible.start);
+        let first = view.visible.start;
+        self.drop_over_budget(if first < count { view.file(first) } else { 0 });
 
         let wanted = near
             .iter()
@@ -323,8 +341,9 @@ fn size_for(pixels: f32) -> u32 {
         .unwrap_or(SIZE)
 }
 
-/// The files to have loaded, the most urgent first: those on screen, then those
-/// up to a screen below and above, the closest first. No more than `most`.
+/// The places whose files to have loaded, the most urgent first: those on
+/// screen, then those up to a screen below and above, the closest first. No more
+/// than `most`.
 fn near(view: &View, count: usize, most: usize) -> Vec<usize> {
     let visible = view.visible.start.min(count)..view.visible.end.min(count);
     let screen = visible.len().max(view.columns);
@@ -359,6 +378,7 @@ mod tests {
             columns: 4,
             cell_pixels,
             hovered: None,
+            order: None,
         }
     }
 

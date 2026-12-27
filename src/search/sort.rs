@@ -1,5 +1,22 @@
 //! The orders results can come in.
 
+/// What may follow `order:`, apart from `_asc` and `_desc`.
+pub const ORDERS: [&str; 13] = [
+    "added",
+    "date",
+    "name",
+    "filesize",
+    "width",
+    "height",
+    "mpixels",
+    "landscape",
+    "portrait",
+    "tagcount",
+    "duration",
+    "stars",
+    "random",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
     Added,

@@ -8,8 +8,9 @@ mod cache;
 mod folders;
 mod full;
 mod grid;
+mod history;
 mod indexer;
-// The window only uses the folders and files so far, not the tags.
+// Not all of it has a use in the window yet, such as changing tags.
 #[cfg_attr(not(test), allow(dead_code, unused_imports))]
 mod library;
 mod loader;
@@ -19,12 +20,13 @@ mod player;
 mod preview;
 mod readout;
 mod scan;
-// Nothing in the window uses it yet: the search bar comes next.
-#[cfg_attr(not(test), allow(dead_code, unused_imports))]
 mod search;
+mod search_bar;
+mod searcher;
 mod selection;
 mod settings;
 mod stats;
+mod suggest;
 #[cfg(test)]
 mod testing;
 mod thumbnail;

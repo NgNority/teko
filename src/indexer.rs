@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use crate::library::{
     Edit, Error, FolderId, Library, NewPicture, PictureId, Records, RelativePath, Result,
 };
+use crate::searcher::Changes;
 pub use walk::Mark;
 
 /// The most files recorded in one change to the database, and the longest one
@@ -118,14 +119,19 @@ pub struct Indexer {
 impl Indexer {
     /// Opens the library in `file`, adds the folders in `add` to it and looks
     /// at them all. `wake` is called when there is something new in
-    /// [`Self::status`].
-    pub fn start(file: PathBuf, add: Vec<PathBuf>, wake: impl Fn() + Send + 'static) -> Self {
+    /// [`Self::status`], and `changes` told of the records that changed.
+    pub fn start(
+        file: PathBuf,
+        add: Vec<PathBuf>,
+        changes: Changes,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
         let (commands, received) = mpsc::channel();
         let shared = Arc::new(Shared::default());
         let theirs = Arc::clone(&shared);
         let thread = thread::Builder::new()
             .name("library".to_owned())
-            .spawn(move || run(&file, add, &theirs, received, &wake))
+            .spawn(move || run(&file, add, &theirs, received, changes, &wake))
             .expect("the system can start a thread");
         #[cfg(not(test))]
         drop(thread);
@@ -222,6 +228,7 @@ struct Worker<'a> {
     shared: &'a Shared,
     commands: Receiver<Command>,
     wake: &'a dyn Fn(),
+    changes: Changes,
     /// Requests not yet acted on.
     waiting: VecDeque<Command>,
     /// Requests received so far.
@@ -237,6 +244,7 @@ fn run(
     add: Vec<PathBuf>,
     shared: &Shared,
     commands: Receiver<Command>,
+    changes: Changes,
     wake: &dyn Fn(),
 ) {
     let library = match Library::open(file) {
@@ -252,6 +260,7 @@ fn run(
         shared,
         commands,
         wake,
+        changes,
         waiting: VecDeque::new(),
         received: 0,
         views: BTreeMap::new(),
@@ -400,6 +409,7 @@ impl Worker<'_> {
             Command::Add(folders) => self.add(folders)?,
             Command::Remove(folder) => {
                 self.library.edit(|edit| edit.remove_folder(folder))?;
+                self.changes.files();
                 self.views.remove(&folder);
                 self.publish();
             }
@@ -459,6 +469,9 @@ impl Worker<'_> {
             }
             Ok(id)
         })?;
+        if !within.is_empty() {
+            self.changes.files();
+        }
         for (other, _) in within {
             self.views.remove(&other);
         }
@@ -484,6 +497,7 @@ impl Worker<'_> {
             }
         }
         self.library.edit(|edit| edit.move_folder(folder, &path))?;
+        self.changes.files();
         self.views.remove(&folder);
         Ok(())
     }
@@ -591,6 +605,9 @@ impl Worker<'_> {
                 }
                 Ok(())
             })?;
+            let changed = back.iter().chain(&gone);
+            self.changes
+                .pictures(changed.map(|record| record.picture).collect());
         }
         let view = View {
             path: root,
@@ -696,6 +713,7 @@ impl Worker<'_> {
             return Ok(());
         }
         let arrived = &mut self.arrived;
+        let mut recorded = Vec::with_capacity(batch.len());
         self.library.edit(|edit| {
             for (job, picture) in batch {
                 let known = edit
@@ -707,13 +725,16 @@ impl Worker<'_> {
                 }
                 let id = edit.add_picture(picture)?;
                 edit.record_file(job.folder, &job.path, id, job.mark.modified)?;
+                recorded.push(id);
                 if job.before.is_none() {
                     arrived.insert(id);
                     forget_old_places(edit, id)?;
                 }
             }
             Ok(())
-        })
+        })?;
+        self.changes.pictures(recorded);
+        Ok(())
     }
 
     /// Records the files whose contents changed. The new picture is given what
@@ -723,6 +744,7 @@ impl Worker<'_> {
             return Ok(());
         }
         let arrived = &mut self.arrived;
+        let mut recorded = Vec::with_capacity(2 * edited.len());
         self.library.edit(|edit| {
             let mut changes = Vec::with_capacity(edited.len());
             for (job, picture) in edited {
@@ -730,6 +752,8 @@ impl Worker<'_> {
                 edit.record_file(job.folder, &job.path, id, job.mark.modified)?;
                 arrived.insert(id);
                 forget_old_places(edit, id)?;
+                recorded.push(id);
+                recorded.extend(job.before);
                 changes.extend(job.before.map(|before| (before, id)));
             }
             for (before, after) in changes {
@@ -738,7 +762,9 @@ impl Worker<'_> {
                 }
             }
             Ok(())
-        })
+        })?;
+        self.changes.pictures(recorded);
+        Ok(())
     }
 }
 

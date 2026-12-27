@@ -147,7 +147,7 @@ impl Fixture {
         found
             .into_iter()
             .map(|id| {
-                let file = index.file(id).unwrap();
+                let file = index.files(id).next().unwrap();
                 let file = file.strip_prefix(self.dir.path().join("Pictures")).unwrap();
                 file.to_string_lossy().replace('\\', "/")
             })

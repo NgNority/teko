@@ -11,12 +11,15 @@ use crate::bench::{Bench, Setup, Step};
 use crate::cache::Cache;
 use crate::folders::Folders;
 use crate::grid::{CELL_SIZES, Grid};
+use crate::history::History;
 use crate::indexer::Listing;
 use crate::library::Library;
 use crate::memory;
 use crate::preview::{FPS, is_gif};
 use crate::readout::Readout;
 use crate::scan::Scan;
+use crate::search_bar::{Change, SearchBar};
+use crate::searcher::Results;
 use crate::selection::Selection;
 use crate::settings::{MOVING, Settings};
 use crate::stats::{Clock, Timing};
@@ -42,6 +45,11 @@ pub struct BooruManager {
     folder: Folder,
     /// The library's folders. `None` in a benchmark.
     folders: Option<Folders>,
+    /// `None` in a benchmark.
+    search: Option<SearchBar>,
+    /// What a search found, shown in place of all the files. The grid, the
+    /// selection and the viewer count places among these.
+    found: Option<Results>,
     grid: Grid,
     selection: Selection,
     /// The file shown large, in place of the grid.
@@ -75,7 +83,7 @@ impl BooruManager {
         if let Some(cell) = cell {
             grid.cell = cell;
         }
-        let (mut path, mut folders) = (None, None);
+        let (mut path, mut folders, mut search) = (None, None, None);
         let folder = if bench.is_some() {
             path = paths.into_iter().next();
             let ctx = ctx.clone();
@@ -83,7 +91,9 @@ impl BooruManager {
                 ctx.request_repaint()
             }))
         } else if let Some(file) = Library::default_file() {
-            folders = Some(Folders::start(file, paths, ctx));
+            let bar = SearchBar::new(file.clone(), History::default_file(), ctx);
+            folders = Some(Folders::start(file, paths, bar.changes(), ctx));
+            search = Some(bar);
             Folder::Opening
         } else {
             Folder::Failed("the system has no folder for data".to_owned())
@@ -99,6 +109,8 @@ impl BooruManager {
             path,
             folder,
             folders,
+            search,
+            found: None,
             grid,
             selection: Selection::default(),
             viewer: None,
@@ -120,7 +132,10 @@ impl BooruManager {
         after: Arc<Listing>,
     ) {
         let files = Arc::clone(&after.files);
-        let Folder::Listed(shown, thumbnails) = &mut self.folder else {
+        if let Some(search) = &mut self.search {
+            search.listing(Arc::clone(&after));
+        }
+        let Folder::Listed(all, thumbnails) = &mut self.folder else {
             let thumbnails = Thumbnails::start(
                 Arc::clone(&files),
                 Cache::default_folder(),
@@ -145,15 +160,76 @@ impl BooruManager {
             kept,
             ctx.clone(),
         );
-        self.selection.remap(moved);
-        self.grid.relist(before.files.len(), moved);
-        if let Some(viewer) = &mut self.viewer
-            && !viewer.relist(Arc::clone(&files), moved, kept, ctx)
-        {
-            self.viewer = None;
-            self.grid.restore(None);
+        *all = Arc::clone(&files);
+        // What a search found stays, as far as it is still there, until the
+        // search has been run on these files.
+        let found = self.found.take();
+        self.found = found.as_ref().map(|found| found.moved(&files, moved));
+        self.rearrange(ctx, found, before.files.len(), moved, |old| {
+            kept(old).is_some()
+        });
+    }
+
+    /// Shows what a search found, or all the files again.
+    fn show_search(&mut self, ctx: &egui::Context, change: Change) {
+        let Folder::Listed(files, _) = &self.folder else {
+            return;
+        };
+        let all = files.len();
+        let (found, new) = match change {
+            Change::All if self.found.is_none() => return,
+            Change::All => (None, true),
+            Change::Found { results, new } => (Some(results), new),
+        };
+        let before = std::mem::replace(&mut self.found, found);
+        let shown = before.as_ref().map_or(all, |found| found.files.len());
+        self.rearrange(ctx, before, shown, Some, |_| true);
+        if new {
+            // A new search is read from the start. Without one, the selected
+            // picture is found again among all of them.
+            self.grid.scroll_to_top();
+            if self.found.is_none() {
+                self.grid.restore(self.selection.cursor());
+            }
         }
-        *shown = Arc::clone(&files);
+    }
+
+    /// Keeps the selection, the scroll position and the open file with their
+    /// files, now that the grid shows others, or the same in another order.
+    /// `before` is what a search had found and `shown` how many files were in
+    /// the grid. `moved` says where a file is now in the list of all of them,
+    /// and `kept` whether its contents are the same.
+    fn rearrange(
+        &mut self,
+        ctx: &egui::Context,
+        before: Option<Results>,
+        shown: usize,
+        moved: impl Fn(usize) -> Option<usize>,
+        kept: impl Fn(usize) -> bool,
+    ) {
+        let Folder::Listed(all, _) = &self.folder else {
+            return;
+        };
+        let file_at = |place: usize| match &before {
+            Some(found) => found.order.get(place).map(|&file| file as usize),
+            None => Some(place),
+        };
+        let places = self.found.as_ref().map(|found| found.places(all.len()));
+        let place_of = |file: usize| match &places {
+            Some(places) => places.get(file).copied().flatten(),
+            None => Some(file),
+        };
+        let moved = |old: usize| place_of(moved(file_at(old)?)?);
+        self.selection.remap(moved);
+        self.grid.relist(shown, moved);
+        if let Some(viewer) = &mut self.viewer {
+            let files = self.found.as_ref().map_or(all, |found| &found.files);
+            let kept = |old: usize| moved(old).filter(|_| file_at(old).is_some_and(&kept));
+            if !viewer.relist(Arc::clone(files), moved, kept, ctx) {
+                self.viewer = None;
+                self.grid.restore(None);
+            }
+        }
     }
 
     /// Puts a changed setting to use, and keeps it.
@@ -277,6 +353,9 @@ impl eframe::App for BooruManager {
                 self.show_listing(ui.ctx(), before, after);
             }
         }
+        if let Some(change) = self.search.as_mut().and_then(SearchBar::update) {
+            self.show_search(ui.ctx(), change);
+        }
 
         let textures = texture_bytes(ui.ctx());
         self.run_bench(ui.ctx(), frame, now, timing, textures);
@@ -367,6 +446,15 @@ impl eframe::App for BooruManager {
         if let Some(folders) = &mut self.folders {
             folders.notices(ui);
         }
+        if let Some(search) = &mut self.search
+            && self.viewer.is_none()
+            && matches!(self.folder, Folder::Listed(..))
+        {
+            let found = self.found.as_ref();
+            egui::Panel::top("search").show(ui, |ui| {
+                search.show(ui, found.map(|found| (found.files.len(), found.stale)));
+            });
+        }
 
         if chosen {
             self.apply_settings();
@@ -395,7 +483,12 @@ impl eframe::App for BooruManager {
             },
             Folder::Listed(_, thumbnails) if self.viewer.is_some() => {
                 if let Some(viewer) = &mut self.viewer {
-                    let placeholder = match thumbnails.picture(viewer.index()) {
+                    let place = viewer.index();
+                    let file = self
+                        .found
+                        .as_ref()
+                        .map_or(place, |found| found.order[place] as usize);
+                    let placeholder = match thumbnails.picture(file) {
                         Picture::Ready(shown) => Some(shown),
                         Picture::Loading | Picture::Broken => None,
                     };
@@ -404,9 +497,21 @@ impl eframe::App for BooruManager {
                 }
             }
             Folder::Listed(files, thumbnails) => {
-                let shown = self.grid.show(ui, files, &mut self.selection, |index| {
-                    thumbnails.picture(index)
+                let order = self.found.as_ref().map(|found| Arc::clone(&found.order));
+                let files = self.found.as_ref().map_or(&*files, |found| &found.files);
+                let space = ui.available_rect_before_wrap();
+                let shown = self.grid.show(ui, files, &mut self.selection, |place| {
+                    thumbnails.picture(order.as_ref().map_or(place, |o| o[place] as usize))
                 });
+                if files.is_empty() {
+                    ui.painter().text(
+                        space.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "No pictures match this search.",
+                        egui::FontId::proportional(14.0),
+                        ui.visuals().weak_text_color(),
+                    );
+                }
                 // Not while the benchmark drives the grid.
                 if let Some(index) = shown.open
                     && self.bench.is_none()
@@ -414,12 +519,15 @@ impl eframe::App for BooruManager {
                     self.viewer = Some(Viewer::open(Arc::clone(files), index, ui.ctx()));
                     ui.ctx().request_repaint();
                 }
-                let view = shown.view;
+                let mut view = shown.view;
+                view.order = order;
                 if let Some(bench) = &mut self.bench {
                     let shown = view
                         .visible
                         .clone()
-                        .filter(|&index| !matches!(thumbnails.picture(index), Picture::Loading))
+                        .filter(|&place| {
+                            !matches!(thumbnails.picture(view.file(place)), Picture::Loading)
+                        })
                         .count();
                     bench.cells(shown, view.visible.len());
                 }

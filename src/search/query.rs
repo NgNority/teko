@@ -209,6 +209,28 @@ fn split<'a>(
     tokens
 }
 
+/// Where the `order:` terms of a search are, as typed.
+pub fn order_terms(text: &str) -> Vec<Range<usize>> {
+    let mut terms = Vec::new();
+    let mut at = 0;
+    loop {
+        at += text[at..].len() - text[at..].trim_start().len();
+        if at == text.len() {
+            return terms;
+        }
+        let end = at + word_length(&text[at..]);
+        let word = text[at..end].trim_start_matches(['-', '~', '(']);
+        if word
+            .get(..6)
+            .is_some_and(|head| head.eq_ignore_ascii_case("order:"))
+        {
+            let start = end - word.len();
+            terms.push(start..start + word.trim_end_matches(')').len());
+        }
+        at = end;
+    }
+}
+
 /// How far the word at the start of `text` goes: to the next space, not counting
 /// spaces inside the quotes of `name:"..."` and `folder:"..."`.
 fn word_length(text: &str) -> usize {

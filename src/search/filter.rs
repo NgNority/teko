@@ -16,6 +16,52 @@ pub const KEYS: [&str; 22] = [
     "folder", "name", "stars", "order",
 ];
 
+/// What may follow `key:`, to suggest, each with what it means. All that there
+/// is for a filter that takes words, and examples for one that takes numbers or
+/// dates.
+pub fn values(key: &str) -> &'static [(&'static str, &'static str)] {
+    match key {
+        "rating" => &[
+            ("g", "general"),
+            ("s", "sensitive"),
+            ("q", "questionable"),
+            ("e", "explicit"),
+        ],
+        "is" => &[
+            ("sfw", "rated g or s"),
+            ("nsfw", "rated q or e"),
+            ("animated", "moves"),
+            ("favorite", "your favorites"),
+        ],
+        "filetype" => &[("jpg", ""), ("png", ""), ("webp", ""), ("gif", "")],
+        "tagcount" => &[("0", "untagged"), ("<10", "few tags"), (">30", "many tags")],
+        "gentags" | "chartags" | "copytags" | "arttags" | "metatags" => {
+            &[("0", "none"), (">=1", "at least one")]
+        }
+        "width" => &[(">=1920", "that wide or more"), ("<1000", "narrower")],
+        "height" => &[(">=1080", "that tall or more"), ("<1000", "shorter")],
+        "mpixels" => &[(">4", "megapixels"), ("<1", "small")],
+        "ratio" => &[
+            ("16:9", "widescreen"),
+            ("1:1", "square"),
+            ("<1", "tall"),
+            (">1", "wide"),
+        ],
+        "filesize" => &[(">2mb", "large"), ("<200kb", "small")],
+        "duration" => &[(">5", "seconds"), ("<2", "short loops")],
+        "date" => &[("2026", "a year"), ("2026-12", "a month")],
+        "added" => &[(">=2026-12-01", "since a day"), ("2026-12", "a month")],
+        "age" => &[
+            ("<1d", "added today"),
+            ("<1w", "this week"),
+            ("<1mo", "this month"),
+        ],
+        "stars" => &[(">=4", "4 or 5 stars"), ("5", ""), ("0", "not rated")],
+        "folder" | "name" => &[],
+        _ => &[],
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Filter {
     Rating(Vec<Rating>),
