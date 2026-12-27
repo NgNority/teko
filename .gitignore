@@ -1,2 +1,4 @@
 /target
 .DS_Store
+# Personal test images, kept out of the repository.
+/sample_images/
