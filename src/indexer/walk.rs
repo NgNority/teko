@@ -72,7 +72,7 @@ pub fn walk(root: &Path, mut on_found: impl FnMut()) -> io::Result<Walked> {
                         continue;
                     };
                     let name = entry.file_name();
-                    if is_hidden(&name) {
+                    if is_hidden(&name) || marked_hidden(|| entry.metadata()) {
                         continue;
                     }
                     let Ok(mut kind) = entry.file_type() else {
@@ -130,6 +130,21 @@ fn is_hidden(name: &OsStr) -> bool {
     name.as_encoded_bytes().starts_with(b".")
 }
 
+/// Windows marks files and folders as hidden instead of naming them with a dot.
+/// Listing a folder already tells, so asking costs nothing there.
+#[cfg(windows)]
+fn marked_hidden(metadata: impl FnOnce() -> io::Result<Metadata>) -> bool {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    metadata().is_ok_and(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+}
+
+#[cfg(not(windows))]
+fn marked_hidden(_: impl FnOnce() -> io::Result<Metadata>) -> bool {
+    false
+}
+
 /// Folders that hold copies the user did not put there: what Windows has thrown
 /// away, and the insides of a Mac's Photos library.
 fn is_skipped(name: &OsStr) -> bool {
@@ -139,11 +154,13 @@ fn is_skipped(name: &OsStr) -> bool {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("photoslibrary"))
 }
 
-/// Whether walking a folder gets to the folder at `inside`, relative to it.
-pub fn reaches(inside: &Path) -> bool {
-    inside
-        .iter()
-        .all(|name| !is_hidden(name) && !is_skipped(name))
+/// Whether walking `root` gets to the folder at `inside`, relative to it.
+pub fn reaches(root: &Path, inside: &Path) -> bool {
+    let mut at = root.to_owned();
+    inside.iter().all(|name| {
+        at.push(name);
+        !is_hidden(name) && !is_skipped(name) && !marked_hidden(|| fs::symlink_metadata(&at))
+    })
 }
 
 #[cfg(test)]
@@ -189,6 +206,32 @@ mod tests {
         assert!(walked.unreadable.is_empty());
         assert_eq!(walked.files[0].1.size, 4);
         assert!(walk(&dir.path().join("nope"), || ()).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn leaves_out_what_windows_has_marked_hidden() {
+        let dir = TempDir::new("walk-marked");
+        for path in ["a.png", "b.png", "AppData/c.png", "one/d.png"] {
+            make(&dir, path);
+        }
+        for path in ["b.png", "AppData"] {
+            let marked = std::process::Command::new("attrib")
+                .arg("+h")
+                .arg(dir.path().join(path))
+                .status()
+                .unwrap();
+            assert!(marked.success());
+        }
+
+        let walked = walk(dir.path(), || ()).unwrap();
+
+        assert_eq!(names(&walked), ["a.png", "one/d.png"]);
+        assert!(reaches(dir.path(), Path::new("one")));
+        assert!(!reaches(dir.path(), Path::new("AppData")));
+        // A folder that is added itself is listed, hidden or not.
+        let added = walk(&dir.path().join("AppData"), || ()).unwrap();
+        assert_eq!(names(&added), ["c.png"]);
     }
 
     #[cfg(unix)]

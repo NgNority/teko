@@ -73,9 +73,11 @@ fn categorized(typed: &str) -> (&str, Category) {
 }
 
 struct Fixture {
-    dir: TempDir,
     library: Library,
     folder: FolderId,
+    /// Last, so that the library is closed before its folder is removed, which
+    /// Windows needs.
+    dir: TempDir,
 }
 
 impl Fixture {

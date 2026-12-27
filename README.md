@@ -18,7 +18,8 @@ folder, sorted by name. Folders given on the command line are added to it.
 
 Add a folder with "Add folder…" (in the "Folders" menu), by dropping it on the
 window, or on the command line. Its subfolders are included. Hidden files and
-folders, the Windows recycle bin and Mac Photos libraries are left out. Your
+folders (by a dot at the start of the name, or on Windows by being marked
+hidden), the Windows recycle bin and Mac Photos libraries are left out. Your
 files are never changed or written over.
 
 The pictures appear as soon as the folder has been listed. Recording them in the

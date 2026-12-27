@@ -785,7 +785,7 @@ pub fn place(edit: &Edit, folder: &Path) -> Result<Placed> {
             Some(Path::new(""))
         } else {
             let inside = real.strip_prefix(&theirs).ok();
-            inside.filter(|inside| walk::reaches(inside))
+            inside.filter(|inside| walk::reaches(&theirs, inside))
         };
         if let Some(inside) = inside {
             return Ok(Placed {
@@ -796,7 +796,7 @@ pub fn place(edit: &Edit, folder: &Path) -> Result<Placed> {
             });
         }
         if let Ok(inside) = theirs.strip_prefix(&real)
-            && walk::reaches(inside)
+            && walk::reaches(&real, inside)
         {
             within.push((other.id, inside.to_owned()));
         }
