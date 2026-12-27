@@ -78,6 +78,51 @@ three from before an upgrade changed the database. To go back to one, close the
 app, delete `library.db` and any `library.db-wal` and `library.db-shm` beside
 it, and copy the backup to `library.db`.
 
+## Search
+
+The search engine is in place, and the search bar that will use it comes next.
+It follows Danbooru's syntax.
+
+| Typed | Finds pictures |
+| --- | --- |
+| `long_hair blue_eyes` | with both |
+| `-hat` | without it; `-` also turns a filter or a group round |
+| `cat_ears or dog_ears` | with either; `~cat_ears ~dog_ears` is the same |
+| `(cat_ears or dog_ears) -hat` | grouped with parentheses |
+| `*_hair` | with any tag ending in `_hair` |
+
+Aliases are followed, and a picture also has the tags that its own tags imply.
+A tag or filter that does not exist is reported.
+
+Numbers and dates take `10`, `>10`, `>=10`, `<10`, `<=10`, `5..20`, `..20`,
+`5..` and lists such as `1,2`.
+
+| Filter | Finds by |
+| --- | --- |
+| `rating:g,s,q,e`, `is:sfw` (g, s), `is:nsfw` (q, e) | general, sensitive, questionable, explicit |
+| `tagcount:0`, `gentags:`, `chartags:`, `copytags:`, `arttags:`, `metatags:` | how many tags, implied ones included |
+| `width:`, `height:`, `mpixels:`, `ratio:16:9` | dimensions and shape |
+| `filesize:>2mb` | size, in b, kb, mb or gb |
+| `filetype:jpg,png,webp,gif`, `is:animated` | kind of file |
+| `duration:>5` | length of an animation, in seconds unless `ms` or `m` is given |
+| `date:2026-12`, `added:>=2026-12-27` | the file's date, or when it was added: a year, month or day |
+| `age:<2w` | how long ago it was added: `s`, `mi`, `h`, `d`, `w`, `mo`, `y` |
+| `folder:wallpapers`, `name:blue`, `name:*.png` | where the file is, from the added folder down, and what it is called; put quotes round spaces: `name:"my cat"` |
+| `is:favorite`, `stars:>=4` | your own marks |
+
+`mpixels:`, `filesize:` and `duration:` alone match all that rounds to what was
+typed, so `filesize:2mb` finds 1.5 to 2.5 MB and `filesize:2.0mb` 1.95 to 2.05.
+
+`order:` takes `added` (the default, newest first), `date`, `name`, `filesize`,
+`width`, `height`, `mpixels`, `landscape`, `portrait`, `tagcount`, `duration`,
+`stars` and `random`. Add `_asc` or `_desc` to choose the direction.
+
+To time searches over 100,000 made-up pictures with about 35 tags each:
+
+```sh
+cargo test --release search_speed -- --ignored --nocapture
+```
+
 ## Benchmark
 
 ```sh

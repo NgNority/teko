@@ -17,6 +17,9 @@ mod player;
 mod preview;
 mod readout;
 mod scan;
+// Nothing in the window uses it yet: the search bar comes next.
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+mod search;
 mod selection;
 mod settings;
 mod stats;
