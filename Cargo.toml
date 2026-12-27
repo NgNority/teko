@@ -9,6 +9,13 @@ publish = false
 # Default features include the wgpu renderer.
 eframe = "0.38.1"
 
+# Thumbnails: reading images, shrinking them and finding the cache folder.
+dirs = "7.0.0"
+fast_image_resize = "6.2.0"
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "qoi", "webp"] }
+# `image` uses it too. Used directly to decode JPEGs at a fraction of their size.
+zune-jpeg = "0.5.19"
+
 # Both are only used to ask the system how much memory the app is using.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.192"
@@ -22,7 +29,6 @@ windows-sys = { version = "0.61.2", features = [
 
 [dev-dependencies]
 gif = "0.14.2"
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 
 [[example]]
 name = "make-test-library"

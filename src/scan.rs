@@ -102,25 +102,7 @@ fn is_image_name(name: &OsStr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// An empty folder that is removed again when the test ends.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("booru-manager-{label}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::testing::TempDir;
 
     fn names(files: &[PathBuf]) -> Vec<&str> {
         files
@@ -143,13 +125,13 @@ mod tests {
             ".hidden.png",
             "._A.jpg",
         ] {
-            fs::write(dir.0.join(name), b"").unwrap();
+            fs::write(dir.path().join(name), b"").unwrap();
         }
-        fs::create_dir(dir.0.join("folder.png")).unwrap();
-        fs::write(dir.0.join("folder.png").join("inside.png"), b"").unwrap();
+        fs::create_dir(dir.path().join("folder.png")).unwrap();
+        fs::write(dir.path().join("folder.png").join("inside.png"), b"").unwrap();
 
         let mut found = 0;
-        let files = list_images(&dir.0, || found += 1).unwrap();
+        let files = list_images(dir.path(), || found += 1).unwrap();
 
         assert_eq!(
             names(&files),
@@ -161,16 +143,16 @@ mod tests {
     #[test]
     fn a_missing_folder_is_an_error() {
         let dir = TempDir::new("missing");
-        assert!(list_images(&dir.0.join("nope"), || ()).is_err());
+        assert!(list_images(&dir.path().join("nope"), || ()).is_err());
     }
 
     #[test]
     fn a_background_scan_delivers_its_result() {
         let dir = TempDir::new("background");
-        fs::write(dir.0.join("one.png"), b"").unwrap();
+        fs::write(dir.path().join("one.png"), b"").unwrap();
         let (woken, wakes) = mpsc::channel();
 
-        let scan = Scan::start(dir.0.clone(), move || {
+        let scan = Scan::start(dir.path().to_owned(), move || {
             let _ = woken.send(());
         });
         wakes.recv().unwrap();

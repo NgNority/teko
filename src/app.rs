@@ -1,22 +1,25 @@
 //! The window contents: a top bar and the grid.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui;
 
 use crate::bench::{Bench, Setup, Step, is_gif};
+use crate::cache::Cache;
 use crate::grid::{CELL_SIZES, Grid};
 use crate::memory;
 use crate::readout::Readout;
 use crate::scan::Scan;
 use crate::stats::{Clock, Timing};
+use crate::thumbnails::{Picture, Thumbnails};
 
 enum Folder {
     /// The app was started without one.
     None,
     Scanning(Scan),
-    Listed(Vec<PathBuf>),
+    Listed(Arc<[PathBuf]>, Thumbnails),
     Failed(String),
 }
 
@@ -64,7 +67,7 @@ impl BooruManager {
         ctx.request_repaint();
         let text = match &self.folder {
             Folder::Scanning(_) => return,
-            Folder::Listed(files) if !files.is_empty() => {
+            Folder::Listed(files, thumbnails) if !files.is_empty() => {
                 let Some(extent) = self.grid.extent() else {
                     return;
                 };
@@ -83,12 +86,13 @@ impl BooruManager {
                             scale: ctx.pixels_per_point(),
                             cell: self.grid.cell,
                             graphics: graphics(frame),
+                            thumbnails: thumbnails.progress(),
                             peak_memory: memory::process().map(|memory| memory.peak),
                         })
                     }
                 }
             }
-            Folder::Listed(_) => "The benchmark failed: no images in the folder.\n".to_owned(),
+            Folder::Listed(..) => "The benchmark failed: no images in the folder.\n".to_owned(),
             Folder::Failed(error) => format!("The benchmark failed: {error}\n"),
             Folder::None => "The benchmark failed: no folder was given.\n".to_owned(),
         };
@@ -115,7 +119,15 @@ impl eframe::App for BooruManager {
             && let Some(result) = scan.poll()
         {
             self.folder = match result {
-                Ok(files) => Folder::Listed(files),
+                Ok(files) => {
+                    let files: Arc<[PathBuf]> = files.into();
+                    let thumbnails = Thumbnails::start(
+                        Arc::clone(&files),
+                        Cache::default_folder(),
+                        ui.ctx().clone(),
+                    );
+                    Folder::Listed(files, thumbnails)
+                }
                 Err(error) => Folder::Failed(error.to_string()),
             };
         }
@@ -135,8 +147,22 @@ impl eframe::App for BooruManager {
                 let status = match &self.folder {
                     Folder::None | Folder::Failed(_) => String::new(),
                     Folder::Scanning(scan) => format!("Scanning… {} found", scan.found()),
-                    Folder::Listed(files) if files.len() == 1 => "1 file".to_owned(),
-                    Folder::Listed(files) => format!("{} files", files.len()),
+                    Folder::Listed(files, thumbnails) => {
+                        let files = match files.len() {
+                            1 => "1 file".to_owned(),
+                            count => format!("{count} files"),
+                        };
+                        let progress = thumbnails.progress();
+                        if progress.ready() < progress.total {
+                            format!(
+                                "{files}, {} of {} thumbnails ready",
+                                progress.ready(),
+                                progress.total
+                            )
+                        } else {
+                            files
+                        }
+                    }
                 };
                 ui.label(status);
                 ui.add(egui::Label::new(path.to_string()).truncate());
@@ -148,16 +174,27 @@ impl eframe::App for BooruManager {
             ui.add(egui::Label::new(egui::RichText::new(text).monospace()).truncate());
         });
 
-        egui::CentralPanel::default().show(ui, |ui| match &self.folder {
+        egui::CentralPanel::default().show(ui, |ui| match &mut self.folder {
             Folder::None => message(ui, "Start the app with a folder: booru-manager <folder>"),
             Folder::Scanning(_) => {
                 ui.centered_and_justified(|ui| ui.spinner());
             }
             Folder::Failed(error) => message(ui, &format!("Could not open {path}: {error}")),
-            Folder::Listed(files) if files.is_empty() => {
+            Folder::Listed(files, _) if files.is_empty() => {
                 message(ui, &format!("No JPEG, PNG, WebP or GIF files in {path}"));
             }
-            Folder::Listed(files) => self.grid.show(ui, files),
+            Folder::Listed(files, thumbnails) => {
+                let view = self.grid.show(ui, files, |index| thumbnails.picture(index));
+                if let Some(bench) = &mut self.bench {
+                    let shown = view
+                        .visible
+                        .clone()
+                        .filter(|&index| !matches!(thumbnails.picture(index), Picture::Loading))
+                        .count();
+                    bench.cells(shown, view.visible.len());
+                }
+                thumbnails.update(ui.ctx(), &view, files.len());
+            }
         });
     }
 }

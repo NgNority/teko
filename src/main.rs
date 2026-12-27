@@ -3,11 +3,17 @@
 
 mod app;
 mod bench;
+mod cache;
 mod grid;
+mod loader;
 mod memory;
 mod readout;
 mod scan;
 mod stats;
+#[cfg(test)]
+mod testing;
+mod thumbnail;
+mod thumbnails;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

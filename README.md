@@ -12,7 +12,17 @@ cargo run --release -- <folder>
 ```
 
 Shows the JPEG, PNG, WebP and GIF files directly inside the folder (not its
-subfolders) as a grid, sorted by name. The cells are placeholders for now.
+subfolders) as a grid, sorted by name. GIFs show their first frame for now.
+
+Each file gets a small thumbnail, made in the background and kept in the app's
+cache folder until the file changes. Your own files are only read. The cache is
+in `booru-manager/thumbnails` inside:
+
+- macOS: `~/Library/Caches`
+- Linux: `$XDG_CACHE_HOME`, or `~/.cache`
+- Windows: `%LOCALAPPDATA%`
+
+It can be deleted at any time, and is then made again.
 
 The line at the bottom shows the frame rate, the average and worst frame time
 and CPU time per frame, the memory the app is using and the memory in textures.
@@ -25,8 +35,10 @@ cargo run --release -- <folder> --bench summary.txt
 
 Scrolls through the folder by itself in a fixed pattern for about half a minute,
 including pauses on the screen with the most GIFs, then writes the average, 95th
-and 99th percentile frame times and the peak memory to the file and closes.
-Leave the window in front while it runs.
+and 99th percentile frame times, the share of cells that had their picture, the
+peak memory and how long the thumbnails took to the file and closes. Leave the
+window in front while it runs. To time making the thumbnails, delete the cache
+first.
 
 ## Test library
 

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::grid::Extent;
+use crate::loader::Progress;
 use crate::memory::megabytes;
 use crate::stats::{Summary, Timing};
 
@@ -52,7 +53,22 @@ struct Run {
     /// `None` if that frame was not to be recorded.
     last_phase: Option<usize>,
     samples: [Vec<Timing>; PHASES.len()],
+    /// Cells drawn in each phase, and how many of them had their picture.
+    cells: [Cells; PHASES.len()],
     peak_textures: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Cells {
+    pictured: u64,
+    drawn: u64,
+}
+
+impl Cells {
+    /// The share of cells that had their picture, in percent.
+    fn share(self) -> Option<f64> {
+        (self.drawn > 0).then_some(100.0 * self.pictured as f64 / self.drawn as f64)
+    }
 }
 
 /// What a summary says about the run, besides the timings.
@@ -65,6 +81,7 @@ pub struct Setup {
     pub cell: f32,
     pub graphics: String,
     pub peak_memory: Option<u64>,
+    pub thumbnails: Progress,
 }
 
 pub struct Bench {
@@ -94,6 +111,7 @@ impl Bench {
             gifs_at: extent.offset_of_row(row_with_most_gifs(files, extent)),
             last_phase: None,
             samples: Default::default(),
+            cells: Default::default(),
             peak_textures: 0,
         });
         run.peak_textures = run.peak_textures.max(textures);
@@ -120,16 +138,27 @@ impl Bench {
         Step::Done
     }
 
+    /// Call once a frame after the grid is drawn, with how many of the cells
+    /// on screen had their picture.
+    pub fn cells(&mut self, pictured: usize, drawn: usize) {
+        if let Some(run) = &mut self.run
+            && let Some(phase) = run.last_phase
+        {
+            run.cells[phase].pictured += pictured as u64;
+            run.cells[phase].drawn += drawn as u64;
+        }
+    }
+
     /// The text of the summary file.
     pub fn summary(&self, setup: &Setup) -> String {
         let empty = Default::default();
-        let (samples, textures) = match &self.run {
-            Some(run) => (&run.samples, run.peak_textures),
-            None => (&empty, 0),
+        let (samples, cells, textures) = match &self.run {
+            Some(run) => (&run.samples, run.cells, run.peak_textures),
+            None => (&empty, Default::default(), 0),
         };
         let mut text = String::new();
         // Writing to a string cannot fail.
-        let _ = write_summary(&mut text, setup, samples, textures);
+        let _ = write_summary(&mut text, setup, samples, cells, textures);
         text
     }
 }
@@ -138,6 +167,7 @@ fn write_summary(
     text: &mut String,
     setup: &Setup,
     samples: &[Vec<Timing>; PHASES.len()],
+    cells: [Cells; PHASES.len()],
     textures: u64,
 ) -> std::fmt::Result {
     let build = if cfg!(debug_assertions) {
@@ -179,6 +209,10 @@ fn write_summary(
         text,
         "time spent on a frame, without that wait. GPU time is not measured."
     )?;
+    writeln!(
+        text,
+        "\"Shown\" is the share of cells on screen that had their picture."
+    )?;
     writeln!(text)?;
     writeln!(
         text,
@@ -189,15 +223,16 @@ fn write_summary(
     for _ in 0..2 {
         write!(text, "  {:>7}{:>7}{:>7}{:>8}", "avg", "p95", "p99", "worst")?;
     }
-    writeln!(text)?;
+    writeln!(text, "{:>8}", "shown")?;
 
     let all: Vec<Timing> = samples.iter().flatten().copied().collect();
     let rows = PHASES
         .iter()
         .zip(samples)
-        .map(|(&(name, ..), samples)| (name, samples.as_slice()))
-        .chain([("all", all.as_slice())]);
-    for (name, samples) in rows {
+        .zip(cells)
+        .map(|((&(name, ..), samples), cells)| (name, samples.as_slice(), cells))
+        .chain([("all", all.as_slice(), total(cells))]);
+    for (name, samples, cells) in rows {
         write!(text, "{name:12}{:>8}", samples.len())?;
         let frame = Summary::of(samples.iter().map(|timing| timing.interval));
         let work = Summary::of(samples.iter().map(|timing| timing.work));
@@ -213,7 +248,10 @@ fn write_summary(
                 times.mean, times.p95, times.p99, times.worst
             )?;
         }
-        writeln!(text)?;
+        match cells.share() {
+            Some(share) => writeln!(text, "{share:>7.1}%")?,
+            None => writeln!(text)?,
+        }
     }
 
     writeln!(text)?;
@@ -221,7 +259,29 @@ fn write_summary(
         .peak_memory
         .map_or_else(|| "unknown".to_owned(), megabytes);
     writeln!(text, "peak memory:          {memory}")?;
-    writeln!(text, "peak texture memory:  {}", megabytes(textures))
+    writeln!(text, "peak texture memory:  {}", megabytes(textures))?;
+
+    let thumbnails = setup.thumbnails;
+    writeln!(
+        text,
+        "thumbnails:           {} of {} ready: {} made, {} from the cache, {} failed",
+        thumbnails.ready(),
+        thumbnails.total,
+        thumbnails.made,
+        thumbnails.reused,
+        thumbnails.failed
+    )?;
+    match thumbnails.finished_after {
+        Some(time) => writeln!(text, "all thumbnails after: {:.1} s", time.as_secs_f32()),
+        None => writeln!(text, "all thumbnails after: not finished"),
+    }
+}
+
+fn total(cells: [Cells; PHASES.len()]) -> Cells {
+    cells.iter().fold(Cells::default(), |sum, cells| Cells {
+        pictured: sum.pictured + cells.pictured,
+        drawn: sum.drawn + cells.drawn,
+    })
 }
 
 /// Where the grid is `time` seconds into a phase that lasts `length` seconds.
@@ -332,6 +392,7 @@ mod tests {
             };
             let now = start + Duration::from_secs(second);
             let step = bench.step(now, Some(timing), second, &files, EXTENT);
+            bench.cells(3, 4);
             assert_eq!(step == Step::Done, second == 32);
         }
         let run = bench.run.as_ref().unwrap();
@@ -350,11 +411,21 @@ mod tests {
             cell: 128.0,
             graphics: "a graphics card".to_owned(),
             peak_memory: Some(123_400_000),
+            thumbnails: Progress {
+                total: 400,
+                made: 300,
+                reused: 99,
+                failed: 1,
+                finished_after: Some(Duration::from_millis(2_500)),
+            },
         });
         for line in [
             "files:     400, of which 8 GIFs",
             "all               30     1.0",
             "peak memory:          123.4 MB",
+            "400 of 400 ready: 300 made, 99 from the cache, 1 failed",
+            "all thumbnails after: 2.5 s",
+            "75.0%",
         ] {
             assert!(summary.contains(line), "no {line:?} in\n{summary}");
         }

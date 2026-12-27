@@ -3,7 +3,9 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use eframe::egui::{self, Align2, Rect, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Rect, pos2, vec2};
+
+use crate::thumbnails::{Picture, View};
 
 /// Range of the cell size setting, in points. The smallest size fits more than
 /// 100 cells even in the smallest window.
@@ -124,7 +126,14 @@ impl Grid {
         self.driven = Some(offset);
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, files: &[PathBuf]) {
+    /// Draws the files with what `picture` has for each, and returns which
+    /// are on screen.
+    pub fn show<'a>(
+        &mut self,
+        ui: &mut egui::Ui,
+        files: &[PathBuf],
+        picture: impl Fn(usize) -> Picture<'a>,
+    ) -> View {
         // A scroll bar with its own space never covers the last column.
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         let width = ui.available_width() - ui.spacing().scroll.allocated_width();
@@ -154,7 +163,7 @@ impl Grid {
 
         let output = area.show_viewport(ui, |ui, viewport| {
             ui.set_height(layout.height());
-            draw(ui, layout, viewport, files);
+            draw(ui, layout, viewport, files, &picture)
         });
 
         let offset = output.state.clamped_offset().y;
@@ -162,11 +171,23 @@ impl Grid {
             self.anchor = (offset / layout.pitch()) as usize * layout.columns;
         }
         self.offset = offset;
+        View {
+            visible: output.inner,
+            columns: layout.columns,
+            cell_pixels: layout.cell * ui.ctx().pixels_per_point(),
+        }
     }
 }
 
-/// Draws the cells that fall inside `viewport`, and nothing else.
-fn draw(ui: &egui::Ui, layout: Layout, viewport: Rect, files: &[PathBuf]) {
+/// Draws the cells that fall inside `viewport`, and nothing else. Returns the
+/// files they show.
+fn draw<'a>(
+    ui: &egui::Ui,
+    layout: Layout,
+    viewport: Rect,
+    files: &[PathBuf],
+    picture: &impl Fn(usize) -> Picture<'a>,
+) -> Range<usize> {
     let painter = ui.painter();
     let visuals = ui.visuals();
     let font = egui::FontId::proportional(11.0);
@@ -174,27 +195,54 @@ fn draw(ui: &egui::Ui, layout: Layout, viewport: Rect, files: &[PathBuf]) {
     let margin = ((ui.max_rect().width() - used) / 2.0).max(0.0).floor();
     let origin = ui.max_rect().min + vec2(margin, 0.0);
 
-    for row in layout.visible_rows(viewport.min.y, viewport.max.y) {
+    let rows = layout.visible_rows(viewport.min.y, viewport.max.y);
+    let visible = (rows.start * layout.columns).min(layout.count)
+        ..(rows.end * layout.columns).min(layout.count);
+    // All the pictures are painted after all the backgrounds and names. Shapes
+    // that use the same texture are drawn together, so this keeps the number
+    // of draw calls near the number of pictures.
+    let mut pictures = Vec::with_capacity(visible.len());
+    for row in rows {
         let y = origin.y + row as f32 * layout.pitch();
         for (column, index) in layout.items(row).enumerate() {
             let x = origin.x + column as f32 * layout.pitch();
             let rect = Rect::from_min_size(pos2(x, y), vec2(layout.cell, layout.cell));
             painter.rect_filled(rect, 4.0, visuals.faint_bg_color);
 
+            let colour = match picture(index) {
+                Picture::Ready(texture) => {
+                    pictures.push((texture.id(), fit(texture.resolution_vec2(), rect)));
+                    continue;
+                }
+                Picture::Loading => visuals.text_color(),
+                Picture::Broken => visuals.error_fg_color,
+            };
             if layout.cell >= SMALLEST_NAMED_CELL {
                 let name = files[index].file_name().unwrap_or_default();
                 let mut job = egui::text::LayoutJob::simple_singleline(
                     name.to_string_lossy().into_owned(),
                     font.clone(),
-                    visuals.text_color(),
+                    colour,
                 );
                 job.wrap = egui::text::TextWrapping::truncate_at_width(layout.cell - 8.0);
                 let galley = painter.layout_job(job);
                 let at = Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
-                painter.galley(at.min, galley, visuals.text_color());
+                painter.galley(at.min, galley, colour);
             }
         }
     }
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    for (texture, rect) in pictures {
+        painter.image(texture, rect, uv, Color32::WHITE);
+    }
+    visible
+}
+
+/// The largest rectangle with the proportions of `size` in the middle of
+/// `cell`.
+fn fit(size: egui::Vec2, cell: Rect) -> Rect {
+    let scale = (cell.width() / size.x).min(cell.height() / size.y);
+    Rect::from_center_size(cell.center(), size * scale)
 }
 
 #[cfg(test)]
@@ -227,6 +275,22 @@ mod tests {
     }
 
     #[test]
+    fn pictures_keep_their_proportions() {
+        let cell = Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 100.0));
+        let wide = fit(vec2(256.0, 128.0), cell);
+        assert_eq!(
+            wide,
+            Rect::from_min_size(pos2(10.0, 45.0), vec2(100.0, 50.0))
+        );
+        // A small picture fills the cell too.
+        let tall = fit(vec2(10.0, 40.0), cell);
+        assert_eq!(
+            tall,
+            Rect::from_min_size(pos2(47.5, 20.0), vec2(25.0, 100.0))
+        );
+    }
+
+    #[test]
     fn a_hundred_cells_fit_in_the_smallest_window() {
         // The smallest window is 480 x 320, less the top bar and scroll bar.
         let layout = Layout::new(1_000, 460.0, *CELL_SIZES.start());
@@ -241,7 +305,9 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 600.0))),
             ..Default::default()
         };
-        let mut output = ctx.run_ui(input, |ui| grid.show(ui, files));
+        let mut output = ctx.run_ui(input, |ui| {
+            grid.show(ui, files, |_| Picture::Loading);
+        });
         // There is no GPU to give the font texture to.
         output.textures_delta.clear();
         output
