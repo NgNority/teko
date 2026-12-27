@@ -83,6 +83,14 @@ pub const MIGRATIONS: &[&str] = &[
         CHECK (tag_id <> implies_id)
     ) WITHOUT ROWID;
     ",
+    // 2
+    "
+    CREATE TABLE saved_searches (
+        name TEXT PRIMARY KEY,
+        -- As typed in the search bar.
+        search TEXT NOT NULL
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// How many migrations the database has had: 0 for a new one. Refuses a file

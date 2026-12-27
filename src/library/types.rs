@@ -180,6 +180,14 @@ impl FromSql for Source {
     }
 }
 
+/// A search kept under a name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedSearch {
+    pub name: String,
+    /// As typed in the search bar.
+    pub search: String,
+}
+
 /// The form a tag's name is kept in: lowercase, with `_` for each run of spaces.
 /// `None` if it cannot be a tag, because search could not tell it from its own
 /// syntax.

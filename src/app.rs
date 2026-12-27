@@ -22,6 +22,7 @@ use crate::search_bar::{Change, SearchBar};
 use crate::searcher::Results;
 use crate::selection::Selection;
 use crate::settings::{MOVING, Settings};
+use crate::sidebar::Sidebar;
 use crate::stats::{Clock, Timing};
 use crate::tag_files::TagFiles;
 use crate::tagging::{Panel, Targets};
@@ -53,6 +54,8 @@ pub struct BooruManager {
     tagging: Option<Panel>,
     /// `None` in a benchmark.
     search: Option<SearchBar>,
+    /// Saved searches and the common tags. `None` in a benchmark.
+    sidebar: Option<Sidebar>,
     /// What a search found, shown in place of all the files. The grid, the
     /// selection and the viewer count places among these.
     found: Option<Results>,
@@ -90,7 +93,7 @@ impl BooruManager {
             grid.cell = cell;
         }
         let (mut path, mut folders, mut search) = (None, None, None);
-        let (mut tagging, mut tag_files) = (None, None);
+        let (mut sidebar, mut tagging, mut tag_files) = (None, None, None);
         let folder = if bench.is_some() {
             path = paths.into_iter().next();
             let ctx = ctx.clone();
@@ -100,6 +103,7 @@ impl BooruManager {
         } else if let Some(file) = Library::default_file() {
             tag_files = Some(TagFiles::new(file.clone()));
             tagging = Some(Panel::start(file.clone(), ctx));
+            sidebar = Some(Sidebar::new(file.clone(), ctx));
             let bar = SearchBar::new(file.clone(), History::default_file(), ctx);
             folders = Some(Folders::start(file, paths, bar.changes(), ctx));
             search = Some(bar);
@@ -121,6 +125,7 @@ impl BooruManager {
             tag_files,
             tagging,
             search,
+            sidebar,
             found: None,
             grid,
             selection: Selection::default(),
@@ -252,6 +257,18 @@ impl BooruManager {
             && let Err(error) = self.settings.save(file)
         {
             eprintln!("could not save {}: {error}", file.display());
+        }
+    }
+
+    /// Saved searches and the common tags, beside the grid.
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        if let (Some(sidebar), Some(search)) = (&mut self.sidebar, &mut self.search)
+            && self.settings.sidebar
+            && self.viewer.is_none()
+            && matches!(self.folder, Folder::Listed(..))
+        {
+            let found = self.found.as_ref().map(|found| &*found.tags);
+            sidebar.show(ui, search, found);
         }
     }
 
@@ -461,6 +478,10 @@ impl eframe::App for BooruManager {
                 .is_some_and(|viewer| viewer.keys(ui.ctx()));
         egui::Panel::top("bar").show(ui, |ui| {
             ui.horizontal(|ui| {
+                if self.sidebar.is_some() && self.viewer.is_none() {
+                    let shown = ui.toggle_value(&mut self.settings.sidebar, "Sidebar");
+                    chosen |= shown.changed();
+                }
                 if self.tagging.is_some() {
                     let shown = ui.toggle_value(&mut self.settings.details, "Tags");
                     chosen |= shown.changed();
@@ -580,6 +601,7 @@ impl eframe::App for BooruManager {
             ui.add(egui::Label::new(egui::RichText::new(text).monospace()).truncate());
         });
 
+        self.sidebar(ui);
         self.details(ui);
 
         (self.moving, self.sleep, self.settled) = (0, None, false);

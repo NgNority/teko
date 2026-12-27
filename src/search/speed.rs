@@ -206,6 +206,19 @@ fn search_speed() {
         slowest = slowest.max(median);
     }
 
+    // The list of tags beside the results, made with each search.
+    for text in ["", &first] {
+        let found = index.search(text, &context).unwrap();
+        let started = Instant::now();
+        let common = index.common_tags(found.iter().copied()).len();
+        let took = started.elapsed();
+        let results = found.len();
+        println!("{took:>9.2?} {common:>3} common tags of {results} results");
+        if !cfg!(debug_assertions) {
+            assert!(slowest + took < LIMIT, "too slow with the tags");
+        }
+    }
+
     // What the window does after tagging by hand, and after managing tags.
     let ids: Vec<PictureId> = library.pictures().unwrap().iter().map(|p| p.id).collect();
     for count in [1, 100, 10_000] {

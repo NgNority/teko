@@ -381,6 +381,40 @@ impl<'a> Edit<'a> {
         Ok(())
     }
 
+    /// Keeps `search` under `name`, in place of any already kept under it.
+    pub fn save_search(&self, name: &str, search: &str) -> Result<()> {
+        let name = search_name(name)?;
+        self.run(
+            "INSERT INTO saved_searches (name, search) VALUES (?1, ?2) \
+             ON CONFLICT (name) DO UPDATE SET search = ?2",
+            params![name, search.trim()],
+        )?;
+        Ok(())
+    }
+
+    /// Refuses a name that another saved search has.
+    pub fn rename_search(&self, from: &str, to: &str) -> Result<()> {
+        let to = search_name(to)?;
+        if from != to
+            && self
+                .0
+                .prepare_cached("SELECT 1 FROM saved_searches WHERE name = ?1")?
+                .exists([to])?
+        {
+            return refused(format!("there is already a saved search called {to}"));
+        }
+        self.change_one(
+            "UPDATE saved_searches SET name = ?2 WHERE name = ?1",
+            params![from, to],
+            "saved search",
+        )
+    }
+
+    pub fn delete_search(&self, name: &str) -> Result<()> {
+        self.run("DELETE FROM saved_searches WHERE name = ?1", [name])?;
+        Ok(())
+    }
+
     /// Runs one statement, kept ready for the next time: adding a folder runs
     /// the same ones thousands of times.
     fn run(&self, statement: &str, params: impl Params) -> Result<usize> {
@@ -393,6 +427,14 @@ impl<'a> Edit<'a> {
         }
         Ok(())
     }
+}
+
+fn search_name(typed: &str) -> Result<&str> {
+    let name = typed.trim();
+    if name.is_empty() {
+        return refused("a saved search needs a name");
+    }
+    Ok(name)
 }
 
 fn usable_name(typed: &str) -> Result<String> {

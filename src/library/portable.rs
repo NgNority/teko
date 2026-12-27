@@ -162,6 +162,14 @@ impl Edit<'_> {
 
         self.merge_taggings()?;
 
+        // One here keeps what it searches for.
+        db.execute(
+            "INSERT INTO main.saved_searches (name, search) \
+             SELECT name, search FROM incoming.saved_searches WHERE true \
+             ON CONFLICT (name) DO NOTHING",
+            [],
+        )?;
+
         // An alias already here keeps its meaning, and a tag stays a tag.
         db.execute(
             "INSERT INTO main.aliases (name, tag_id) \
@@ -401,6 +409,34 @@ mod tests {
             )
             .unwrap();
         assert!(indexed);
+    }
+
+    #[test]
+    fn saved_searches_are_combined_and_one_of_the_same_name_stays() {
+        use super::super::Records;
+
+        let dir = TempDir::new("portable-searches");
+        let [theirs, ours] = ["theirs.db", "ours.db"].map(|name| dir.path().join(name));
+        let mut other = Library::open(&theirs).unwrap();
+        other
+            .edit(|edit| {
+                edit.save_search("Cats", "cat")?;
+                edit.save_search("Wide", "ratio:16:9")
+            })
+            .unwrap();
+        other.close_as_one_file().unwrap();
+
+        let mut library = Library::open(&ours).unwrap();
+        library
+            .edit(|edit| edit.save_search("Cats", "cat -dog"))
+            .unwrap();
+        library.merge(&theirs, |_| Ok(())).unwrap();
+        let searches = library.saved_searches().unwrap();
+        let searches: Vec<_> = searches
+            .iter()
+            .map(|saved| (saved.name.as_str(), saved.search.as_str()))
+            .collect();
+        assert_eq!(searches, [("Cats", "cat -dog"), ("Wide", "ratio:16:9")]);
     }
 
     #[test]

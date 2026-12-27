@@ -62,7 +62,7 @@ their own speed.
 
 ### Tagging
 
-The panel at the side shows the tags, rating, stars and favorite of the selected
+The panel at the right shows the tags, rating, stars and favorite of the selected
 pictures, or of the one shown large. "Tags" in the top bar hides it. What you do
 there applies to all of them at once, and one undo takes it back.
 
@@ -141,7 +141,7 @@ it, and copy the backup to `library.db`.
 you choose:
 
 - **Tags only:** one SQLite file with your tags, aliases, implied tags, ratings,
-  stars and favorites. You copy the pictures yourself.
+  stars, favorites and saved searches. You copy the pictures yourself.
 - **Tags and pictures:** a folder with that file and a copy of every picture, to
   move on a drive. Names that another system would not take, such as ones with
   `:` or `?` on Windows, are changed in the copy.
@@ -154,8 +154,9 @@ folders is now.
 Files are matched by their place in their folder, and then checked by their
 contents in the background, so a moved or renamed file is found too. A picture
 that is not there gets its tags back when it appears. Importing into a library
-that has pictures merges the two: tags are combined, this computer's ratings,
-stars and removed tags stay, and nothing is deleted. A copy of the library from
+that has pictures merges the two: tags and saved searches are combined, this
+computer's ratings, stars and removed tags stay, as does its saved search where
+both have one of the same name, and nothing is deleted. A copy of the library from
 before is kept as `backups/before-import.db`.
 
 It does not matter which system each computer runs. An export from an older
@@ -235,6 +236,17 @@ typed, so `filesize:2mb` finds 1.5 to 2.5 MB and `filesize:2.0mb` 1.95 to 2.05.
 `order:` takes `added` (newest first), `date`, `name`, `filesize`,
 `width`, `height`, `mpixels`, `landscape`, `portrait`, `tagcount`, `duration`,
 `stars` and `random`. Add `_asc` or `_desc` to choose the direction.
+
+### Common tags and saved searches
+
+The sidebar at the left lists the tags that the most pictures in the grid have,
+by category, with how many: of the whole library, or of what a search found.
+Click a tag, or its `+`, to add it to the search, and its `−` to leave out the
+pictures that have it. "Sidebar" in the top bar hides it.
+
+"Save" keeps the current search under a name, and a click on the name runs it
+again. The `…` beside it renames it, replaces it with the current search or
+deletes it. Saved searches are kept in the library, so they move with it.
 
 To time searches over 100,000 made-up pictures with about 35 tags each:
 

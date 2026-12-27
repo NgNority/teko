@@ -523,7 +523,9 @@ fn an_older_library_is_copied_and_then_upgraded() {
         .unwrap();
 
     // The copy is as the library was.
-    let copies = backups(&library.backup_folder(), "upgrade-from-1-").unwrap();
+    let now = MIGRATIONS.len() as u32;
+    let prefix = format!("upgrade-from-{now}-");
+    let copies = backups(&library.backup_folder(), &prefix).unwrap();
     assert_eq!(copies.len(), 1);
     let copy = Library::open(&copies[0].1).unwrap();
     assert_eq!(names(&copy, picture), ["sky"]);
@@ -534,10 +536,7 @@ fn an_older_library_is_copied_and_then_upgraded() {
     let library = open_with_error(&file);
     assert!(matches!(
         library,
-        Error::Newer {
-            found: 2,
-            supported: 1
-        }
+        Error::Newer { found, supported } if (found, supported) == (now + 1, now)
     ));
 }
 
@@ -546,6 +545,20 @@ fn open_with_error(file: &Path) -> Error {
         Ok(_) => panic!("{} should not open", file.display()),
         Err(error) => error,
     }
+}
+
+#[test]
+fn a_library_from_before_saved_searches_gets_them() {
+    let dir = TempDir::new("library-first-layout");
+    let file = dir.path().join("library.db");
+    drop(Library::open_with(&file, &MIGRATIONS[..1]).unwrap());
+
+    let mut library = Library::open(&file).unwrap();
+    assert_eq!(library.saved_searches().unwrap(), []);
+    library
+        .edit(|edit| edit.save_search("cats", "cat"))
+        .unwrap();
+    assert_eq!(library.saved_searches().unwrap().len(), 1);
 }
 
 #[test]

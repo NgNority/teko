@@ -11,7 +11,7 @@ use eframe::egui::{self, Event, Id, Key, Modifiers, RectAlign};
 
 use crate::history::History;
 use crate::indexer::Listing;
-use crate::search::{By, Order, Problem, Vocabulary, order_terms};
+use crate::search::{By, Order, Problem, Vocabulary, order_terms, with_term};
 use crate::searcher::{Changes, Query, Results, Searcher};
 use crate::suggest;
 
@@ -107,6 +107,36 @@ impl SearchBar {
     /// The tags to suggest.
     pub fn vocabulary(&self) -> Arc<Vocabulary> {
         self.searcher.vocabulary()
+    }
+
+    /// What is in the box.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Searches for `text`, afresh even if it is what was searched for.
+    pub fn put(&mut self, ctx: &egui::Context, text: String) {
+        self.again = true;
+        self.history.reset();
+        // Nothing is suggested until it is typed in.
+        self.recalled = Some(text.clone());
+        self.text = text;
+        self.ask(ctx);
+        ctx.request_repaint();
+    }
+
+    /// Adds the tag `name` to the search, or leaves it out of the search.
+    pub fn refine(&mut self, ctx: &egui::Context, name: &str, exclude: bool) {
+        let vocabulary = self.searcher.vocabulary();
+        let known = |word: &str| {
+            let mut tags = vocabulary.tags.iter();
+            tags.any(|tag| tag.name == word || tag.aliases.iter().any(|alias| alias == word))
+        };
+        let text = with_term(&self.text, name, exclude, &known);
+        // Nothing to do if it was already asked for.
+        if text != self.text {
+            self.put(ctx, text);
+        }
     }
 
     /// The files the grid can show.

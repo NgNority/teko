@@ -28,8 +28,8 @@ pub(crate) mod speed;
 mod tests;
 
 pub use filter::{KEYS, values};
-pub use index::{Index, Vocabulary, Word};
-pub use query::{Problem, order_terms};
+pub use index::{Counted, Index, Vocabulary, Word, most_common};
+pub use query::{Problem, order_terms, with_term};
 pub use sort::{By, ORDERS, Order};
 
 use jiff::tz::TimeZone;

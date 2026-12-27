@@ -40,7 +40,7 @@ pub use portable::{ExportedFile, Merged, UNVERIFIED};
 pub use read::Records;
 pub use types::{
     Alias, Category, ContentHash, FileRecord, Folder, FolderId, Implication, Kind, NewPicture,
-    Picture, PictureId, PictureTag, Rating, Source, Tag, TagId, Tagging, tag_name,
+    Picture, PictureId, PictureTag, Rating, SavedSearch, Source, Tag, TagId, Tagging, tag_name,
 };
 
 /// How long a write waits for another connection to finish its own.

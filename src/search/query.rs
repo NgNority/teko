@@ -231,6 +231,64 @@ pub fn order_terms(text: &str) -> Vec<Range<usize>> {
     }
 }
 
+/// `text` with the tag `name` also asked for, or left out if `exclude`. A term
+/// asking for the opposite is taken out. `order:` stays at the end.
+pub fn with_term(text: &str, name: &str, exclude: bool, known: &dyn Fn(&str) -> bool) -> String {
+    let mut body = text.to_owned();
+    let mut orders = Vec::new();
+    for term in order_terms(text).into_iter().rev() {
+        orders.push(&text[term.clone()]);
+        let start = body[..term.start].trim_end().len();
+        body.replace_range(start..term.end, "");
+    }
+    let mut body = body.trim().to_owned();
+
+    // What is asked of every picture: the terms outside all parentheses, unless
+    // an `or` out there makes them choices.
+    let mut depth = 0usize;
+    let mut choices = false;
+    let mut same = false;
+    let mut opposite = Vec::new();
+    for placed in split(&body, known, &mut Vec::new()) {
+        match placed.token {
+            Token::Open(_) => depth += 1,
+            Token::Close => depth -= 1,
+            Token::Or if depth == 0 => choices = true,
+            Token::Term(sign, word) if depth == 0 && word.to_lowercase() == name => match sign {
+                Sign::Plain if !exclude => same = true,
+                Sign::Not if exclude => same = true,
+                Sign::Plain | Sign::Not => opposite.push(placed.span),
+                Sign::Either => {}
+            },
+            Token::Or | Token::Term(..) => {}
+        }
+    }
+    if choices || !same {
+        if choices {
+            body = format!("({body})");
+        } else {
+            for span in opposite.into_iter().rev() {
+                // The span starts at the sign.
+                let start = body[..span.start].trim_end().len();
+                body.replace_range(start..span.end, "");
+            }
+            body = body.trim().to_owned();
+        }
+        if !body.is_empty() {
+            body.push(' ');
+        }
+        if exclude {
+            body.push('-');
+        }
+        body.push_str(name);
+    }
+    for order in orders.into_iter().rev() {
+        body.push(' ');
+        body.push_str(order);
+    }
+    body.trim().to_owned()
+}
+
 /// How far the word at the start of `text` goes: to the next space, not counting
 /// spaces inside the quotes of `name:"..."` and `folder:"..."`.
 fn word_length(text: &str) -> usize {

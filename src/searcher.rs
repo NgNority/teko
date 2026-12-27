@@ -12,7 +12,7 @@ use std::thread;
 
 use crate::indexer::Listing;
 use crate::library::{Library, PictureId};
-use crate::search::{Context, Index, Problem, Vocabulary, order_terms};
+use crate::search::{Context, Counted, Index, Problem, Vocabulary, order_terms};
 
 /// With more pictures than this changed at once, and they are a good part of
 /// the library, the index is built anew.
@@ -94,6 +94,8 @@ pub struct Results {
     pub order: Arc<[u32]>,
     /// Their paths, in the same order.
     pub files: Arc<[PathBuf]>,
+    /// The most common tags among them.
+    pub tags: Arc<[Counted]>,
     /// Searching again would show something else: what is shown is kept as it
     /// was through changes to the library, so that a picture does not vanish
     /// while it is being tagged.
@@ -126,6 +128,7 @@ impl Results {
         Self {
             order: order.into(),
             files: shown,
+            tags: Arc::clone(&self.tags),
             stale: self.stale,
         }
     }
@@ -245,6 +248,9 @@ struct News {
     pictures: Vec<PictureId>,
 }
 
+/// A file's place in a listing, and the picture in it.
+type Shown = (u32, PictureId);
+
 struct Worker {
     file: PathBuf,
     index: Option<(Library, Index)>,
@@ -255,7 +261,7 @@ struct Worker {
     found: HashMap<PictureId, Option<u32>>,
     query: Option<Query>,
     /// What the search on screen last showed: its number, and the files.
-    shown: Option<(u64, Arc<Listing>, Vec<u32>)>,
+    shown: Option<(u64, Arc<Listing>, Vec<Shown>)>,
 }
 
 impl Worker {
@@ -356,27 +362,30 @@ impl Worker {
             .search(&query.text, &Context::now(query.seed))
             .map(|pictures| {
                 let places = self.places.get_or_insert_with(|| places(&listing));
-                let mut order: Vec<u32> = pictures
+                let mut shown: Vec<Shown> = pictures
                     .into_iter()
                     .filter_map(|picture| {
-                        *self.found.entry(picture).or_insert_with(|| {
+                        let place = *self.found.entry(picture).or_insert_with(|| {
                             index
                                 .files(picture)
                                 .find_map(|file| places.get(&file).copied())
-                        })
+                        });
+                        Some((place?, picture))
                     })
                     .collect();
                 // Unless an order is asked for, the grid keeps its own.
                 if order_terms(&query.text).is_empty() {
-                    order.sort_unstable();
+                    shown.sort_unstable();
                 }
                 let mut stale = false;
-                if let Some((shown, before, kept)) = &self.shown
-                    && *shown == number
+                if let Some((last, before, kept)) = &self.shown
+                    && *last == number
                 {
-                    (order, stale) = keep(before, kept, places, order);
+                    (shown, stale) = keep(before, kept, places, shown);
                 }
-                self.shown = Some((number, Arc::clone(&listing), order.clone()));
+                let order: Vec<u32> = shown.iter().map(|&(place, _)| place).collect();
+                let tags = index.common_tags(shown.iter().map(|&(_, picture)| picture));
+                self.shown = Some((number, Arc::clone(&listing), shown));
                 let files = order
                     .iter()
                     .map(|&place| listing.files[place as usize].clone())
@@ -384,6 +393,7 @@ impl Worker {
                 Results {
                     order: order.into(),
                     files,
+                    tags: tags.into(),
                     stale,
                 }
             });
@@ -407,21 +417,25 @@ fn places(listing: &Listing) -> HashMap<PathBuf, u32> {
 /// now.
 fn keep(
     before: &Listing,
-    shown: &[u32],
+    shown: &[Shown],
     places: &HashMap<PathBuf, u32>,
-    found: Vec<u32>,
-) -> (Vec<u32>, bool) {
-    let mut order: Vec<u32> = shown
+    found: Vec<Shown>,
+) -> (Vec<Shown>, bool) {
+    // A file edited in place is another picture now.
+    let now: HashMap<u32, PictureId> = found.iter().copied().collect();
+    let mut order: Vec<Shown> = shown
         .iter()
-        .filter_map(|&place| {
+        .filter_map(|&(place, picture)| {
             let file: &Path = &before.files[place as usize];
-            places.get(file).copied()
+            let place = places.get(file).copied()?;
+            Some((place, now.get(&place).copied().unwrap_or(picture)))
         })
         .collect();
-    let kept: HashSet<u32> = order.iter().copied().collect();
-    let new = found.iter().copied().filter(|place| !kept.contains(place));
+    let kept: HashSet<u32> = order.iter().map(|&(place, _)| place).collect();
+    let new = found.iter().filter(|(place, _)| !kept.contains(place));
     order.extend(new);
-    let stale = order != found;
+    let places = |shown: &[Shown]| shown.iter().map(|&(place, _)| place).collect::<Vec<_>>();
+    let stale = places(&order) != places(&found);
     (order, stale)
 }
 

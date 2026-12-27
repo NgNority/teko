@@ -35,6 +35,50 @@ pub struct Vocabulary {
     pub tags: Vec<Word>,
 }
 
+/// A tag and how many of some pictures have it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Counted {
+    pub name: String,
+    pub category: Category,
+    pub count: u32,
+}
+
+/// The most of each category that [`most_common`] keeps, in the order the
+/// categories are listed.
+const MOST_COMMON: [(Category, usize); CATEGORIES] = [
+    (Category::Artist, 10),
+    (Category::Series, 10),
+    (Category::Character, 10),
+    (Category::General, 30),
+    (Category::Meta, 10),
+];
+
+/// The most common of `tags` in each category, category by category, the most
+/// common first. Tags that no picture has are left out.
+pub fn most_common<'a>(tags: impl Iterator<Item = (&'a str, Category, u32)>) -> Vec<Counted> {
+    let mut by_category: [Vec<(Reverse<u32>, &str)>; CATEGORIES] = Default::default();
+    for (name, category, count) in tags {
+        if count > 0 {
+            by_category[category as usize].push((Reverse(count), name));
+        }
+    }
+    let mut common = Vec::new();
+    for (category, most) in MOST_COMMON {
+        let tags = &mut by_category[category as usize];
+        if tags.len() > most {
+            tags.select_nth_unstable(most);
+            tags.truncate(most);
+        }
+        tags.sort_unstable();
+        common.extend(tags.iter().map(|&(Reverse(count), name)| Counted {
+            name: name.to_owned(),
+            category,
+            count,
+        }));
+    }
+    common
+}
+
 /// One tag in a [`Vocabulary`].
 #[derive(Debug, PartialEq)]
 pub struct Word {
@@ -203,6 +247,43 @@ impl Index {
             .collect();
         tags.sort_unstable_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
         Vocabulary { tags }
+    }
+
+    /// The most common tags of these pictures, implied ones included.
+    pub fn common_tags(&self, pictures: impl Iterator<Item = PictureId>) -> Vec<Counted> {
+        let mut found = Bits::none(self.items.len());
+        for picture in pictures {
+            if let Some(&place) = self.places.get(&picture) {
+                found.insert(place);
+            }
+        }
+        // Tag by tag rather than picture by picture: each tag's list is read
+        // in one run, which is many times faster with a large library.
+        //
+        // Which tag each picture was last counted for, so that one which has
+        // several that imply it counts once.
+        let mut counted = vec![u32::MAX; self.items.len()];
+        let tags = (0u32..).zip(&self.tags).map(|(number, tag)| {
+            let count = if tag.implied_by.is_empty() {
+                let pictures = tag.pictures.iter();
+                pictures
+                    .map(|&place| u32::from(found.contains(place)))
+                    .sum()
+            } else {
+                let implying = tag.implied_by.iter().map(|&n| &self.tags[n as usize]);
+                let mut count = 0;
+                for tag in std::iter::once(tag).chain(implying) {
+                    for &place in &tag.pictures {
+                        let last = &mut counted[place as usize];
+                        count += u32::from(*last != number && found.contains(place));
+                        *last = number;
+                    }
+                }
+                count
+            };
+            (tag.name.as_str(), CATEGORY[tag.category], count)
+        });
+        most_common(tags)
     }
 
     /// Reads these pictures again, with their tags and files. Takes in new ones

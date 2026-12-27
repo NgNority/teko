@@ -22,6 +22,8 @@ pub struct Settings {
     pub moving_gifs: u16,
     /// Whether the panel with the selected pictures' tags is shown.
     pub details: bool,
+    /// Whether the saved searches and the list of tags are shown.
+    pub sidebar: bool,
 }
 
 impl Default for Settings {
@@ -30,6 +32,7 @@ impl Default for Settings {
             preview_fps: DEFAULT_FPS,
             moving_gifs: DEFAULT_MOVING,
             details: true,
+            sidebar: true,
         }
     }
 }
@@ -53,10 +56,11 @@ impl Settings {
             fs::create_dir_all(folder)?;
         }
         let text = format!(
-            "preview_fps = {}\nmoving_gifs = {}\ndetails = {}\n",
+            "preview_fps = {}\nmoving_gifs = {}\ndetails = {}\nsidebar = {}\n",
             self.preview_fps,
             self.moving_gifs,
-            u8::from(self.details)
+            u8::from(self.details),
+            u8::from(self.sidebar)
         );
         fs::write(file, text)
     }
@@ -79,6 +83,7 @@ impl Settings {
                     settings.moving_gifs = most as u16;
                 }
                 "details" => settings.details = number != 0,
+                "sidebar" => settings.sidebar = number != 0,
                 _ => {}
             }
         }
@@ -100,6 +105,7 @@ mod tests {
             preview_fps: 30,
             moving_gifs: 7,
             details: false,
+            sidebar: false,
         };
         chosen.save(&file).unwrap();
         assert_eq!(Settings::load(&file), chosen);

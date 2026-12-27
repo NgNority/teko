@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 use super::path::from_value;
 use super::{
     Alias, ContentHash, Edit, FileRecord, Folder, FolderId, Implication, Library, Picture,
-    PictureId, PictureTag, RelativePath, Result, Tag, TagId, Tagging, tag_name,
+    PictureId, PictureTag, RelativePath, Result, SavedSearch, Tag, TagId, Tagging, tag_name,
 };
 
 mod sealed {
@@ -94,6 +94,17 @@ pub trait Records: sealed::Database {
     fn picture_by_hash(&self, hash: ContentHash) -> Result<Option<Picture>> {
         let query = format!("{PICTURES} WHERE hash = ?1");
         one(self.database(), &query, [hash], picture)
+    }
+
+    /// By name, without regard to case.
+    fn saved_searches(&self) -> Result<Vec<SavedSearch>> {
+        let query = "SELECT name, search FROM saved_searches ORDER BY name COLLATE NOCASE, name";
+        all(self.database(), query, [], |row| {
+            Ok(SavedSearch {
+                name: row.get(0)?,
+                search: row.get(1)?,
+            })
+        })
     }
 
     fn tags(&self) -> Result<Vec<Tag>> {

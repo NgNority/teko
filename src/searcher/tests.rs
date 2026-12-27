@@ -146,6 +146,28 @@ fn what_is_tagged_is_found_and_suggested() {
 }
 
 #[test]
+fn results_bring_their_common_tags() {
+    let mut test = Test::new("searcher-common", &["a.png", "bb.png"]);
+    test.tag("a.png", "cat");
+    test.tag("a.png", "solo");
+    test.tag("bb.png", "solo");
+    let common = |test: &mut Test, expected: &[(&str, u32)]| {
+        wait(|| {
+            let found = test.searcher.take_found()?;
+            let tags = found.results.ok()?.tags;
+            let tags = tags.iter().map(|tag| (tag.name.as_str(), tag.count));
+            tags.eq(expected.iter().copied()).then_some(())
+        });
+    };
+    test.search("solo");
+    common(&mut test, &[("solo", 2), ("cat", 1)]);
+
+    // A tag given while the results are on screen is counted.
+    test.tag("bb.png", "cat");
+    common(&mut test, &[("cat", 2), ("solo", 2)]);
+}
+
+#[test]
 fn what_stops_matching_stays_until_searched_again() {
     let mut test = Test::new("searcher-keeps", &["a.png", "bb.png"]);
     test.search("tagcount:0");

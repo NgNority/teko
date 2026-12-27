@@ -941,3 +941,95 @@ fn an_empty_library_finds_nothing() {
         assert_eq!(index.search(text, &context()).unwrap(), [], "{text}");
     }
 }
+
+/// The common tags of what `text` finds, as `name count`.
+fn common(index: &Index, text: &str) -> Vec<String> {
+    let found = index.search(text, &context()).unwrap();
+    index
+        .common_tags(found.into_iter())
+        .iter()
+        .map(|tag| format!("{} {}", tag.name, tag.count))
+        .collect()
+}
+
+#[test]
+fn common_tags_are_counted_among_what_was_found() {
+    let make = |path, tags| Make {
+        path,
+        tags,
+        ..Make::default()
+    };
+    let mut fixture = Fixture::new(
+        "common",
+        &[
+            make("a.png", "cat_ears animal_ears solo artist/someone"),
+            make("b.png", "cat_ears solo"),
+            make("c.png", "dog meta/sketch"),
+        ],
+    );
+    let (ears, animal) = (fixture.tag("cat_ears"), fixture.tag("animal_ears"));
+    fixture
+        .library
+        .edit(|edit| edit.add_implication(ears, animal))
+        .unwrap();
+    let index = fixture.index();
+
+    // By category, then by count, then by name. An implied tag counts once for
+    // a picture that was also given it.
+    assert_eq!(
+        common(&index, ""),
+        [
+            "someone 1",
+            "animal_ears 2",
+            "cat_ears 2",
+            "solo 2",
+            "dog 1",
+            "sketch 1",
+        ]
+    );
+    assert_eq!(common(&index, "dog"), ["dog 1", "sketch 1"]);
+    assert_eq!(common(&index, "dog cat_ears"), Vec::<String>::new());
+}
+
+#[test]
+fn only_the_most_common_of_a_category_are_listed() {
+    let names: Vec<(String, u32)> = (0..50).map(|n| (format!("tag{n:02}"), n % 7)).collect();
+    let tags = names
+        .iter()
+        .map(|(name, count)| (name.as_str(), Category::General, *count));
+    let common = most_common(tags);
+    assert_eq!(common.len(), 30);
+    assert_eq!((common[0].name.as_str(), common[0].count), ("tag06", 6));
+    assert!(common.windows(2).all(|pair| pair[0].count >= pair[1].count));
+    assert!(common.iter().all(|tag| tag.count > 0));
+}
+
+#[test]
+fn a_tag_is_added_to_a_search_or_left_out() {
+    let known = |word: &str| ["saber_(fate)", ":)", "a", "b", "c"].contains(&word);
+    let add = |text, name| with_term(text, name, false, &known);
+    let exclude = |text, name| with_term(text, name, true, &known);
+    assert_eq!(add("", "a"), "a");
+    assert_eq!(exclude("", "a"), "-a");
+    assert_eq!(add("  b  ", "a"), "b a");
+    assert_eq!(exclude("b rating:g", "a"), "b rating:g -a");
+    // Already asked for.
+    assert_eq!(add("A b", "a"), "A b");
+    assert_eq!(exclude("b -a", "a"), "b -a");
+    // Asked for the opposite.
+    assert_eq!(add("-a b", "a"), "b a");
+    assert_eq!(exclude("a b a", "a"), "b -a");
+    // `order:` stays at the end.
+    assert_eq!(add("order:name b", "a"), "b a order:name");
+    assert_eq!(add("order:name", "a"), "a order:name");
+    // Choices are put in parentheses, so that it applies to all of them.
+    assert_eq!(add("a or b order:date", "c"), "(a or b) c order:date");
+    assert_eq!(exclude("a or b", "a"), "(a or b) -a");
+    // Inside parentheses is not asked of every picture.
+    assert_eq!(add("(a or b) c", "a"), "(a or b) c a");
+    assert_eq!(add("(a or b) c", "c"), "(a or b) c");
+    assert_eq!(add("-(a b)", "a"), "-(a b) a");
+    assert_eq!(add("~a ~b", "a"), "~a ~b a");
+    assert_eq!(add("saber_(fate)", ":)"), "saber_(fate) :)");
+    assert_eq!(add("saber_(fate) or a", "b"), "(saber_(fate) or a) b");
+}
