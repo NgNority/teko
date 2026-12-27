@@ -4,20 +4,29 @@
 
 use std::fs;
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use crate::preview::{DEFAULT_FPS, FPS};
+
+/// How many GIFs move at once, unless the user chooses otherwise.
+pub const DEFAULT_MOVING: u16 = 100;
+/// The limits to choose from. With 0, a GIF only moves under the pointer.
+pub const MOVING: RangeInclusive<u16> = 0..=500;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     /// The most frames a second that a GIF preview shows.
     pub preview_fps: u8,
+    /// The most GIFs that move at once.
+    pub moving_gifs: u16,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             preview_fps: DEFAULT_FPS,
+            moving_gifs: DEFAULT_MOVING,
         }
     }
 }
@@ -40,18 +49,31 @@ impl Settings {
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder)?;
         }
-        fs::write(file, format!("preview_fps = {}\n", self.preview_fps))
+        let text = format!(
+            "preview_fps = {}\nmoving_gifs = {}\n",
+            self.preview_fps, self.moving_gifs
+        );
+        fs::write(file, text)
     }
 
     fn read(text: &str) -> Self {
         let mut settings = Self::default();
         for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
-            if name.trim() == "preview_fps"
-                && let Ok(fps) = value.trim().parse::<u32>()
-            {
-                // A number out of range is brought to the nearest that is in it.
-                let fps = fps.clamp((*FPS.start()).into(), (*FPS.end()).into());
-                settings.preview_fps = fps as u8;
+            let Ok(number) = value.trim().parse::<u32>() else {
+                continue;
+            };
+            // A number out of range is brought to the nearest that is in it.
+            let within = |range: &RangeInclusive<u32>| number.clamp(*range.start(), *range.end());
+            match name.trim() {
+                "preview_fps" => {
+                    let fps = within(&((*FPS.start()).into()..=(*FPS.end()).into()));
+                    settings.preview_fps = fps as u8;
+                }
+                "moving_gifs" => {
+                    let most = within(&((*MOVING.start()).into()..=(*MOVING.end()).into()));
+                    settings.moving_gifs = most as u16;
+                }
+                _ => {}
             }
         }
         settings
@@ -68,7 +90,10 @@ mod tests {
         let dir = TempDir::new("settings");
         let file = dir.path().join("new folder").join("settings.txt");
         assert_eq!(Settings::load(&file), Settings::default());
-        let chosen = Settings { preview_fps: 30 };
+        let chosen = Settings {
+            preview_fps: 30,
+            moving_gifs: 7,
+        };
         chosen.save(&file).unwrap();
         assert_eq!(Settings::load(&file), chosen);
     }
@@ -81,5 +106,10 @@ mod tests {
         assert_eq!(fps("preview_fps=12"), 12);
         assert_eq!(fps("preview_fps = 0"), 1);
         assert_eq!(fps("preview_fps = 1000"), 50);
+
+        let moving = |text| Settings::read(text).moving_gifs;
+        assert_eq!(moving("preview_fps = 12"), DEFAULT_MOVING);
+        assert_eq!(moving("moving_gifs = 0"), 0);
+        assert_eq!(moving("moving_gifs = 100000"), 500);
     }
 }

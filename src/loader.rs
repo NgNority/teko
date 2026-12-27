@@ -124,6 +124,8 @@ struct State {
     generation: u64,
     /// GIFs whose preview no thread has started on.
     unanimated: HashSet<usize>,
+    /// GIFs waiting to play on screen, whose previews come before all others.
+    urgent: VecDeque<usize>,
     /// GIFs that have been on screen, the latest first.
     soon: VecDeque<usize>,
     /// All GIFs, in the order of the folder.
@@ -202,6 +204,7 @@ impl Loader {
                 fps,
                 generation: 0,
                 unanimated: gifs.iter().copied().collect(),
+                urgent: VecDeque::new(),
                 soon: VecDeque::new(),
                 previews: Progress {
                     total: gifs.len(),
@@ -239,6 +242,14 @@ impl Loader {
         let any = !wanted.is_empty();
         self.shared.state().wanted = wanted;
         if any {
+            self.shared.work.notify_all();
+        }
+    }
+
+    /// Replaces the GIFs on screen that cannot play for want of a preview.
+    pub fn want_previews(&self, indices: &[usize]) {
+        self.shared.state().urgent = indices.iter().copied().collect();
+        if !indices.is_empty() {
             self.shared.work.notify_all();
         }
     }
@@ -314,6 +325,7 @@ fn next_job(shared: &Shared, passes: bool) -> Option<Job> {
             next,
             counted,
             unanimated,
+            urgent,
             soon,
             later,
             animating,
@@ -338,7 +350,8 @@ fn next_job(shared: &Shared, passes: bool) -> Option<Job> {
                     generation: *generation,
                 })
             };
-            if let Some(index) = first_of(soon, unanimated) {
+            let next_urgent = first_of(urgent, unanimated);
+            if let Some(index) = next_urgent.or_else(|| first_of(soon, unanimated)) {
                 return Some(animate(index));
             }
             while *next < counted.len() {
@@ -533,8 +546,8 @@ fn make_and_store(shared: &Shared, index: usize, stamp: Stamp) -> Option<Dynamic
     Some(thumbnail)
 }
 
-/// Converted here because it is work for every pixel.
-fn color_image(image: &DynamicImage) -> ColorImage {
+/// Converted off the UI thread because it is work for every pixel.
+pub fn color_image(image: &DynamicImage) -> ColorImage {
     let size = [image.width() as usize, image.height() as usize];
     match image {
         DynamicImage::ImageRgb8(rgb) => ColorImage::from_rgb(size, rgb.as_raw()),

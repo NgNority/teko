@@ -199,10 +199,6 @@ fn write_frame(out: &mut impl Write, duration: u64, frame: &Encoded) -> io::Resu
 
 /// One step of a preview: the part of the picture that changes, and for how
 /// long the picture then stays.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the grid does not play them yet")
-)]
 pub struct Frame {
     pub duration: Duration,
     pub x: u32,
@@ -213,10 +209,6 @@ pub struct Frame {
 
 /// Reads a preview one frame at a time. The first frame covers the whole
 /// picture, so playing loops by rewinding.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the grid does not play them yet")
-)]
 pub struct Reader<R> {
     input: R,
     pub width: u32,
@@ -227,10 +219,6 @@ pub struct Reader<R> {
     first: u64,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the grid does not play them yet")
-)]
 impl<R: Read + Seek> Reader<R> {
     /// `input` must be at the start of a preview.
     pub fn new(mut input: R) -> Result<Self> {
@@ -287,6 +275,10 @@ impl<R: Read + Seek> Reader<R> {
             y,
             picture,
         }))
+    }
+
+    pub fn input_mut(&mut self) -> &mut R {
+        &mut self.input
     }
 
     /// Starts again at the first frame.

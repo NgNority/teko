@@ -1,15 +1,18 @@
-//! The thumbnails on the graphics card: which to load, a few uploads a frame,
-//! and which to drop.
+//! The pictures the grid draws: the thumbnails on the graphics card, with
+//! which to load, a few uploads a frame, and which to drop, and in front of
+//! them the GIFs that are playing.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
-use eframe::egui::{self, TextureHandle, TextureOptions};
+use eframe::egui::{self, Rect, TextureHandle, TextureId, TextureOptions, pos2};
 
 use crate::loader::{Loaded, Loader, Progress, Request};
+use crate::playback::{Playback, Scene, Tick};
 use crate::thumbnail::SIZE;
 
 /// The most texture memory thumbnails may take.
@@ -18,9 +21,18 @@ const BUDGET: u64 = 192_000_000;
 const UPLOAD_BYTES: u64 = 4_000_000;
 const UPLOAD_COUNT: usize = 16;
 
+/// A picture on the graphics card: all or part of a texture.
+#[derive(Clone, Copy, Debug)]
+pub struct Shown {
+    pub texture: TextureId,
+    pub uv: Rect,
+    /// In pixels, for its proportions.
+    pub size: egui::Vec2,
+}
+
 /// What the grid can draw for a file.
-pub enum Picture<'a> {
-    Ready(&'a TextureHandle),
+pub enum Picture {
+    Ready(Shown),
     Loading,
     /// The file cannot be read as an image.
     Broken,
@@ -33,6 +45,8 @@ pub struct View {
     pub columns: usize,
     /// The size of a cell in pixels of the screen.
     pub cell_pixels: f32,
+    /// The file under the pointer.
+    pub hovered: Option<usize>,
 }
 
 struct Entry {
@@ -45,6 +59,11 @@ struct Entry {
 
 pub struct Thumbnails {
     loader: Loader,
+    playback: Playback,
+    /// The frame cap the previews are being made with.
+    preview_fps: u8,
+    /// The GIFs last asked to have their previews made first.
+    hurried: Vec<usize>,
     textures: HashMap<usize, Entry>,
     /// Loaded but not yet uploaded.
     waiting: HashMap<usize, Loaded>,
@@ -62,12 +81,17 @@ impl Thumbnails {
         preview_fps: u8,
         ctx: egui::Context,
     ) -> Self {
-        Self::new(Loader::start(files, cache, preview_fps, ctx), BUDGET)
+        let playback = Playback::new(Arc::clone(&files), cache.clone(), ctx.clone());
+        let loader = Loader::start(files, cache, preview_fps, ctx);
+        Self::new(loader, playback, preview_fps, BUDGET)
     }
 
-    fn new(loader: Loader, budget: u64) -> Self {
+    fn new(loader: Loader, playback: Playback, preview_fps: u8, budget: u64) -> Self {
         Self {
             loader,
+            playback,
+            preview_fps,
+            hurried: Vec::new(),
             textures: HashMap::new(),
             waiting: HashMap::new(),
             broken: HashSet::new(),
@@ -77,9 +101,16 @@ impl Thumbnails {
         }
     }
 
-    pub fn picture(&self, index: usize) -> Picture<'_> {
+    pub fn picture(&self, index: usize) -> Picture {
+        if let Some(shown) = self.playback.picture(index) {
+            return Picture::Ready(shown);
+        }
         match self.textures.get(&index) {
-            Some(entry) => Picture::Ready(&entry.texture),
+            Some(entry) => Picture::Ready(Shown {
+                texture: entry.texture.id(),
+                uv: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                size: entry.texture.resolution_vec2(),
+            }),
             None if self.broken.contains(&index) => Picture::Broken,
             None => Picture::Loading,
         }
@@ -93,13 +124,21 @@ impl Thumbnails {
         self.loader.previews()
     }
 
-    pub fn set_preview_fps(&self, fps: u8) {
+    pub fn set_preview_fps(&mut self, fps: u8) {
+        self.preview_fps = fps;
         self.loader.set_preview_fps(fps);
     }
 
     /// Call once a frame with what is on screen. `count` is the number of
-    /// files.
-    pub fn update(&mut self, ctx: &egui::Context, view: &View, count: usize) {
+    /// files, and `moving` the most GIFs that move at once.
+    pub fn update(
+        &mut self,
+        ctx: &egui::Context,
+        view: &View,
+        count: usize,
+        moving: usize,
+    ) -> Tick {
+        let tick = self.play(ctx, view, moving);
         self.frame += 1;
         let size = size_for(view.cell_pixels);
         // No thumbnail takes more than this, so what is kept for one view
@@ -141,6 +180,29 @@ impl Thumbnails {
         if changed || !self.waiting.is_empty() {
             ctx.request_repaint();
         }
+        tick
+    }
+
+    /// Moves the GIFs on, and redraws when the next one is due.
+    fn play(&mut self, ctx: &egui::Context, view: &View, most: usize) -> Tick {
+        let scene = Scene {
+            view,
+            most,
+            fps: self.preview_fps,
+            size: size_for(view.cell_pixels),
+            previews: self.loader.previews(),
+        };
+        let tick = self.playback.update(ctx, Instant::now(), &scene);
+        if tick.without_preview != self.hurried {
+            self.hurried.clone_from(&tick.without_preview);
+            self.loader.want_previews(&self.hurried);
+        }
+        if tick.changed {
+            ctx.request_repaint();
+        } else if let Some(wait) = tick.wake {
+            ctx.request_repaint_after(wait);
+        }
+        tick
     }
 
     /// Uploads the most urgent of the waiting pictures. Returns whether what
@@ -249,7 +311,7 @@ fn near(view: &View, count: usize, most: usize) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use std::thread;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use image::{Rgb, RgbImage};
 
@@ -261,6 +323,7 @@ mod tests {
             visible,
             columns: 4,
             cell_pixels,
+            hovered: None,
         }
     }
 
@@ -304,7 +367,8 @@ mod tests {
         let one = texture_bytes([64, 64]);
         // Room for ten thumbnails of the smallest size.
         let loader = Loader::start(Arc::clone(&files), None, 20, ctx.clone());
-        let mut thumbnails = Thumbnails::new(loader, 10 * one);
+        let playback = Playback::new(Arc::clone(&files), None, ctx.clone());
+        let mut thumbnails = Thumbnails::new(loader, playback, 20, 10 * one);
 
         let mut show = |visible: Range<usize>| {
             let view = view(visible.clone(), 64.0);
@@ -312,7 +376,7 @@ mod tests {
             let near = near(&view, files.len(), 10);
             let start = Instant::now();
             loop {
-                thumbnails.update(&ctx, &view, files.len());
+                thumbnails.update(&ctx, &view, files.len(), 0);
                 assert!(thumbnails.bytes <= 10 * one);
                 if near
                     .iter()

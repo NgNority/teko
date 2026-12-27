@@ -1,8 +1,8 @@
 //! The window contents: a top bar and the grid.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -13,15 +13,18 @@ use crate::memory;
 use crate::preview::{FPS, is_gif};
 use crate::readout::Readout;
 use crate::scan::Scan;
-use crate::settings::Settings;
+use crate::settings::{MOVING, Settings};
 use crate::stats::{Clock, Timing};
 use crate::thumbnails::{Picture, Thumbnails};
+
+/// A sleep shorter than this is no longer than a frame of the screen.
+const SHORT_SLEEP: Duration = Duration::from_millis(20);
 
 enum Folder {
     /// The app was started without one.
     None,
     Scanning(Scan),
-    Listed(Arc<[PathBuf]>, Thumbnails),
+    Listed(Arc<[PathBuf]>, Box<Thumbnails>),
     Failed(String),
 }
 
@@ -35,11 +38,27 @@ pub struct BooruManager {
     settings: Settings,
     /// Where the settings are kept. `None` if the system has no such folder.
     settings_file: Option<PathBuf>,
+    /// GIFs moving in the last frame.
+    moving: usize,
+    /// How long the last frame asked to sleep until the next GIF frame.
+    sleep: Option<Duration>,
+    /// Whether the GIFs that should move on screen did in the last frame.
+    settled: bool,
 }
 
 impl BooruManager {
-    /// With `bench` set, the app runs the scroll test and then closes.
-    pub fn new(ctx: &egui::Context, path: Option<PathBuf>, bench: Option<PathBuf>) -> Self {
+    /// With `bench` set, the app runs the scroll test and then closes. `cell`
+    /// is the size of the cells to start with.
+    pub fn new(
+        ctx: &egui::Context,
+        path: Option<PathBuf>,
+        bench: Option<PathBuf>,
+        cell: Option<f32>,
+    ) -> Self {
+        let mut grid = Grid::default();
+        if let Some(cell) = cell {
+            grid.cell = cell;
+        }
         let folder = match &path {
             Some(path) => {
                 let ctx = ctx.clone();
@@ -57,7 +76,10 @@ impl BooruManager {
             settings_file,
             path,
             folder,
-            grid: Grid::default(),
+            grid,
+            moving: 0,
+            sleep: None,
+            settled: false,
             clock: Clock::default(),
             readout: Readout::default(),
             bench: bench.map(Bench::new),
@@ -65,8 +87,8 @@ impl BooruManager {
     }
 
     /// Puts a changed setting to use, and keeps it.
-    fn apply_settings(&self) {
-        if let Folder::Listed(_, thumbnails) = &self.folder {
+    fn apply_settings(&mut self) {
+        if let Folder::Listed(_, thumbnails) = &mut self.folder {
             thumbnails.set_preview_fps(self.settings.preview_fps);
         }
         if let Some(file) = &self.settings_file
@@ -95,7 +117,7 @@ impl BooruManager {
                 let Some(extent) = self.grid.extent() else {
                     return;
                 };
-                match bench.step(now, timing, textures, files, extent) {
+                match bench.step(now, timing, textures, self.settled, files, extent) {
                     Step::ScrollTo(offset) => {
                         self.grid.drive_to(offset);
                         return;
@@ -113,6 +135,7 @@ impl BooruManager {
                             thumbnails: thumbnails.progress(),
                             previews: thumbnails.previews(),
                             preview_fps: self.settings.preview_fps,
+                            moving_gifs: self.settings.moving_gifs,
                             peak_memory: memory::process().map(|memory| memory.peak),
                         })
                     }
@@ -138,7 +161,10 @@ impl eframe::App for BooruManager {
             .clock
             .tick(ui.ctx().cumulative_frame_nr(), now, frame.info().cpu_usage);
         if let Some(timing) = timing {
-            self.readout.record(timing);
+            let waited = self.sleep.is_some_and(|sleep| {
+                sleep > SHORT_SLEEP && timing.interval >= 0.9 * 1000.0 * sleep.as_secs_f32()
+            });
+            self.readout.record(timing, waited);
         }
 
         if let Folder::Scanning(scan) = &self.folder
@@ -153,7 +179,7 @@ impl eframe::App for BooruManager {
                         self.settings.preview_fps,
                         ui.ctx().clone(),
                     );
-                    Folder::Listed(files, thumbnails)
+                    Folder::Listed(files, Box::new(thumbnails))
                 }
                 Err(error) => Folder::Failed(error.to_string()),
             };
@@ -162,7 +188,9 @@ impl eframe::App for BooruManager {
         let textures = texture_bytes(ui.ctx());
         self.run_bench(ui.ctx(), frame, now, timing, textures);
 
-        let path = self.path.as_deref().unwrap_or(Path::new("")).display();
+        // A copy, so that the settings can change while it is in use.
+        let path = self.path.clone().unwrap_or_default();
+        let path = path.display();
 
         // Applied after the bar, which borrows what this needs.
         let mut chosen = false;
@@ -184,6 +212,14 @@ impl eframe::App for BooruManager {
                 // Once chosen, not at every step of a drag, because each new
                 // value makes the previews again.
                 chosen = response.drag_stopped() || (response.changed() && !response.dragged());
+                ui.label("moving at once");
+                let value = egui::DragValue::new(&mut self.settings.moving_gifs)
+                    .range(MOVING)
+                    .update_while_editing(false);
+                let response = ui
+                    .add_enabled(self.bench.is_none(), value)
+                    .on_hover_text("The rest move when the pointer is over them.");
+                chosen |= response.drag_stopped() || (response.changed() && !response.dragged());
                 ui.separator();
                 let status = match &self.folder {
                     Folder::None | Folder::Failed(_) => String::new(),
@@ -221,10 +257,11 @@ impl eframe::App for BooruManager {
         }
 
         egui::Panel::bottom("readout").show(ui, |ui| {
-            let text = self.readout.text(now, textures);
+            let text = self.readout.text(now, textures, self.moving);
             ui.add(egui::Label::new(egui::RichText::new(text).monospace()).truncate());
         });
 
+        (self.moving, self.sleep, self.settled) = (0, None, false);
         egui::CentralPanel::default().show(ui, |ui| match &mut self.folder {
             Folder::None => message(ui, "Start the app with a folder: booru-manager <folder>"),
             Folder::Scanning(_) => {
@@ -244,7 +281,12 @@ impl eframe::App for BooruManager {
                         .count();
                     bench.cells(shown, view.visible.len());
                 }
-                thumbnails.update(ui.ctx(), &view, files.len());
+                let most = usize::from(self.settings.moving_gifs);
+                let tick = thumbnails.update(ui.ctx(), &view, files.len(), most);
+                if let Some(bench) = &mut self.bench {
+                    bench.gifs(tick.moving, tick.frames, tick.late);
+                }
+                (self.moving, self.sleep, self.settled) = (tick.moving, tick.wake, tick.settled);
             }
         });
     }

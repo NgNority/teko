@@ -17,6 +17,9 @@ use crate::stats::{Summary, Timing};
 /// Seconds spent on the first screen before anything is recorded, while the
 /// window opens and the first files load.
 const WARM_UP: f32 = 2.0;
+/// The longest the warm-up goes on waiting for the GIFs on the first screen to
+/// move, which they cannot before their previews are made.
+const LONGEST_WARM_UP: f32 = 120.0;
 /// How many screens a second are scrolled past in the browse phase.
 const BROWSE_SPEED: f32 = 1.0;
 
@@ -48,6 +51,10 @@ pub enum Step {
 
 struct Run {
     started: Instant,
+    /// Seconds after `started` at which the pattern begins, once known.
+    begins: Option<f32>,
+    /// Whether the warm-up has had to go on for the GIFs.
+    waited: bool,
     /// Scroll offset of the screen with the most GIFs.
     gifs_at: f32,
     /// Part of the pattern that the frame before this one belonged to, or
@@ -56,7 +63,20 @@ struct Run {
     samples: [Vec<Timing>; PHASES.len()],
     /// Cells drawn in each phase, and how many of them had their picture.
     cells: [Cells; PHASES.len()],
+    gifs: [Gifs; PHASES.len()],
     peak_textures: u64,
+}
+
+/// How the GIFs played in a phase.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Gifs {
+    /// Frames of the window, and the GIFs moving summed over them.
+    drawn: u64,
+    moving: u64,
+    most: u64,
+    /// GIF frames shown, and how many of them were late.
+    frames: u64,
+    late: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -85,6 +105,7 @@ pub struct Setup {
     pub thumbnails: Progress,
     pub previews: Progress,
     pub preview_fps: u8,
+    pub moving_gifs: u16,
 }
 
 pub struct Bench {
@@ -100,17 +121,22 @@ impl Bench {
 
     /// Call once or more for every frame once the grid has been drawn.
     /// `timing` is that of the previous frame, and `textures` is the bytes of
-    /// texture memory in use.
+    /// texture memory in use. `settled` says that the GIFs that should move on
+    /// screen do.
     pub fn step(
         &mut self,
         now: Instant,
         timing: Option<Timing>,
         textures: u64,
+        settled: bool,
         files: &[PathBuf],
         extent: Extent,
     ) -> Step {
         let run = self.run.get_or_insert_with(|| Run {
             started: now,
+            begins: None,
+            waited: false,
+            gifs: Default::default(),
             gifs_at: extent.offset_of_row(row_with_most_gifs(files, extent)),
             last_phase: None,
             samples: Default::default(),
@@ -124,10 +150,18 @@ impl Bench {
             run.samples[phase].push(timing);
         }
 
-        let mut time = now.duration_since(run.started).as_secs_f32() - WARM_UP;
-        if time < 0.0 {
-            return Step::ScrollTo(run.gifs_at);
+        let elapsed = now.duration_since(run.started).as_secs_f32();
+        if run.begins.is_none() && elapsed >= WARM_UP {
+            if settled || elapsed >= LONGEST_WARM_UP {
+                run.begins = Some(if run.waited { elapsed } else { WARM_UP });
+            } else {
+                run.waited = true;
+            }
         }
+        let Some(begins) = run.begins else {
+            return Step::ScrollTo(run.gifs_at);
+        };
+        let mut time = elapsed - begins;
         for (phase, &(_, movement, length)) in PHASES.iter().enumerate() {
             if time < length {
                 // A second pass of a frame must not move it to another phase.
@@ -152,6 +186,21 @@ impl Bench {
         }
     }
 
+    /// Call once a frame after the GIFs have been moved on, with how many are
+    /// moving, how many frames of theirs were shown and how many were late.
+    pub fn gifs(&mut self, moving: usize, frames: u32, late: u32) {
+        if let Some(run) = &mut self.run
+            && let Some(phase) = run.last_phase
+        {
+            let gifs = &mut run.gifs[phase];
+            gifs.drawn += 1;
+            gifs.moving += moving as u64;
+            gifs.most = gifs.most.max(moving as u64);
+            gifs.frames += u64::from(frames);
+            gifs.late += u64::from(late);
+        }
+    }
+
     /// The text of the summary file.
     pub fn summary(&self, setup: &Setup) -> String {
         let empty = Default::default();
@@ -162,6 +211,11 @@ impl Bench {
         let mut text = String::new();
         // Writing to a string cannot fail.
         let _ = write_summary(&mut text, setup, samples, cells, textures);
+        if setup.gifs > 0
+            && let Some(run) = &self.run
+        {
+            let _ = write_playback(&mut text, setup, &run.gifs, run.begins);
+        }
         text
     }
 }
@@ -298,6 +352,39 @@ fn write_summary(
     }
 }
 
+fn write_playback(
+    text: &mut String,
+    setup: &Setup,
+    gifs: &[Gifs; PHASES.len()],
+    warm_up: Option<f32>,
+) -> std::fmt::Result {
+    writeln!(text)?;
+    writeln!(
+        text,
+        "GIF playback, with up to {} moving at once. A GIF frame is late if it is shown",
+        setup.moving_gifs
+    )?;
+    writeln!(text, "more than 34 ms after it was due.")?;
+    if let Some(warm_up) = warm_up {
+        writeln!(text, "warm-up:              {warm_up:.1} s")?;
+    }
+    writeln!(
+        text,
+        "{:12}{:>14}{:>8}{:>12}{:>8}",
+        "phase", "moving (avg)", "most", "GIF frames", "late"
+    )?;
+    for (&(name, ..), gifs) in PHASES.iter().zip(gifs) {
+        let average = gifs.moving as f64 / gifs.drawn.max(1) as f64;
+        let late = 100.0 * gifs.late as f64 / gifs.frames.max(1) as f64;
+        writeln!(
+            text,
+            "{name:12}{average:>14.1}{:>8}{:>12}{late:>7.1}%",
+            gifs.most, gifs.frames
+        )?;
+    }
+    Ok(())
+}
+
 fn total(cells: [Cells; PHASES.len()]) -> Cells {
     cells.iter().fold(Cells::default(), |sum, cells| Cells {
         pictured: sum.pictured + cells.pictured,
@@ -379,7 +466,7 @@ mod tests {
         let mut bench = Bench::new(PathBuf::new());
         let mut at = |seconds| {
             let now = start + Duration::from_secs_f32(seconds);
-            bench.step(now, None, 0, &files, EXTENT)
+            bench.step(now, None, 0, true, &files, EXTENT)
         };
         // 100 rows of 100 points, seen through 400 points, less the last gap.
         let end = EXTENT.max_offset();
@@ -395,6 +482,24 @@ mod tests {
     }
 
     #[test]
+    fn the_pattern_waits_for_the_gifs_to_move() {
+        let files = files(400, 200..216);
+        let start = Instant::now();
+        let mut bench = Bench::new(PathBuf::new());
+        let mut at = |seconds, settled| {
+            let now = start + Duration::from_secs_f32(seconds);
+            bench.step(now, None, 0, settled, &files, EXTENT)
+        };
+        assert_eq!(at(0.0, false), Step::ScrollTo(5000.0));
+        assert_eq!(at(30.0, false), Step::ScrollTo(5000.0));
+        // From here the pattern runs as usual: browsing starts 8 s later, and
+        // does not stop if a later screen has GIFs that do not move yet.
+        assert_eq!(at(40.0, true), Step::ScrollTo(5000.0));
+        assert_eq!(at(48.0, false), Step::ScrollTo(0.0));
+        assert_eq!(at(53.0, false), Step::ScrollTo(2000.0));
+    }
+
+    #[test]
     fn frames_are_counted_in_the_phase_they_were_drawn_in() {
         let start = Instant::now();
         let mut bench = Bench::new(PathBuf::new());
@@ -407,8 +512,9 @@ mod tests {
                 work: second as f32,
             };
             let now = start + Duration::from_secs(second);
-            let step = bench.step(now, Some(timing), second, &files, EXTENT);
+            let step = bench.step(now, Some(timing), second, true, &files, EXTENT);
             bench.cells(3, 4);
+            bench.gifs(8, 5, 1);
             assert_eq!(step == Step::Done, second == 32);
         }
         let run = bench.run.as_ref().unwrap();
@@ -442,6 +548,7 @@ mod tests {
                 finished_after: None,
             },
             preview_fps: 20,
+            moving_gifs: 100,
         });
         for line in [
             "files:     400, of which 8 GIFs",
@@ -452,6 +559,8 @@ mod tests {
             "7 of 8 ready: 7 made, 0 from the cache, 0 failed, at up to 20 fps",
             "all previews after:   not finished",
             "75.0%",
+            "up to 100 moving at once",
+            "gifs                   8.0       8          40   20.0%",
         ] {
             assert!(summary.contains(line), "no {line:?} in\n{summary}");
         }

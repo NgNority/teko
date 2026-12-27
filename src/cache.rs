@@ -5,7 +5,7 @@
 //! again in its place.
 
 use std::fs::{self, File, Metadata};
-use std::io::{self, BufReader, BufWriter, Cursor, Read, Write};
+use std::io::{self, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
@@ -117,18 +117,21 @@ impl Cache {
 
     /// The preview of this version of `original` made with the frame cap `fps`,
     /// if there is one.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the grid does not play them yet")
-    )]
     pub fn preview(
         &self,
         original: &Path,
         stamp: Stamp,
         fps: u8,
-    ) -> Option<preview::Reader<BufReader<File>>> {
-        let file = open(&self.preview_entry(original), &preview_header(stamp, fps))?;
-        preview::Reader::new(BufReader::new(file)).ok()
+    ) -> Option<preview::Reader<Parked>> {
+        let path = self.preview_entry(original);
+        let header = preview_header(stamp, fps);
+        let file = open(&path, &header)?;
+        preview::Reader::new(Parked {
+            path,
+            file: Some(BufReader::new(file)),
+            position: header.len() as u64,
+        })
+        .ok()
     }
 
     /// Keeps what `write` writes as the preview of this version of `original`
@@ -159,6 +162,49 @@ impl Cache {
         let name = format!("{:032x}", hash(original.as_os_str().as_encoded_bytes()));
         // Spread over 256 folders, so that none gets very large.
         self.folder.join(&name[..2]).join(name)
+    }
+}
+
+/// A file that can be closed between reads, and is opened again where it was.
+pub struct Parked {
+    path: PathBuf,
+    file: Option<BufReader<File>>,
+    position: u64,
+}
+
+impl Parked {
+    pub fn close(&mut self) {
+        self.file = None;
+    }
+
+    fn file(&mut self) -> io::Result<&mut BufReader<File>> {
+        match &mut self.file {
+            Some(file) => Ok(file),
+            closed => {
+                let mut file = File::open(&self.path)?;
+                file.seek(SeekFrom::Start(self.position))?;
+                Ok(closed.insert(BufReader::new(file)))
+            }
+        }
+    }
+}
+
+impl Read for Parked {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.file()?.read(buffer)?;
+        self.position += read as u64;
+        Ok(read)
+    }
+}
+
+impl Seek for Parked {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        // Asking where it is must not open it.
+        if to == SeekFrom::Current(0) {
+            return Ok(self.position);
+        }
+        self.position = self.file()?.seek(to)?;
+        Ok(self.position)
     }
 }
 

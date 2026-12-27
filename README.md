@@ -12,10 +12,13 @@ cargo run --release -- <folder>
 ```
 
 Shows the JPEG, PNG, WebP and GIF files directly inside the folder (not its
-subfolders) as a grid, sorted by name. GIFs show their first frame for now.
+subfolders) as a grid, sorted by name.
 
-Each GIF also gets a small animated preview, ready for the grid to play later.
-It keeps the GIF's speed, at no more than 20 frames a second. To change that
+GIFs move in the grid. "moving at once" in the top bar limits how many do, 100
+unless changed. The rest show their first frame and move while the pointer is
+over them.
+
+What plays is a small animated preview made from each GIF. It keeps the GIF's speed, at no more than 20 frames a second. To change that
 cap, drag or click "GIF previews up to" in the top bar, from 1 to 50. The
 previews are then made again.
 
@@ -29,14 +32,17 @@ in `booru-manager/thumbnails` inside:
 
 It can be deleted at any time, and is then made again.
 
-The frame cap is kept in `booru-manager/settings.txt` inside:
+The frame cap and the number of moving GIFs are kept in `booru-manager/settings.txt` inside:
 
 - macOS: `~/Library/Application Support`
 - Linux: `$XDG_CONFIG_HOME`, or `~/.config`
 - Windows: `%APPDATA%`
 
 The line at the bottom shows the frame rate, the average and worst frame time
-and CPU time per frame, the memory the app is using and the memory in textures.
+and CPU time per frame, the memory the app is using, the memory in textures and
+how many GIFs are moving. While only GIFs move, the window redraws no more often
+than they change, and the waits between their frames are not counted against the
+frame rate.
 
 ## Benchmark
 
@@ -49,7 +55,9 @@ including pauses on the screen with the most GIFs, then writes the average, 95th
 and 99th percentile frame times, the share of cells that had their picture, the
 peak memory and how long the thumbnails took to the file and closes. Leave the
 window in front while it runs. To time making the thumbnails, delete the cache
-first.
+first. It waits, for up to two minutes, until the GIFs on the first screen move,
+and records how many moved and how many of their frames were late. Add
+`--cell 80` to fit 100 GIFs in the window at its starting size.
 
 ## Test library
 

@@ -128,11 +128,11 @@ impl Grid {
 
     /// Draws the files with what `picture` has for each, and returns which
     /// are on screen.
-    pub fn show<'a>(
+    pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         files: &[PathBuf],
-        picture: impl Fn(usize) -> Picture<'a>,
+        picture: impl Fn(usize) -> Picture,
     ) -> View {
         // A scroll bar with its own space never covers the last column.
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
@@ -171,8 +171,10 @@ impl Grid {
             self.anchor = (offset / layout.pitch()) as usize * layout.columns;
         }
         self.offset = offset;
+        let (visible, hovered) = output.inner;
         View {
-            visible: output.inner,
+            visible,
+            hovered,
             columns: layout.columns,
             cell_pixels: layout.cell * ui.ctx().pixels_per_point(),
         }
@@ -180,14 +182,14 @@ impl Grid {
 }
 
 /// Draws the cells that fall inside `viewport`, and nothing else. Returns the
-/// files they show.
-fn draw<'a>(
+/// files they show, and the one under the pointer.
+fn draw(
     ui: &egui::Ui,
     layout: Layout,
     viewport: Rect,
     files: &[PathBuf],
-    picture: &impl Fn(usize) -> Picture<'a>,
-) -> Range<usize> {
+    picture: &impl Fn(usize) -> Picture,
+) -> (Range<usize>, Option<usize>) {
     let painter = ui.painter();
     let visuals = ui.visuals();
     let font = egui::FontId::proportional(11.0);
@@ -202,16 +204,24 @@ fn draw<'a>(
     // that use the same texture are drawn together, so this keeps the number
     // of draw calls near the number of pictures.
     let mut pictures = Vec::with_capacity(visible.len());
+    // Not the pointer resting over the bars around the grid.
+    let pointer = ui
+        .input(|input| input.pointer.hover_pos())
+        .filter(|&at| ui.clip_rect().contains(at));
+    let mut hovered = None;
     for row in rows {
         let y = origin.y + row as f32 * layout.pitch();
         for (column, index) in layout.items(row).enumerate() {
             let x = origin.x + column as f32 * layout.pitch();
             let rect = Rect::from_min_size(pos2(x, y), vec2(layout.cell, layout.cell));
             painter.rect_filled(rect, 4.0, visuals.faint_bg_color);
+            if pointer.is_some_and(|at| rect.contains(at)) {
+                hovered = Some(index);
+            }
 
             let colour = match picture(index) {
-                Picture::Ready(texture) => {
-                    pictures.push((texture.id(), fit(texture.resolution_vec2(), rect)));
+                Picture::Ready(shown) => {
+                    pictures.push((shown, fit(shown.size, rect)));
                     continue;
                 }
                 Picture::Loading => visuals.text_color(),
@@ -231,11 +241,10 @@ fn draw<'a>(
             }
         }
     }
-    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    for (texture, rect) in pictures {
-        painter.image(texture, rect, uv, Color32::WHITE);
+    for (shown, rect) in pictures {
+        painter.image(shown.texture, rect, shown.uv, Color32::WHITE);
     }
-    visible
+    (visible, hovered)
 }
 
 /// The largest rectangle with the proportions of `size` in the middle of
