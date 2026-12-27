@@ -473,6 +473,8 @@ dependencies = [
  "eframe",
  "gif",
  "image",
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

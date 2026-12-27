@@ -13,6 +13,28 @@ const GAP: f32 = 4.0;
 /// Below this size a file name is unreadable, so cells are left blank.
 const SMALLEST_NAMED_CELL: f32 = 64.0;
 
+/// The size of the grid as last drawn, for scrolling it from outside.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Extent {
+    pub columns: usize,
+    pub rows: usize,
+    /// Distance from the top of one row to the top of the next.
+    pub pitch: f32,
+    /// Height of the part of the window that shows the grid.
+    pub view_height: f32,
+}
+
+impl Extent {
+    pub fn offset_of_row(&self, row: usize) -> f32 {
+        (row as f32 * self.pitch).min(self.max_offset())
+    }
+
+    /// The scroll offset that shows the last row at the bottom.
+    pub fn max_offset(&self) -> f32 {
+        (self.rows as f32 * self.pitch - GAP - self.view_height).max(0.0)
+    }
+}
+
 /// Where the cells go, for a given width.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Layout {
@@ -67,6 +89,9 @@ pub struct Grid {
     anchor: usize,
     offset: f32,
     layout: Option<Layout>,
+    view_height: f32,
+    /// Set for one frame by [`Grid::drive_to`].
+    driven: Option<f32>,
 }
 
 impl Default for Grid {
@@ -76,11 +101,29 @@ impl Default for Grid {
             anchor: 0,
             offset: 0.0,
             layout: None,
+            view_height: 0.0,
+            driven: None,
         }
     }
 }
 
 impl Grid {
+    /// `None` until the grid has been drawn.
+    pub fn extent(&self) -> Option<Extent> {
+        self.layout.map(|layout| Extent {
+            columns: layout.columns,
+            rows: layout.rows(),
+            pitch: layout.pitch(),
+            view_height: self.view_height,
+        })
+    }
+
+    /// Puts the grid at `offset` in the next frame drawn, and ignores the
+    /// mouse and trackpad for that frame.
+    pub fn drive_to(&mut self, offset: f32) {
+        self.driven = Some(offset);
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, files: &[PathBuf]) {
         // A scroll bar with its own space never covers the last column.
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
@@ -88,6 +131,7 @@ impl Grid {
         let layout = Layout::new(files.len(), width, self.cell);
         let reflowed = self.layout != Some(layout);
         self.layout = Some(layout);
+        self.view_height = ui.available_height();
         if reflowed {
             // egui springs an offset that is past the end of the previous
             // frame's content back to that end. A taller layout needs it to
@@ -98,9 +142,13 @@ impl Grid {
         let mut area = egui::ScrollArea::vertical()
             .auto_shrink(false)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
-        if reflowed {
+        if let Some(offset) = self.driven.take() {
+            area = area
+                .scroll_source(egui::scroll_area::ScrollSource::NONE)
+                .vertical_scroll_offset(offset);
+        } else if reflowed {
             let row = self.anchor / layout.columns;
-            let lowest = (layout.height() - ui.available_height()).max(0.0);
+            let lowest = (layout.height() - self.view_height).max(0.0);
             area = area.vertical_scroll_offset((row as f32 * layout.pitch()).min(lowest));
         }
 
@@ -224,6 +272,27 @@ mod tests {
         let small = drawn(1_000);
         assert!(small > 0 && small < 100);
         assert_eq!(drawn(100_000), small);
+    }
+
+    #[test]
+    fn the_grid_can_be_driven_to_any_offset() {
+        let ctx = egui::Context::default();
+        let mut grid = Grid::default();
+        let files = files(10_000);
+        frame(&ctx, &mut grid, &files, 800.0);
+        let extent = grid.extent().unwrap();
+        for (row, name) in [
+            (500, 500 * extent.columns),
+            (0, 0),
+            (100, 100 * extent.columns),
+        ] {
+            grid.drive_to(extent.offset_of_row(row));
+            let drawn = frame(&ctx, &mut grid, &files, 800.0);
+            assert_eq!(drawn.first(), Some(&format!("{name:06}.png")));
+        }
+        grid.drive_to(extent.max_offset());
+        let drawn = frame(&ctx, &mut grid, &files, 800.0);
+        assert_eq!(drawn.last().map(String::as_str), Some("009999.png"));
     }
 
     #[test]

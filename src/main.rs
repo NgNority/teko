@@ -2,26 +2,123 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod bench;
 mod grid;
+mod memory;
+mod readout;
 mod scan;
+mod stats;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use eframe::egui;
 
-fn main() -> eframe::Result {
-    let folder = std::env::args_os().nth(1).map(PathBuf::from);
+const USAGE: &str = "\
+Usage: booru-manager [<folder>] [--bench <file>]
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([480.0, 320.0]),
+--bench scrolls through the folder by itself for about half a minute, writes a
+summary of frame times and memory to <file>, and closes.";
+
+#[derive(Debug, Default, PartialEq)]
+struct Options {
+    folder: Option<PathBuf>,
+    bench: Option<PathBuf>,
+}
+
+fn main() -> ExitCode {
+    let options = match parse(std::env::args_os().skip(1)) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("{message}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([480.0, 320.0]);
+    if options.bench.is_some() {
+        // A covered window is not drawn at full rate, and a resized one does
+        // not compare with other runs.
+        viewport = viewport
+            .with_window_level(egui::WindowLevel::AlwaysOnTop)
+            .with_resizable(false);
+    }
+    let native = eframe::NativeOptions {
+        viewport,
         ..Default::default()
     };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "booru-manager",
-        options,
-        Box::new(|cc| Ok(Box::new(app::BooruManager::new(&cc.egui_ctx, folder)))),
-    )
+        native,
+        Box::new(|cc| {
+            Ok(Box::new(app::BooruManager::new(
+                &cc.egui_ctx,
+                options.folder,
+                options.bench,
+            )))
+        }),
+    );
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
+    let mut options = Options::default();
+    while let Some(arg) = args.next() {
+        if arg == "--bench" {
+            let file = args.next().ok_or("--bench needs a file to write to")?;
+            options.bench = Some(PathBuf::from(file));
+        } else if arg.as_encoded_bytes().starts_with(b"--") {
+            return Err(format!("unknown option {}", arg.to_string_lossy()));
+        } else if options.folder.is_none() {
+            options.folder = Some(PathBuf::from(arg));
+        } else {
+            return Err("only one folder can be given".to_owned());
+        }
+    }
+    if options.bench.is_some() && options.folder.is_none() {
+        return Err("--bench needs a folder".to_owned());
+    }
+    Ok(options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(args: &[&str]) -> Result<Options, String> {
+        parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn reads_the_folder_and_the_benchmark_file() {
+        assert_eq!(run(&[]).unwrap(), Options::default());
+        let both = Options {
+            folder: Some("pictures".into()),
+            bench: Some("out.txt".into()),
+        };
+        assert_eq!(run(&["pictures", "--bench", "out.txt"]).unwrap(), both);
+        assert_eq!(run(&["--bench", "out.txt", "pictures"]).unwrap(), both);
+    }
+
+    #[test]
+    fn rejects_what_it_does_not_understand() {
+        for args in [
+            &["--bench"][..],
+            &["--bench", "out.txt"],
+            &["a", "b"],
+            &["--fast"],
+        ] {
+            assert!(run(args).is_err(), "{args:?}");
+        }
+    }
 }
