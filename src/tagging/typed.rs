@@ -11,10 +11,12 @@ pub struct Wanted {
     pub category: Option<Category>,
 }
 
-/// The words that can come before a `:` to give a category: ours, and
-/// Danbooru's short ones.
-const PREFIXES: [(&str, Category); 11] = [
+/// The words that can come before a `:` to give a category: ours, Danbooru's
+/// short ones and those of other programs. The first for each category is the
+/// one written to text files.
+pub const PREFIXES: [(&str, Category); 12] = [
     ("artist", Category::Artist),
+    ("creator", Category::Artist),
     ("art", Category::Artist),
     ("character", Category::Character),
     ("char", Category::Character),

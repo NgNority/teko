@@ -27,6 +27,7 @@ mod selection;
 mod settings;
 mod stats;
 mod suggest;
+mod tag_files;
 mod tagging;
 #[cfg(test)]
 mod testing;

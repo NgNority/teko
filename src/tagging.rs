@@ -12,3 +12,4 @@ mod typed;
 mod worker;
 
 pub use panel::{Panel, Targets};
+pub use typed::{PREFIXES, split_category};

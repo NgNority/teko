@@ -95,6 +95,13 @@ impl Folders {
         Some((before, Arc::clone(listing)))
     }
 
+    /// The files to show, unless the library is still taking some in.
+    pub fn settled(&self) -> Option<&Arc<Listing>> {
+        (self.status.activity == Activity::Idle)
+            .then_some(self.shown.as_ref())
+            .flatten()
+    }
+
     /// Why there is no library.
     pub fn failed(&self) -> Option<&str> {
         self.status.failed.as_deref()

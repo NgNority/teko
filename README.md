@@ -19,7 +19,7 @@ folder, sorted by name. Folders given on the command line are added to it.
 Add a folder with "Add folder…" (in the "Folders" menu), by dropping it on the
 window, or on the command line. Its subfolders are included. Hidden files and
 folders, the Windows recycle bin and Mac Photos libraries are left out. Your
-files are only ever read.
+files are never changed or written over.
 
 The pictures appear as soon as the folder has been listed. Recording them in the
 library then goes on in the background, with its progress in the top bar.
@@ -134,6 +134,25 @@ Copies are kept in `backups` beside it: one a day, the last seven, and the last
 three from before an upgrade changed the database. To go back to one, close the
 app, delete `library.db` and any `library.db-wal` and `library.db-shm` beside
 it, and copy the backup to `library.db`.
+
+## Tags in text files
+
+Downloaders can save a picture's tags in a text file beside it. When the app
+finds `picture.jpg.txt`, or else `picture.txt`, with tags the library does not
+have, it says how many and offers to import them. "Import from text files…" in
+the "Text files" menu looks again, also after "No thanks". Imported tags are marked as
+such, and never undo what you did by hand.
+
+A file holds one tag to a line, or several with commas between them, and spaces
+in a tag become `_`. `artist:`, `character:`, `series:` (or `copyright:`) and
+`meta:` say what sort of tag it is, and `rating:g`, `s`, `q` or `e` gives the
+rating.
+
+"Export all to text files…" and "Export selected" write such files into a folder
+you choose, and never write over a file that is already there. They are laid out
+as your pictures are, so choosing the pictures' own folder puts each one beside
+its picture. Pictures from several added folders each get a folder of their own
+inside the one you chose. Pictures without tags or a rating get no file.
 
 ## Search
 

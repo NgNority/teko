@@ -23,6 +23,7 @@ use crate::searcher::Results;
 use crate::selection::Selection;
 use crate::settings::{MOVING, Settings};
 use crate::stats::{Clock, Timing};
+use crate::tag_files::TagFiles;
 use crate::tagging::{Panel, Targets};
 use crate::thumbnails::{Picture, Thumbnails};
 use crate::viewer::Viewer;
@@ -46,6 +47,8 @@ pub struct BooruManager {
     folder: Folder,
     /// The library's folders. `None` in a benchmark.
     folders: Option<Folders>,
+    /// Tags in text files. `None` in a benchmark.
+    tag_files: Option<TagFiles>,
     /// The tags of what is selected. `None` in a benchmark.
     tagging: Option<Panel>,
     /// `None` in a benchmark.
@@ -86,7 +89,8 @@ impl BooruManager {
         if let Some(cell) = cell {
             grid.cell = cell;
         }
-        let (mut path, mut folders, mut search, mut tagging) = (None, None, None, None);
+        let (mut path, mut folders, mut search) = (None, None, None);
+        let (mut tagging, mut tag_files) = (None, None);
         let folder = if bench.is_some() {
             path = paths.into_iter().next();
             let ctx = ctx.clone();
@@ -94,6 +98,7 @@ impl BooruManager {
                 ctx.request_repaint()
             }))
         } else if let Some(file) = Library::default_file() {
+            tag_files = Some(TagFiles::new(file.clone()));
             tagging = Some(Panel::start(file.clone(), ctx));
             let bar = SearchBar::new(file.clone(), History::default_file(), ctx);
             folders = Some(Folders::start(file, paths, bar.changes(), ctx));
@@ -113,6 +118,7 @@ impl BooruManager {
             path,
             folder,
             folders,
+            tag_files,
             tagging,
             search,
             found: None,
@@ -407,6 +413,19 @@ impl eframe::App for BooruManager {
             self.show_search(ui.ctx(), change);
         }
 
+        if let Some(tag_files) = &mut self.tag_files {
+            let settled = self.folders.as_ref().and_then(Folders::settled);
+            let imported = tag_files.update(ui.ctx(), settled);
+            if let Some(imported) = imported {
+                if let Some(search) = &self.search {
+                    search.changes().pictures(imported);
+                }
+                if let Some(panel) = &mut self.tagging {
+                    panel.refresh();
+                }
+            }
+        }
+
         let textures = texture_bytes(ui.ctx());
         self.run_bench(ui.ctx(), frame, now, timing, textures);
 
@@ -449,6 +468,20 @@ impl eframe::App for BooruManager {
                 }
                 if let Some(folders) = &mut self.folders {
                     folders.menu(ui, frame);
+                    if let (Some(tag_files), Folder::Listed(files, _)) =
+                        (&mut self.tag_files, &self.folder)
+                    {
+                        // The selection counts places among what a search
+                        // found, when the grid shows that.
+                        let files = self.found.as_ref().map_or(files, |found| &found.files);
+                        let selected = self.selection.len();
+                        tag_files.menu(ui, frame, selected, || {
+                            let chosen = self.selection.chosen();
+                            chosen
+                                .filter_map(|index| files.get(index).cloned())
+                                .collect()
+                        });
+                    }
                     ui.separator();
                 }
                 // The benchmark keeps the size it started with.
@@ -516,6 +549,9 @@ impl eframe::App for BooruManager {
 
         if let Some(folders) = &mut self.folders {
             folders.notices(ui);
+        }
+        if let Some(tag_files) = &mut self.tag_files {
+            tag_files.bar(ui);
         }
         if let Some(search) = &mut self.search
             && self.viewer.is_none()
