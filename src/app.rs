@@ -20,6 +20,7 @@ use crate::library::{Library, PictureId};
 use crate::memory;
 use crate::messages::{Answer, Messages, Of};
 use crate::number::grouped;
+use crate::own_taggers::{self, Adding};
 use crate::panels::Panels;
 use crate::picture_menu::{Around, Chosen, PictureMenu};
 use crate::preview::is_gif;
@@ -69,6 +70,8 @@ pub struct BooruManager {
     auto: Option<AutoTagging>,
     /// The taggers that are downloaded and on their way. `None` in a benchmark.
     taggers: Option<TaggerSetup>,
+    /// Adding a tagger of the user's own.
+    adding: Adding,
     /// What the benchmark tags meanwhile, if it was given a tagger.
     load: Option<Load>,
     /// How far the library had got when the background tagging was last told.
@@ -160,6 +163,7 @@ impl BooruManager {
         Self {
             auto,
             taggers,
+            adding: Adding::new(own_taggers::in_a_process()),
             load,
             told: None,
             settings,
@@ -404,6 +408,9 @@ impl BooruManager {
                 downloaded: taggers.downloaded(),
                 downloading: taggers.downloading(),
                 deleting: taggers.deleting(),
+                own: taggers.own(),
+                choosing: self.adding.choosing(),
+                refused: self.adding.refused(),
                 failures: taggers.failures(),
                 notices: auto.notices(),
                 untagged: auto.untagged(),
@@ -422,8 +429,12 @@ impl BooruManager {
             && let Some(taggers) = &mut self.taggers
         {
             taggers.refresh();
+            self.adding.forget_refused();
         }
         match shown.asked {
+            Some(Asked::ChooseTagger) => {
+                self.adding.choose(self.picture_to_try(), frame, ctx);
+            }
             Some(asked) if !self.asked_of_tagging(ctx, asked) => {
                 self.asked_of_library(ctx, frame, asked);
             }
@@ -449,6 +460,12 @@ impl BooruManager {
                     }
                     Asked::CancelDownload(tagger) => taggers.cancel(tagger),
                     Asked::DeleteTagger(tagger) => taggers.delete(tagger, auto),
+                    Asked::RemoveTagger(at) => {
+                        if let Some(id) = taggers.own().get(at).map(|own| own.id.clone()) {
+                            taggers.remove_own(&id, &mut self.settings, auto);
+                            self.apply_settings();
+                        }
+                    }
                     Asked::DismissTagging(notice) => auto.dismiss(notice),
                     Asked::TagFolder(folder, on) => auto.set_folder(folder, on),
                     _ => return false,
@@ -479,10 +496,49 @@ impl BooruManager {
             | Asked::Download(_)
             | Asked::CancelDownload(_)
             | Asked::DeleteTagger(_)
+            | Asked::ChooseTagger
+            | Asked::RemoveTagger(_)
             | Asked::DismissTagging(_)
             | Asked::FinishTagging
             | Asked::PauseTagging
             | Asked::RetagAll => {}
+        }
+        ctx.request_repaint();
+    }
+
+    /// The picture to try a tagger on: the one shown large, else the one
+    /// selected, else the first in the grid.
+    fn picture_to_try(&self) -> Option<PathBuf> {
+        let Folder::Listed(all, _) = &self.folder else {
+            return None;
+        };
+        let files = self.found.as_ref().map_or(all, |found| &found.files);
+        let selected = self
+            .selection
+            .cursor()
+            .filter(|&index| self.selection.contains(index))
+            .or_else(|| self.selection.chosen().next());
+        let viewing = self.viewer.as_ref().map(Viewer::index);
+        files.get(viewing.or(selected).unwrap_or(0)).cloned()
+    }
+
+    /// Draws the window that adds a tagger of the user's own, while there is
+    /// one, and adds what it returns.
+    fn add_tagger(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let (Some(taggers), Some(auto)) = (&mut self.taggers, &mut self.auto) else {
+            return;
+        };
+        // The tagger being tried has the graphics card to itself.
+        auto.lend(self.adding.is_open());
+        let Some(store) = taggers.own_store() else {
+            return;
+        };
+        let Some(described) = self.adding.show(ctx, frame, &store) else {
+            return;
+        };
+        match taggers.add_own(described, &mut self.settings) {
+            Ok(()) => self.apply_settings(),
+            Err(why) => self.adding.refuse(why),
         }
         ctx.request_repaint();
     }
@@ -931,10 +987,15 @@ impl eframe::App for BooruManager {
         // and steps aside while an export or import started from it has its
         // own.
         let exporting = self.folders.as_ref().is_some_and(Folders::covered);
+        // As it does while a tagger of the user's own is being added.
+        self.adding.update();
+        let adding = self.adding.is_open();
         let may_open = !exporting && self.bench.is_none();
         // Applied after the bar, which borrows what this needs.
         let managing = self.tagging.as_ref().is_some_and(Panel::managing);
-        let mut chosen = !exporting && self.settings_window(ui.ctx(), frame, may_open && !managing);
+        let mut chosen =
+            !exporting && !adding && self.settings_window(ui.ctx(), frame, may_open && !managing);
+        self.add_tagger(ui.ctx(), frame);
         // So does the window for managing tags.
         self.manage(ui.ctx());
         // The keys for tags come first of the rest, and none are anyone else's
@@ -942,7 +1003,7 @@ impl eframe::App for BooruManager {
         let mut typing = false;
         // Nor are any for what a window is over.
         let managing = self.tagging.as_ref().is_some_and(Panel::managing);
-        let covered = exporting || self.settings_window.is_open() || managing;
+        let covered = exporting || adding || self.settings_window.is_open() || managing;
         // The menu on a picture takes the keys that are not for what it has.
         if covered || self.viewer.is_some() {
             self.menu.close();

@@ -1,12 +1,15 @@
 //! The taggers as the settings offer them: which are downloaded or on their
-//! way, deleting them, and telling the background tagging which one to use.
+//! way, deleting them, those of the user's own, and telling the background
+//! tagging which one to use.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::auto_tagging::AutoTagging;
 use crate::messages::{Message, Of};
-use crate::settings::Settings;
-use crate::taggers::{BUILT_IN, Download, Downloaded, State, Store, Tagger};
+use crate::own_taggers::{Own, OwnStore};
+use crate::settings::{NORMAL, Settings, TagWith};
+use crate::taggers::{Download, Downloaded, State, Store, Tagger};
 
 pub struct TaggerSetup {
     /// `None` if the system has no folder for data.
@@ -14,6 +17,12 @@ pub struct TaggerSetup {
     /// What is downloaded, but for what is being deleted.
     downloaded: Vec<Downloaded>,
     downloads: Vec<Download>,
+    /// The user's own taggers.
+    own: Vec<Own>,
+    /// Why the one of those that is chosen cannot be used, and what of that
+    /// has been dismissed.
+    own_problem: Option<String>,
+    dismissed: Option<String>,
     /// What could not be downloaded or deleted, and why, until dismissed.
     failures: Vec<(&'static Tagger, String)>,
     deleting: Vec<&'static Tagger>,
@@ -30,17 +39,34 @@ impl TaggerSetup {
             store,
             downloaded: Vec::new(),
             downloads: Vec::new(),
+            own: Vec::new(),
+            own_problem: None,
+            dismissed: None,
             failures: Vec::new(),
             deleting: Vec::new(),
             told: None,
             graphics: None,
         };
+        if let Some(own) = setup.own_store() {
+            own.clear_drafts();
+        }
         setup.refresh();
         setup
     }
 
-    /// Looks again at what is downloaded.
+    /// Where the user's own taggers are kept.
+    pub fn own_store(&self) -> Option<OwnStore> {
+        self.store
+            .as_ref()
+            .map(|store| OwnStore::new(store.folder()))
+    }
+
+    /// Looks again at what is downloaded, and at the user's own.
     pub fn refresh(&mut self) {
+        self.own = self
+            .own_store()
+            .map(|store| store.list())
+            .unwrap_or_default();
         self.downloaded = self
             .store
             .as_ref()
@@ -68,19 +94,63 @@ impl TaggerSetup {
         &self.downloaded
     }
 
-    /// The folder of `tagger`, if it can be used.
-    fn folder(&self, tagger: &Tagger) -> Option<&Path> {
-        let found = self.downloaded.iter().find(|each| each.tagger == tagger);
-        found.map(|each| each.folder.as_path())
+    pub fn own(&self) -> &[Own] {
+        &self.own
+    }
+
+    /// The folder of the tagger `id`, if it can be used.
+    fn folder(&self, id: &str) -> Option<&Path> {
+        let found = self.downloaded.iter().find(|each| each.tagger.id == id);
+        if let Some(found) = found {
+            return Some(&found.folder);
+        }
+        let own = self.own.iter().find(|own| own.id == id);
+        own.filter(|own| own.problem.is_none())
+            .map(|own| own.folder.as_path())
+    }
+
+    /// Adds the user's own tagger that `described` says how to use, and
+    /// chooses it.
+    pub fn add_own(
+        &mut self,
+        described: BTreeMap<String, String>,
+        settings: &mut Settings,
+    ) -> Result<(), String> {
+        let store = self.own_store().ok_or("There is no folder for data.")?;
+        let added = store.save(described)?;
+        settings.choose_own(&added.id);
+        self.refresh();
+        // Read again, even if one in the same folder was in use.
+        self.told = None;
+        Ok(())
+    }
+
+    /// Takes the user's own tagger `id` out of the list. Their files and the
+    /// tags it gave stay.
+    pub fn remove_own(&mut self, id: &str, settings: &mut Settings, auto: &AutoTagging) {
+        let Some(store) = self.own_store() else {
+            return;
+        };
+        if let Some(own) = self.own.iter().find(|own| own.id == id) {
+            auto.forget(own.folder.clone());
+        }
+        if let Err(error) = store.remove(id) {
+            eprintln!("could not remove a tagger: {error}");
+        }
+        settings.forget_own(id);
+        self.refresh();
     }
 
     /// Whether the tagger chosen in `settings` can be used.
     pub fn ready(&mut self, settings: &Settings) -> bool {
+        let Some(id) = settings.tagger_id() else {
+            return false;
+        };
         // Another window of the app may have downloaded it since.
-        if self.folder(settings.tagger()).is_none() {
+        if self.folder(id).is_none() {
             self.refresh();
         }
-        self.folder(settings.tagger()).is_some()
+        self.folder(id).is_some()
     }
 
     /// Those on their way, with how far each has got in percent.
@@ -101,9 +171,9 @@ impl TaggerSetup {
     /// Tells the background tagging to use the chosen tagger at its threshold,
     /// if that is not what it was last told.
     pub fn sync(&mut self, settings: &Settings, auto: &AutoTagging) {
-        let tagger = settings.tagger();
-        let folder = self.folder(tagger);
-        let threshold = settings.threshold(tagger);
+        let id = settings.tagger_id();
+        let folder = id.and_then(|id| self.folder(id));
+        let threshold = id.map_or(NORMAL, |id| settings.threshold(id));
         match &self.told {
             Some((told, at)) if told.as_deref() == folder => {
                 if *at == threshold {
@@ -116,7 +186,7 @@ impl TaggerSetup {
             _ => auto.use_tagger(
                 folder.map(Path::to_owned),
                 threshold,
-                settings.unapplied(tagger),
+                id.is_some_and(|id| settings.unapplied(id)),
             ),
         }
         self.told = Some((folder.map(Path::to_owned), threshold));
@@ -129,7 +199,7 @@ impl TaggerSetup {
             return;
         };
         let busy = self.downloads.iter().any(|each| each.tagger == tagger);
-        if busy || self.deleting.contains(&tagger) || self.folder(tagger).is_some() {
+        if busy || self.deleting.contains(&tagger) || self.folder(tagger.id).is_some() {
             return;
         }
         self.failures.retain(|(failed, _)| *failed != tagger);
@@ -188,18 +258,26 @@ impl TaggerSetup {
 
         let mut changed = false;
         for (folder, threshold) in auto.take_applied() {
-            let tagger = BUILT_IN
-                .iter()
-                .find(|tagger| folder.file_name().is_some_and(|name| name == tagger.id));
+            // A tagger's folder is named after its id.
+            let id = folder.file_name().and_then(|name| name.to_str());
             // Not if the slider has moved on since.
-            if let Some(tagger) = tagger
-                && settings.unapplied(tagger)
-                && settings.threshold(tagger) == threshold
+            if let Some(id) = id
+                && settings.unapplied(id)
+                && settings.threshold(id) == threshold
             {
-                settings.set_unapplied(tagger, false);
+                settings.set_unapplied(id, false);
                 changed = true;
             }
         }
+        self.own_problem = self
+            .own
+            .iter()
+            .filter(|_| settings.tag_with == TagWith::Own)
+            .find(|own| Some(own.id.as_str()) == settings.own_tagger.as_deref())
+            .and_then(|own| {
+                let why = own.problem.as_ref()?;
+                Some(format!("{} cannot be used: {why}", own.name))
+            });
         self.sync(settings, auto);
         changed
     }
@@ -213,11 +291,23 @@ impl TaggerSetup {
             of: Of::Taggers,
             place,
         }));
+        if self.own_problem != self.dismissed
+            && let Some(text) = &self.own_problem
+        {
+            messages.push(Message::Notice {
+                text: text.clone(),
+                problem: true,
+                of: Of::Taggers,
+                place: self.failures.len(),
+            });
+        }
     }
 
-    pub fn dismiss(&mut self, failure: usize) {
-        if failure < self.failures.len() {
-            self.failures.remove(failure);
+    pub fn dismiss(&mut self, notice: usize) {
+        if notice < self.failures.len() {
+            self.failures.remove(notice);
+        } else {
+            self.dismissed.clone_from(&self.own_problem);
         }
     }
 }

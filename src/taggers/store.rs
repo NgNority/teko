@@ -52,6 +52,11 @@ impl Store {
         }
     }
 
+    /// Where this one keeps its taggers.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// The taggers' place inside the system's folder for data, beside the
     /// library.
     pub fn default_folder() -> Option<PathBuf> {

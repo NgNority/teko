@@ -2,11 +2,13 @@
 //!
 //! One `name = value` to a line. Anything missing or unreadable is the default.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+use crate::own_taggers;
 use crate::preview::{DEFAULT_FPS, FPS};
 use crate::taggers::{BUILT_IN, Kind, Tagger};
 
@@ -21,7 +23,27 @@ pub const THRESHOLD: RangeInclusive<u8> = 0..=100;
 /// Names in the file that have the tagger after them.
 const THRESHOLD_OF: &str = "threshold.";
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Which of the three kinds of tagger tags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagWith {
+    /// The built-in one chosen for anime.
+    Anime,
+    /// The built-in one chosen for everything else.
+    General,
+    /// One of the user's own.
+    Own,
+}
+
+impl From<Kind> for TagWith {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::Anime => Self::Anime,
+            Kind::General => Self::General,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// The most frames a second that a GIF preview shows.
     pub preview_fps: u8,
@@ -35,17 +57,20 @@ pub struct Settings {
     pub recent_searches: bool,
     /// Whether frame times and memory use are shown at the bottom.
     pub speed_and_memory: bool,
-    /// Whether to tag with the tagger for anime or the general one.
-    pub tag_with: Kind,
+    /// Whether to tag with the tagger for anime, the general one or one of the
+    /// user's own.
+    pub tag_with: TagWith,
     /// The model chosen for each of the two. Only what has been downloaded
     /// tags anything.
     pub anime_tagger: &'static Tagger,
     pub general_tagger: &'static Tagger,
-    /// The tag threshold of each of the [`BUILT_IN`] taggers.
-    pub thresholds: [u8; BUILT_IN.len()],
+    /// The one of the user's own that was last chosen.
+    pub own_tagger: Option<String>,
+    /// The tag thresholds that are not [`NORMAL`], by the tagger's id.
+    pub thresholds: BTreeMap<String, u8>,
     /// Whose threshold has changed and has not yet been applied to all that it
     /// tagged.
-    pub unapplied: [bool; BUILT_IN.len()],
+    pub unapplied: BTreeSet<String>,
     /// Whether background tagging is paused.
     pub tagging_paused: bool,
 }
@@ -59,11 +84,12 @@ impl Default for Settings {
             sidebar: true,
             recent_searches: true,
             speed_and_memory: false,
-            tag_with: Kind::Anime,
+            tag_with: TagWith::Anime,
             anime_tagger: first_of(Kind::Anime),
             general_tagger: first_of(Kind::General),
-            thresholds: [NORMAL; BUILT_IN.len()],
-            unapplied: [false; BUILT_IN.len()],
+            own_tagger: None,
+            thresholds: BTreeMap::new(),
+            unapplied: BTreeSet::new(),
             tagging_paused: false,
         }
     }
@@ -77,9 +103,9 @@ fn first_of(kind: Kind) -> &'static Tagger {
         .expect("there is a tagger of each kind")
 }
 
-/// Where `tagger` is in [`BUILT_IN`].
-fn place(tagger: &Tagger) -> Option<usize> {
-    BUILT_IN.iter().position(|each| each.id == tagger.id)
+/// Whether `id` could be that of a tagger.
+fn known(id: &str) -> bool {
+    named(id).is_some() || id.starts_with(own_taggers::ID)
 }
 
 fn named(id: &str) -> Option<&'static Tagger> {
@@ -95,37 +121,61 @@ impl Settings {
         }
     }
 
-    /// The tagger to tag with, if it is downloaded.
-    pub fn tagger(&self) -> &'static Tagger {
-        self.model(self.tag_with)
+    /// The id of the tagger to tag with, if it can be used. `None` if one of
+    /// the user's own is wanted and none has been chosen.
+    pub fn tagger_id(&self) -> Option<&str> {
+        match self.tag_with {
+            TagWith::Anime => Some(self.anime_tagger.id),
+            TagWith::General => Some(self.general_tagger.id),
+            TagWith::Own => self.own_tagger.as_deref(),
+        }
     }
 
     /// Chooses `tagger`, and tagging with its kind.
     pub fn choose(&mut self, tagger: &'static Tagger) {
-        self.tag_with = tagger.kind;
+        self.tag_with = tagger.kind.into();
         match tagger.kind {
             Kind::Anime => self.anime_tagger = tagger,
             Kind::General => self.general_tagger = tagger,
         }
     }
 
-    pub fn threshold(&self, tagger: &Tagger) -> u8 {
-        place(tagger).map_or(NORMAL, |at| self.thresholds[at])
+    /// Chooses the user's own tagger `id`, and tagging with it.
+    pub fn choose_own(&mut self, id: &str) {
+        self.tag_with = TagWith::Own;
+        self.own_tagger = Some(id.to_owned());
     }
 
-    pub fn set_threshold(&mut self, tagger: &Tagger, threshold: u8) {
-        if let Some(at) = place(tagger) {
-            self.thresholds[at] = threshold;
+    /// Drops what is kept of the user's own tagger `id`.
+    pub fn forget_own(&mut self, id: &str) {
+        if self.own_tagger.as_deref() == Some(id) {
+            self.own_tagger = None;
+        }
+        self.thresholds.remove(id);
+        self.unapplied.remove(id);
+    }
+
+    pub fn threshold(&self, id: &str) -> u8 {
+        self.thresholds.get(id).copied().unwrap_or(NORMAL)
+    }
+
+    pub fn set_threshold(&mut self, id: &str, threshold: u8) {
+        if threshold == NORMAL {
+            self.thresholds.remove(id);
+        } else {
+            self.thresholds.insert(id.to_owned(), threshold);
         }
     }
 
-    pub fn unapplied(&self, tagger: &Tagger) -> bool {
-        place(tagger).is_some_and(|at| self.unapplied[at])
+    pub fn unapplied(&self, id: &str) -> bool {
+        self.unapplied.contains(id)
     }
 
-    pub fn set_unapplied(&mut self, tagger: &Tagger, unapplied: bool) {
-        if let Some(at) = place(tagger) {
-            self.unapplied[at] = unapplied;
+    pub fn set_unapplied(&mut self, id: &str, unapplied: bool) {
+        if unapplied {
+            self.unapplied.insert(id.to_owned());
+        } else {
+            self.unapplied.remove(id);
         }
     }
 
@@ -157,17 +207,18 @@ impl Settings {
             u8::from(self.recent_searches),
             u8::from(self.speed_and_memory),
             u8::from(self.tagging_paused),
-            kind_word(self.tag_with),
+            word(self.tag_with),
             self.anime_tagger.id,
             self.general_tagger.id
         );
-        for (at, tagger) in BUILT_IN.iter().enumerate() {
-            if self.thresholds[at] != NORMAL {
-                text += &format!("{THRESHOLD_OF}{} = {}\n", tagger.id, self.thresholds[at]);
-            }
-            if self.unapplied[at] {
-                text += &format!("unapplied_threshold = {}\n", tagger.id);
-            }
+        if let Some(id) = &self.own_tagger {
+            text += &format!("own_tagger = {id}\n");
+        }
+        for (id, threshold) in &self.thresholds {
+            text += &format!("{THRESHOLD_OF}{id} = {threshold}\n");
+        }
+        for id in &self.unapplied {
+            text += &format!("unapplied_threshold = {id}\n");
         }
         fs::write(file, text)
     }
@@ -190,15 +241,21 @@ impl Settings {
                     continue;
                 }
                 "tag_with" => {
-                    let kind = [Kind::Anime, Kind::General]
+                    let with = [TagWith::Anime, TagWith::General, TagWith::Own]
                         .into_iter()
-                        .find(|&kind| kind_word(kind) == value);
-                    settings.tag_with = kind.unwrap_or(settings.tag_with);
+                        .find(|&with| word(with) == value);
+                    settings.tag_with = with.unwrap_or(settings.tag_with);
+                    continue;
+                }
+                "own_tagger" => {
+                    if value.starts_with(own_taggers::ID) {
+                        settings.own_tagger = Some(value.to_owned());
+                    }
                     continue;
                 }
                 "unapplied_threshold" => {
-                    if let Some(tagger) = named(value) {
-                        settings.set_unapplied(tagger, true);
+                    if known(value) {
+                        settings.set_unapplied(value, true);
                     }
                     continue;
                 }
@@ -209,9 +266,9 @@ impl Settings {
             };
             // A number out of range is brought to the nearest that is in it.
             let within = |range: &RangeInclusive<u32>| number.clamp(*range.start(), *range.end());
-            if let Some(tagger) = name.strip_prefix(THRESHOLD_OF).and_then(named) {
+            if let Some(id) = name.strip_prefix(THRESHOLD_OF).filter(|id| known(id)) {
                 let range = (*THRESHOLD.start()).into()..=(*THRESHOLD.end()).into();
-                settings.set_threshold(tagger, within(&range) as u8);
+                settings.set_threshold(id, within(&range) as u8);
                 continue;
             }
             match name {
@@ -235,10 +292,11 @@ impl Settings {
     }
 }
 
-fn kind_word(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Anime => "anime",
-        Kind::General => "general",
+fn word(with: TagWith) -> &'static str {
+    match with {
+        TagWith::Anime => "anime",
+        TagWith::General => "general",
+        TagWith::Own => "own",
     }
 }
 
@@ -259,11 +317,14 @@ mod tests {
             sidebar: false,
             recent_searches: false,
             speed_and_memory: true,
-            tag_with: Kind::General,
+            tag_with: TagWith::Own,
             anime_tagger: &BUILT_IN[1],
             general_tagger: &BUILT_IN[3],
-            thresholds: [50, 80, 0, 100],
-            unapplied: [false, true, false, true],
+            own_tagger: Some("own-0123".to_owned()),
+            thresholds: [("pixai-v1", 80), ("own-0123", 0), ("joytag", 100)]
+                .map(|(id, at)| (id.to_owned(), at))
+                .into(),
+            unapplied: ["pixai-v1", "own-0123"].map(str::to_owned).into(),
             tagging_paused: true,
         };
         chosen.save(&file).unwrap();
@@ -295,22 +356,24 @@ mod tests {
         // Off until it is asked for, and on until it is turned off.
         assert!(!settings.speed_and_memory);
         assert!(settings.recent_searches);
-        assert_eq!(settings.tagger().id, "wd-canary");
+        assert_eq!(settings.tagger_id(), Some("wd-canary"));
         assert!(!settings.tagging_paused);
-        assert_eq!(settings.threshold(settings.tagger()), NORMAL);
+        assert_eq!(settings.threshold("wd-canary"), NORMAL);
     }
 
     #[test]
     fn the_tagger_from_before_the_choice_of_two_stays_chosen() {
         // As the README used to say to write it.
         let settings = Settings::read("tagger = joytag\nfinish_tagging = 1\n");
-        assert_eq!(settings.tagger().id, "joytag");
-        assert_eq!(settings.tag_with, Kind::General);
+        assert_eq!(settings.tagger_id(), Some("joytag"));
+        assert_eq!(settings.tag_with, TagWith::General);
         assert_eq!(settings.anime_tagger.id, "wd-canary");
         assert_eq!(
-            Settings::read("tagger = no-such-thing").tagger().id,
-            "wd-canary"
+            Settings::read("tagger = no-such-thing").tagger_id(),
+            Some("wd-canary")
         );
+        // One's own, with none chosen, is no tagger.
+        assert_eq!(Settings::read("tag_with = own").tagger_id(), None);
         // A tagger of the other kind is not taken.
         let settings = Settings::read("anime_tagger = joytag\ngeneral_tagger = pixai-v1");
         assert_eq!(settings.anime_tagger.id, "wd-canary");

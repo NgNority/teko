@@ -18,7 +18,7 @@ mod serve;
 mod tests;
 mod wire;
 
-pub use model::{Model, SETTINGS, Scores};
+pub use model::{Model, NOT_SCORES, SETTINGS, Scores, fields, settings_lines};
 pub use prepare::Prepared;
 pub use runner::{Device, Runner};
 pub use serve::{ARGUMENT, serve};

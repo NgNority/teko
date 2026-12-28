@@ -16,6 +16,7 @@ use super::runner::Launch;
 use super::wire::{self, Reply};
 use super::{Device, Model, Prepared, Runner, SETTINGS, Scores, serve};
 use crate::library::Rating;
+use crate::own_taggers::{Ask, OwnStore, Run, recognise, try_tagger};
 use crate::testing::TempDir;
 use crate::thumbnail::Gate;
 
@@ -406,5 +407,59 @@ fn real_taggers() {
                 println!("  rating {rating:?} {score:.3}");
             }
         }
+    }
+}
+
+/// Not a test: adds taggers from files downloaded by hand, as the settings do,
+/// and prints what each says of the pictures. Fails if one would ask a question.
+///
+/// ```sh
+/// BOORU_MANAGER_MODELS=<a/model.onnx:b/model.onnx> \
+/// BOORU_MANAGER_PICTURES=<folder of pictures> \
+///     cargo test --release taggers_by_hand -- --ignored --nocapture
+/// ```
+///
+/// With `BOORU_MANAGER_DEVICE=processor`, without the graphics card.
+#[test]
+#[ignore = "needs taggers that are downloaded"]
+fn taggers_by_hand() {
+    let set = |name: &str| std::env::var_os(name).unwrap_or_else(|| panic!("set {name}"));
+    let first = match std::env::var("BOORU_MANAGER_DEVICE").as_deref() {
+        Ok("processor") => Device::Processor,
+        _ => Device::Graphics,
+    };
+    let data = TempDir::new("by-hand");
+    let store = OwnStore::new(data.path());
+    let marker = data.path().join("marker");
+    let run: Run = Arc::new(move |model, picture| {
+        let launch = launch("serve", &marker);
+        let runner = Runner::with(Arc::clone(model), launch, first, LONG);
+        let scores = runner.tag(picture);
+        println!("  on the {:?}", runner.device().unwrap());
+        if let Some(why) = runner.why_not_graphics() {
+            println!("  not on the graphics card: {why}");
+        }
+        scores
+    });
+    for model in std::env::split_paths(&set("BOORU_MANAGER_MODELS")) {
+        let found = recognise(&model).unwrap();
+        assert_eq!(found.ask, Ask::default(), "{}", model.display());
+        for entry in fs::read_dir(set("BOORU_MANAGER_PICTURES")).unwrap() {
+            let picture = entry.unwrap().path();
+            println!("\n{} | {}", model.display(), picture.display());
+            let start = Instant::now();
+            let tried =
+                try_tagger(&store, &found.settings, found.guess_sigmoid, &picture, &run).unwrap();
+            println!("  in {:.2?}", start.elapsed());
+            for tag in tried.tags.iter().filter(|tag| tag.passes) {
+                println!("  {} {} {:.3}", tag.category.word(), tag.name, tag.score);
+            }
+            if let Some((rating, score)) = tried.rating {
+                println!("  rating {rating:?} {score:.3}");
+            }
+        }
+        let added = store.save(found.settings).unwrap();
+        assert_eq!(added.problem, None);
+        println!("added as {}", added.name);
     }
 }

@@ -1,6 +1,7 @@
 //! The settings' side of the taggers against the real background tagging, with
 //! made-up downloaded taggers and an empty library.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,7 +11,8 @@ use eframe::egui;
 use super::*;
 use crate::library::Library;
 use crate::searcher::Changes;
-use crate::taggers::Kind;
+use crate::settings::TagWith;
+use crate::taggers::BUILT_IN;
 use crate::testing::TempDir;
 
 struct Setup {
@@ -88,8 +90,8 @@ fn the_tagger_in_use_is_the_chosen_one_once_it_is_downloaded() {
     setup.settings.choose(&BUILT_IN[1]);
     setup.taggers.sync(&setup.settings, &setup.auto);
     assert_eq!(setup.told(), (Some("pixai-v1"), 50));
-    setup.settings.tag_with = Kind::General;
-    setup.settings.set_threshold(&BUILT_IN[2], 70);
+    setup.settings.tag_with = TagWith::General;
+    setup.settings.set_threshold(BUILT_IN[2].id, 70);
     setup.taggers.sync(&setup.settings, &setup.auto);
     assert_eq!(setup.told(), (Some("ram-plus"), 70));
     // One that is not downloaded tags nothing.
@@ -102,10 +104,10 @@ fn the_tagger_in_use_is_the_chosen_one_once_it_is_downloaded() {
 fn a_new_threshold_is_noted_until_it_has_been_applied() {
     let mut setup = Setup::new("setup-threshold", &[0]);
     setup.taggers.sync(&setup.settings, &setup.auto);
-    setup.settings.set_threshold(&BUILT_IN[0], 80);
-    setup.settings.set_unapplied(&BUILT_IN[0], true);
+    setup.settings.set_threshold(BUILT_IN[0].id, 80);
+    setup.settings.set_unapplied(BUILT_IN[0].id, true);
     setup.auto.library_changed();
-    assert!(setup.until("applied", |setup| !setup.settings.unapplied(&BUILT_IN[0])));
+    assert!(setup.until("applied", |setup| !setup.settings.unapplied(BUILT_IN[0].id)));
     assert_eq!(setup.told(), (Some("wd-canary"), 80));
 }
 
@@ -129,4 +131,81 @@ fn what_is_downloaded_is_not_downloaded_again() {
     let mut setup = Setup::new("setup-again", &[0]);
     setup.taggers.download(&BUILT_IN[0], || ());
     assert!(setup.taggers.downloading().is_empty());
+}
+
+/// The settings of a tagger of the user's own, with its files in `folder`.
+fn described(folder: &Path, name: &str) -> BTreeMap<String, String> {
+    download(folder, name);
+    let folder = folder.join(name);
+    let text = fs::read_to_string(folder.join(crate::autotag::SETTINGS)).unwrap();
+    let mut settings = crate::autotag::settings_lines(&text).unwrap();
+    for key in ["model", "tags"] {
+        let file = folder.join(&settings[key]);
+        settings.insert(key.to_owned(), file.to_str().unwrap().to_owned());
+    }
+    settings.insert("name".to_owned(), name.to_owned());
+    settings
+}
+
+#[test]
+fn ones_own_tagger_is_chosen_once_added_and_its_files_stay_when_it_is_removed() {
+    let mut setup = Setup::new("setup-own", &[0]);
+    setup.taggers.sync(&setup.settings, &setup.auto);
+    let mine = described(&setup.dir.path().join("mine"), "Painter");
+    let model = PathBuf::from(&mine["model"]);
+    setup.taggers.add_own(mine, &mut setup.settings).unwrap();
+    let id = setup.settings.own_tagger.clone().unwrap();
+    assert_eq!(setup.settings.tag_with, TagWith::Own);
+    setup.taggers.sync(&setup.settings, &setup.auto);
+    assert_eq!(setup.told(), (Some(id.as_str()), 50));
+    assert_eq!(setup.taggers.own()[0].name, "Painter");
+    // So the menu on a picture tags with it.
+    assert!(setup.taggers.ready(&setup.settings));
+
+    // A threshold of its own, applied like a built-in one's.
+    setup.settings.set_threshold(&id, 80);
+    setup.settings.set_unapplied(&id, true);
+    setup.auto.library_changed();
+    setup.until("applied", |setup| !setup.settings.unapplied(&id));
+
+    setup
+        .taggers
+        .remove_own(&id, &mut setup.settings, &setup.auto);
+    assert!(setup.taggers.own().is_empty());
+    assert_eq!(setup.settings.tagger_id(), None);
+    assert!(setup.settings.thresholds.is_empty());
+    assert!(!setup.taggers.ready(&setup.settings));
+    setup.taggers.sync(&setup.settings, &setup.auto);
+    assert_eq!(setup.told(), (None, 50));
+    assert!(model.is_file());
+}
+
+#[test]
+fn ones_own_tagger_whose_files_are_gone_tags_nothing_and_says_so() {
+    let mut setup = Setup::new("setup-own-gone", &[]);
+    let mine = described(&setup.dir.path().join("mine"), "Painter");
+    let model = PathBuf::from(&mine["model"]);
+    setup.taggers.add_own(mine, &mut setup.settings).unwrap();
+    let said = |setup: &Setup| {
+        let mut messages = Vec::new();
+        setup.taggers.messages(&mut messages);
+        messages
+    };
+    setup.until("in use", |setup| setup.told().0.is_some());
+    assert!(said(&setup).is_empty());
+
+    fs::remove_file(&model).unwrap();
+    setup.taggers.refresh();
+    setup.until("gone", |setup| setup.told().0.is_none());
+    let messages = said(&setup);
+    let [Message::Notice { text, .. }] = messages.as_slice() else {
+        panic!("{messages:?}");
+    };
+    assert!(text.starts_with("Painter cannot be used: "), "{text}");
+    assert!(
+        text.ends_with("model.onnx is not there any more."),
+        "{text}"
+    );
+    setup.taggers.dismiss(0);
+    assert!(said(&setup).is_empty());
 }

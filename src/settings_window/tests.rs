@@ -7,8 +7,9 @@ use super::*;
 use crate::auto_tagging::Progress;
 use crate::indexer::FolderStatus;
 use crate::library::FolderId;
-use crate::settings::NORMAL;
-use crate::taggers::{BUILT_IN, Downloaded, Kind, Tagger};
+use crate::own_taggers::Own;
+use crate::settings::{NORMAL, TagWith};
+use crate::taggers::{BUILT_IN, Downloaded, Tagger};
 
 const SCREEN: egui::Vec2 = vec2(1280.0, 800.0);
 
@@ -42,6 +43,9 @@ struct App {
     available: bool,
     tag_switch: bool,
     folders_off: Vec<FolderId>,
+    /// The user's own taggers, and what is said of the files picked last.
+    own: Vec<Own>,
+    refused: Option<&'static str>,
 }
 
 impl App {
@@ -69,6 +73,8 @@ impl App {
             available: true,
             tag_switch: false,
             folders_off: Vec::new(),
+            own: Vec::new(),
+            refused: None,
         };
         app.ctx.enable_accesskit();
         app.ctx.set_os(egui::os::OperatingSystem::Nix);
@@ -109,6 +115,9 @@ impl App {
             downloaded: &self.downloaded,
             downloading: self.downloading.clone(),
             deleting: &[],
+            own: &self.own,
+            choosing: false,
+            refused: self.refused,
             failures: &self.failures,
             notices: &[],
             untagged: self.untagged,
@@ -677,19 +686,19 @@ fn a_tagger_is_chosen_by_its_box_or_its_list() {
     }
     // The second: the first is the section of that name.
     assert!(app.click(app.find_nth("General", 1).center()));
-    assert_eq!(app.settings.tag_with, Kind::General);
+    assert_eq!(app.settings.tag_with, TagWith::General);
     // Its description chooses it too.
     let anime = app.find("Anime and illustrations");
     assert!(app.click(anime.center()));
-    assert_eq!(app.settings.tag_with, Kind::Anime);
+    assert_eq!(app.settings.tag_with, TagWith::Anime);
 
     // From a list, which also chooses that list's box.
-    app.settings.tag_with = Kind::General;
+    app.settings.tag_with = TagWith::General;
     app.settle();
     app.click(app.find("WD EVA02 canary (0.7 GB)").center());
     app.settle();
     assert!(app.click(app.find("PixAI Tagger 1.0 (1 GB)").center()));
-    assert_eq!(app.settings.tagger().id, "pixai-v1");
+    assert_eq!(app.settings.tagger_id(), Some("pixai-v1"));
     assert_eq!(app.settings.general_tagger.id, "ram-plus");
 }
 
@@ -702,7 +711,7 @@ fn a_model_is_downloaded_from_beside_it_and_the_percentage_cancels() {
     app.click(buttons[1].center());
     assert_eq!(app.asked, [Asked::Download(&BUILT_IN[2])]);
     // Choosing what to tag with is left to the box.
-    assert_eq!(app.settings.tag_with, Kind::Anime);
+    assert_eq!(app.settings.tag_with, TagWith::Anime);
 
     app.downloading = vec![(&BUILT_IN[2], 45)];
     app.settle();
@@ -788,12 +797,12 @@ fn the_threshold_is_taken_when_the_slider_is_let_go() {
     app.run(Vec::new());
     assert!(app.shows("Fewer tags"));
     // Not until it is let go.
-    assert_eq!(app.settings.threshold(&BUILT_IN[0]), NORMAL);
+    assert_eq!(app.settings.threshold(BUILT_IN[0].id), NORMAL);
     assert!(app.run(vec![button(further, false)]));
-    assert!(app.settings.threshold(&BUILT_IN[0]) > 65);
-    assert!(app.settings.unapplied(&BUILT_IN[0]));
+    assert!(app.settings.threshold(BUILT_IN[0].id) > 65);
+    assert!(app.settings.unapplied(BUILT_IN[0].id));
     // Only the chosen tagger's.
-    assert_eq!(app.settings.threshold(&BUILT_IN[1]), NORMAL);
+    assert_eq!(app.settings.threshold(BUILT_IN[1].id), NORMAL);
 }
 
 #[test]
@@ -883,4 +892,67 @@ fn a_download_moves_nothing_and_the_smallest_window_is_wide_enough() {
         assert_eq!(places(&app), before, "{screen}");
         assert_eq!(app.called("Close settings (Esc)")[0], cross, "{screen}");
     }
+}
+
+fn own_tagger(id: &str, name: &str, problem: Option<&str>) -> Own {
+    Own {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        folder: Default::default(),
+        problem: problem.map(str::to_owned),
+    }
+}
+
+#[test]
+fn files_of_ones_own_tagger_are_asked_for_by_its_box() {
+    let mut app = tagging();
+    assert!(app.shows("Choose the files of a tagger you already have."));
+    assert_eq!(app.ask("Choose files…"), [Asked::ChooseTagger]);
+    // So are they by its words while there is none, and nothing is chosen yet.
+    assert_eq!(app.ask("Your own"), [Asked::ChooseTagger]);
+    assert_eq!(app.settings.tag_with, TagWith::Anime);
+
+    app.refused = Some("cat.onnx is not an ONNX file.");
+    app.settle();
+    assert!(app.shows("cat.onnx is not an ONNX file."));
+}
+
+#[test]
+fn ones_own_tagger_is_chosen_and_removed_here() {
+    let mut app = tagging();
+    app.own = vec![
+        own_tagger("own-a", "First", None),
+        own_tagger("own-b", "Second", None),
+    ];
+    app.settle();
+    assert!(app.shows("None chosen"));
+    assert_eq!(app.ask("Your own"), []);
+    assert_eq!(app.settings.tag_with, TagWith::Own);
+    assert_eq!(app.settings.tagger_id(), Some("own-a"));
+    app.settle();
+    assert!(!app.shows("Choose the files of your tagger first."));
+    app.click(app.find("First").center());
+    app.settle();
+    assert!(app.click(app.find("Second").center()));
+    assert_eq!(app.settings.tagger_id(), Some("own-b"));
+    app.settle();
+
+    app.asked.clear();
+    let remove = app.called("Remove from the list")[0];
+    app.click(remove.center());
+    assert_eq!(app.asked, [Asked::RemoveTagger(1)]);
+}
+
+#[test]
+fn ones_own_tagger_whose_files_are_gone_says_so_and_cannot_run() {
+    let mut app = tagging();
+    let gone = "/x/model.onnx is not there any more.";
+    app.own = vec![own_tagger("own-a", "First", Some(gone))];
+    app.settings.choose_own("own-a");
+    app.settle();
+    assert!(app.shows(
+        "/x/model.onnx is not there any more. Choose the files again, or remove it from the list."
+    ));
+    assert!(app.shows("Choose the files of your tagger first."));
+    assert_eq!(app.ask("Finish tagging"), []);
 }

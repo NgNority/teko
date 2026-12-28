@@ -100,10 +100,16 @@ mod runtime {
             }
             let name = input.name().to_owned();
 
-            let output = session
-                .outputs()
+            // Some models give the numbers both with and without their
+            // sigmoid, so what the settings say picks between them.
+            let names = if model.sigmoid {
+                ["logits", "output", "prediction"]
+            } else {
+                ["prediction", "output", "logits"]
+            };
+            let output = names
                 .iter()
-                .position(|out| matches!(out.name(), "prediction" | "output" | "logits"))
+                .find_map(|&name| session.outputs().iter().position(|out| out.name() == name))
                 .unwrap_or(0);
             let tags = model.labels.len();
             if let Some(ValueType::Tensor { shape, .. }) =

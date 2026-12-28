@@ -53,6 +53,10 @@ pub enum Asked {
     Download(&'static Tagger),
     CancelDownload(&'static Tagger),
     DeleteTagger(&'static Tagger),
+    /// Pick the files of a tagger of the user's own.
+    ChooseTagger,
+    /// Take this one of the user's own taggers out of the list.
+    RemoveTagger(usize),
     /// Drop this one of what tagging could not do.
     DismissTagging(usize),
     FinishTagging,

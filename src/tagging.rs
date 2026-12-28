@@ -14,6 +14,6 @@ pub mod tests;
 mod typed;
 mod worker;
 
-pub use change::{Change, Summary, pictures_in};
+pub use change::{Change, Summary, pictures_in, rating_name};
 pub use panel::{Panel, RATINGS, Targets, rose};
 pub use typed::{PREFIXES, split_category};

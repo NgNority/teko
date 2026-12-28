@@ -12,7 +12,8 @@ use crate::auto_tagging::Progress;
 use crate::icons::{Icon, IconButton};
 use crate::library::FolderId;
 use crate::number::grouped;
-use crate::settings::{NORMAL, Settings, THRESHOLD};
+use crate::own_taggers::Own;
+use crate::settings::{NORMAL, Settings, THRESHOLD, TagWith};
 use crate::taggers::{BUILT_IN, Downloaded, Kind, Tagger, gigabytes};
 
 /// The box of the chosen tagger, and the Download and Downloaded marks.
@@ -45,6 +46,12 @@ pub struct TaggingView<'a> {
     /// Those on their way, in percent.
     pub downloading: Vec<(&'static Tagger, u8)>,
     pub deleting: &'a [&'static Tagger],
+    /// The user's own taggers.
+    pub own: &'a [Own],
+    /// Whether the files of one are being picked.
+    pub choosing: bool,
+    /// Why the files picked last cannot be a tagger.
+    pub refused: Option<&'a str>,
     /// What could not be downloaded or deleted.
     pub failures: &'a [(&'static Tagger, String)],
     /// What background tagging could not do.
@@ -61,6 +68,17 @@ pub struct TaggingView<'a> {
 impl TaggingView<'_> {
     fn is_downloaded(&self, tagger: &Tagger) -> bool {
         self.downloaded.iter().any(|each| each.tagger == tagger)
+    }
+
+    /// Whether the tagger chosen in `settings` can tag.
+    fn is_ready(&self, settings: &Settings) -> bool {
+        settings.tagger_id().is_some_and(|id| {
+            self.downloaded.iter().any(|each| each.tagger.id == id)
+                || self
+                    .own
+                    .iter()
+                    .any(|own| own.id == id && own.problem.is_none())
+        })
     }
 }
 
@@ -115,10 +133,11 @@ pub(super) fn automatic(
         &mut outcome,
     );
     choice(ui, settings, view, Kind::General, "General", &mut outcome);
+    own(ui, settings, view, &mut outcome);
 
     outcome.changed |= threshold(ui, settings, view, dragged);
     ui.separator();
-    let ready = view.is_downloaded(settings.tagger());
+    let ready = view.is_ready(settings);
     if let Some(asked) = finish(ui, settings, view, library, ready) {
         outcome.asked = Some(asked);
     }
@@ -145,7 +164,7 @@ fn choice(
     title: &str,
     outcome: &mut Outcome,
 ) {
-    let chosen = settings.tag_with == kind;
+    let chosen = settings.tag_with == kind.into();
     let model = settings.model(kind);
     let line = if chosen {
         Stroke::new(1.0, ACCENT)
@@ -205,7 +224,7 @@ fn choice(
             },
         );
         if this_kind {
-            settings.tag_with = kind;
+            settings.tag_with = kind.into();
             outcome.changed = true;
         }
         if let Some(tagger) = picked {
@@ -213,6 +232,119 @@ fn choice(
             outcome.changed = true;
         }
         if let Some((_, why)) = failure {
+            ui.add_space(4.0);
+            let text = RichText::new(why).size(12.0);
+            ui.add(Label::new(text.color(ui.visuals().warn_fg_color)).wrap());
+        }
+    });
+}
+
+/// The box for the user's own taggers.
+fn own(ui: &mut Ui, settings: &mut Settings, view: &TaggingView<'_>, outcome: &mut Outcome) {
+    let chosen = settings.tag_with == TagWith::Own;
+    let current = view
+        .own
+        .iter()
+        .position(|own| Some(own.id.as_str()) == settings.own_tagger.as_deref());
+    let line = if chosen {
+        Stroke::new(1.0, ACCENT)
+    } else {
+        ui.visuals().widgets.noninteractive.bg_stroke
+    };
+    let frame = egui::Frame::new()
+        .stroke(line)
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(14, 9));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        // What was picked at either side.
+        let (mut this_kind, mut picked, mut choose) = (false, None, false);
+        super::beside(
+            ui,
+            BUTTON.x,
+            CHOICE,
+            |ui| {
+                ui.horizontal_top(|ui| {
+                    let mut pick = ui.add(RadioButton::new(chosen, "")).clicked();
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        let strong = ui.visuals().strong_text_color();
+                        let title = Label::new(RichText::new("Your own").color(strong))
+                            .selectable(false)
+                            .sense(Sense::click());
+                        pick |= ui.add(title).clicked();
+                        let about = "Choose the files of a tagger you already have.";
+                        ui.add(Label::new(RichText::new(about).size(12.0)).wrap());
+                    });
+                    this_kind = pick;
+                });
+            },
+            |ui| {
+                let button = Button::new("Choose files…").min_size(BUTTON);
+                choose = ui.add_enabled(!view.choosing, button).clicked();
+            },
+        );
+        if !view.own.is_empty() {
+            ui.add_space(6.0);
+            ui.scope(|ui| {
+                // As high as the button, so that the list is level with it.
+                ui.spacing_mut().interact_size.y = STATUS.y;
+                ui.horizontal(|ui| {
+                    let room = ui.available_width() - ui.spacing().item_spacing.x - STATUS.x;
+                    let name = current.map_or("None chosen", |at| view.own[at].name.as_str());
+                    egui::ComboBox::from_id_salt("own tagger")
+                        .width(MODELS.min(room))
+                        .truncate()
+                        .selected_text(name)
+                        .show_ui(ui, |ui| {
+                            for (at, own) in view.own.iter().enumerate() {
+                                if ui
+                                    .selectable_label(current == Some(at), &own.name)
+                                    .clicked()
+                                {
+                                    picked = Some(at);
+                                }
+                            }
+                        });
+                    let button = IconButton {
+                        icon: Icon::Close,
+                        name: "Remove from the list",
+                        size: STATUS,
+                        icon_size: 13.0,
+                        selected: false,
+                        frame: true,
+                    };
+                    ui.add_enabled_ui(current.is_some(), |ui| {
+                    let hover = "Remove from the list. Your files are not deleted, and the tags \
+                                 it gave stay.";
+                    if button.show(ui).on_hover_text(hover).clicked()
+                        && let Some(at) = current
+                    {
+                        outcome.asked = Some(Asked::RemoveTagger(at));
+                    }
+                });
+                });
+            });
+        }
+        // Its radio button chooses the one last chosen, and picks files if
+        // there is none yet.
+        if this_kind && !chosen {
+            match current.or((!view.own.is_empty()).then_some(0)) {
+                Some(at) => picked = Some(at),
+                None => choose = true,
+            }
+        }
+        if let Some(own) = picked.and_then(|at| view.own.get(at)) {
+            settings.choose_own(&own.id);
+            outcome.changed = true;
+        }
+        if choose && !view.choosing {
+            outcome.asked = Some(Asked::ChooseTagger);
+        }
+        let problem = current
+            .and_then(|at| view.own[at].problem.as_deref())
+            .map(|why| format!("{why} Choose the files again, or remove it from the list."));
+        for why in problem.as_deref().into_iter().chain(view.refused) {
             ui.add_space(4.0);
             let text = RichText::new(why).size(12.0);
             ui.add(Label::new(text.color(ui.visuals().warn_fg_color)).wrap());
@@ -270,8 +402,10 @@ fn threshold(
     view: &TaggingView<'_>,
     dragged: &mut Option<u8>,
 ) -> bool {
-    let tagger = settings.tagger();
-    let before = settings.threshold(tagger);
+    let tagger = settings.tagger_id().map(str::to_owned);
+    let before = tagger
+        .as_deref()
+        .map_or(NORMAL, |id| settings.threshold(id));
     let mut value = dragged.unwrap_or(before);
     let mut at_rest = false;
     row(
@@ -280,6 +414,9 @@ fn threshold(
         "Lower gives more tags, and more wrong ones.",
         SLIDER - 46.0 + WORD,
         |ui| {
+            if tagger.is_none() {
+                ui.disable();
+            }
             let slider = Slider::new(&mut value, THRESHOLD).show_value(false);
             let response = slide(ui, slider);
             if value.abs_diff(NORMAL) <= SNAP {
@@ -306,9 +443,9 @@ fn threshold(
         ui.label(RichText::new(text).size(12.0).color(ACCENT));
     }
     let changed = at_rest && value != before;
-    if changed {
-        settings.set_threshold(tagger, value);
-        settings.set_unapplied(tagger, true);
+    if changed && let Some(id) = &tagger {
+        settings.set_threshold(id, value);
+        settings.set_unapplied(id, true);
     }
     changed
 }
@@ -369,7 +506,11 @@ fn finish(
             let strong = ui.visuals().strong_text_color();
             ui.add(Label::new(RichText::new(line).color(strong)).wrap());
             if !ready {
-                let text = RichText::new("Download the chosen model first.").size(12.0);
+                let text = match settings.tag_with {
+                    TagWith::Own => "Choose the files of your tagger first.",
+                    _ => "Download the chosen model first.",
+                };
+                let text = RichText::new(text).size(12.0);
                 ui.add(Label::new(text).wrap());
             }
         },
@@ -480,7 +621,7 @@ pub(super) fn downloaded(
                 Kind::Anime => "Anime and illustrations",
                 Kind::General => "General",
             };
-            let in_use = if settings.tagger() == tagger {
+            let in_use = if settings.tagger_id() == Some(tagger.id) {
                 ", in use"
             } else {
                 ""

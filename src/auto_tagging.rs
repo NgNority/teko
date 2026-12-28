@@ -87,6 +87,8 @@ enum Command {
     },
     Threshold(u8),
     Delete(Store, &'static Offered),
+    Forget(PathBuf),
+    Lend(bool),
     Changed,
     Finish,
     RetagAll,
@@ -193,6 +195,7 @@ pub struct AutoTagging {
     thread: Option<JoinHandle<()>>,
     /// What the thread was last told, so as not to tell it every frame.
     held: bool,
+    lent: bool,
     on_screen: Vec<PathBuf>,
     /// The news, as of the last [`Self::update`].
     progress: Option<Progress>,
@@ -242,6 +245,7 @@ impl AutoTagging {
             #[cfg(test)]
             thread: Some(thread),
             held: false,
+            lent: false,
             on_screen: Vec::new(),
             progress: None,
             notices: Vec::new(),
@@ -276,6 +280,21 @@ impl AutoTagging {
     /// is the one in use, the run that is going on ends.
     pub fn delete(&self, store: Store, tagger: &'static Offered) {
         self.send(Command::Delete(store, tagger));
+    }
+
+    /// The tagger in `folder` is about to be removed. If it is the one in use,
+    /// the run that is going on ends.
+    pub fn forget(&self, folder: PathBuf) {
+        self.send(Command::Forget(folder));
+    }
+
+    /// While `lent`, the graphics card is left to someone else: no picture is
+    /// tagged, and the tagger's process is stopped.
+    pub fn lend(&mut self, lent: bool) {
+        if self.lent != lent {
+            self.lent = lent;
+            self.send(Command::Lend(lent));
+        }
     }
 
     /// Pictures or their files may have been added or changed.
@@ -477,6 +496,8 @@ struct Worker {
     on_screen: Vec<PathBuf>,
     scrolled: bool,
     paused: bool,
+    /// Someone else is running a tagger.
+    lent: bool,
     held: Option<Instant>,
     stopped: bool,
     failures: u32,
@@ -525,6 +546,7 @@ impl Worker {
             on_screen: Vec::new(),
             scrolled: false,
             paused: false,
+            lent: false,
             held: None,
             stopped: false,
             failures: 0,
@@ -612,7 +634,7 @@ impl Worker {
         } else {
             !self.queue.is_empty()
         };
-        self.tagger.is_some() && !self.stopped && waits
+        self.tagger.is_some() && !self.lent && !self.stopped && waits
     }
 
     fn take(&mut self, command: Command) {
@@ -634,6 +656,13 @@ impl Worker {
                 self.apply_due = self.tagger.is_some();
             }
             Command::Delete(store, tagger) => self.delete(&store, tagger),
+            Command::Forget(folder) => self.forget(&folder),
+            Command::Lend(lent) => {
+                self.lent = lent;
+                if let Some(tagger) = &mut self.tagger {
+                    tagger.tag = None;
+                }
+            }
             Command::Changed => {
                 // Also what could not be opened before.
                 self.queue.try_again();
@@ -734,17 +763,21 @@ impl Worker {
         }
     }
 
-    fn delete(&mut self, store: &Store, tagger: &'static Offered) {
-        let used = self
-            .tagger
-            .as_ref()
-            .is_some_and(|used| store.path(tagger).as_deref() == Some(used.model.folder()));
-        if used {
-            // Stopped first: Windows does not delete files that are open.
+    /// Stops using the tagger in `folder`, if that is the one in use.
+    fn forget(&mut self, folder: &Path) {
+        let used = self.tagger.as_ref();
+        if used.is_some_and(|used| used.model.folder() == folder) {
             self.use_tagger(None);
             self.apply_due = false;
             self.counted_done.clear();
             self.change(|library| library.edit(|edit| edit.stop_run()));
+        }
+    }
+
+    fn delete(&mut self, store: &Store, tagger: &'static Offered) {
+        // Stopped first: Windows does not delete files that are open.
+        if let Some(folder) = store.path(tagger) {
+            self.forget(&folder);
         }
         let failed = store.delete(tagger).err().map(|why| why.to_string());
         lock(&self.news).deleted.push((tagger, failed));

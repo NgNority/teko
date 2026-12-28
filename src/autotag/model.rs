@@ -41,6 +41,9 @@ const LARGEST_SIDE: u32 = 4096;
 /// What an unknown tag must reach, where every tag has a threshold of its own.
 const FALLBACK_THRESHOLD: f32 = 0.5;
 
+/// What the error says, at its start, when the model's numbers are not scores.
+pub const NOT_SCORES: &str = "the model's scores are not from 0 to 1";
+
 const CATEGORIES: [Category; 5] = [
     Category::General,
     Category::Character,
@@ -102,6 +105,11 @@ pub struct Model {
     each: HashMap<String, f32>,
     /// What a tag of each of [`CATEGORIES`] must reach otherwise.
     by_category: [f32; 5],
+}
+
+/// What the lines of a settings file say, by key.
+pub fn settings_lines(text: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    Ok(Settings::read(text)?.values.into_iter().collect())
 }
 
 /// The settings file's lines, by key.
@@ -189,7 +197,7 @@ fn read(folder: &Path, name: &str) -> Result<String, String> {
 }
 
 /// The fields of one line of a CSV file.
-fn fields(line: &str) -> Vec<String> {
+pub fn fields(line: &str) -> Vec<String> {
     let mut fields = vec![String::new()];
     let mut quoted = false;
     let mut chars = line.chars().peekable();
@@ -410,9 +418,7 @@ impl Model {
             return Err(self.wrong_length(raw.len()));
         }
         if raw.iter().any(|score| !(0.0..=1.0).contains(score)) {
-            return Err(format!(
-                "the model's scores are not from 0 to 1: {SETTINGS} may need `sigmoid = yes`"
-            ));
+            return Err(format!("{NOT_SCORES}: {SETTINGS} may need `sigmoid = yes`"));
         }
         let mut scores = Scores::default();
         for (label, &score) in self.labels.iter().zip(raw) {

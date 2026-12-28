@@ -4,8 +4,8 @@
 mod animation;
 mod app;
 mod auto_tagging;
-// Not all of it has a use in the window yet.
-#[allow(dead_code, unused_imports)]
+// Parts of it have no use where there is no ONNX Runtime.
+#[cfg_attr(not(onnxruntime), allow(dead_code, unused_imports))]
 mod autotag;
 mod bars;
 mod bench;
@@ -24,6 +24,7 @@ mod loader;
 mod memory;
 mod messages;
 mod number;
+mod own_taggers;
 mod panels;
 mod picture_menu;
 mod playback;

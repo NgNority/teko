@@ -404,7 +404,7 @@ cargo test --release search_speed -- --ignored --nocapture
 
 A tagger is a neural network that looks at each picture and gives it booru tags
 and a rating, on your own computer. Choose one under Automatic tagging in the
-settings, in one of two boxes:
+settings: one of these, or [one of your own](#your-own-tagger).
 
 | Box | Model | Download | Good at |
 | --- | --- | --- | --- |
@@ -444,10 +444,9 @@ The tagger runs in a process of its own: the app starts itself again for it, so
 a crash in a graphics driver cannot take the app down, and the tagger's memory
 is given back after a minute with nothing to do.
 
-A tagger is a folder holding an ONNX model, its list of tags and `tagger.txt`,
-which says how the model takes its pictures; `src/autotag/model.rs` describes
-the file. It runs on the graphics card through WebGPU, or on the processor where
-that fails.
+A tagger is an ONNX model, its list of tags and the settings that say how the
+model takes its pictures. It runs on the graphics card through WebGPU, or on the
+processor where that fails.
 
 It runs on Apple silicon Macs, and on 64-bit x86 Windows and Linux. Intel Macs
 and ARM computers with Windows or Linux can run the app but not a tagger. On
@@ -459,6 +458,71 @@ brings a library for WebGPU that has to stay in the same folder as the program,
 or on Windows `webgpu_dawn.dll` and the files beside it). `cargo build` puts it
 there, after downloading both from `cdn.pyke.io` the first time. On a Mac and on
 Linux what it puts there is a link, so a copy of the app needs the file itself.
+
+### Your own tagger
+
+"Choose files…", in the "Your own" box, asks for the ONNX file of a tagger you
+already have. The app looks beside it for the rest, and uses the files where
+they are, so keep them there. These layouts are known without a question:
+
+| Layout | Beside the model | For example |
+| --- | --- | --- |
+| This app's own | `tagger.txt`, [described below](#writing-a-settings-file) | |
+| deepghs | `preprocess.json`, `selected_tags.csv` and, if there is one, `thresholds.csv` | [PixAI v0.9](https://huggingface.co/deepghs/pixai-tagger-v0.9-onnx) |
+| WD | `selected_tags.csv`, for a model that takes rows of whole pixels | [WD EVA02 v3](https://huggingface.co/SmilingWolf/wd-eva02-large-tagger-v3) |
+
+For anything else, a window asks for what it cannot tell, with the likely answer
+filled in: which file lists the tags, the order of the colours, what goes around
+a picture that is not square and, if the model takes any size, which. Either way
+it then runs the tagger on the selected picture and shows its best tags, and the
+tagger can only be chosen once that has worked. A wrong answer usually gives odd
+tags rather than an error, so look at them.
+
+The tagger is listed in the box by the name you gave it, with a button that
+removes it from the list. That deletes none of your files, and keeps the tags it
+gave. If its files are gone, the box says which.
+
+Only ONNX files are taken, which cannot run programs of their own choosing. The
+model has to take one square picture as 32-bit numbers, and give one score for
+each tag. Python scripts and tagging servers do not work.
+
+#### Writing a settings file
+
+For a tagger in another layout, put a `tagger.txt` beside the model, with one
+`key = value` to a line:
+
+```
+name = My tagger
+size = 448
+tags = tags.csv
+colors = rgb
+mean = 0.5
+std = 0.5
+resize = bicubic
+fit = pad
+pad = 255
+sigmoid = yes
+threshold = 0.35
+threshold.character = 0.85
+```
+
+| Key | Value |
+| --- | --- |
+| `name` | What to call it. The library records its tags under this. Optional. |
+| `size` | The width and height of the picture the model takes. |
+| `tags` | The list of tags, in the order of the model's scores: a `.csv` with `name` and `category` columns, numbered as Danbooru numbers them with 9 for a rating, or a text file with one tag to a line. |
+| `colors` | `rgb` or `bgr`, the order it takes them in. |
+| `mean`, `std` | Each colour, from 0 to 1, is given as `(colour - mean) / std`. One number, or one each for red, green and blue. |
+| `resize` | `bilinear` or `bicubic`. |
+| `fit` | `pad` keeps the picture's shape and fills the rest of the square. `stretch` does not keep it. |
+| `pad` | With `fit = pad`, the colour to fill with, from 0 to 255: one number for a grey, or three. |
+| `sigmoid` | `yes` if the model's scores still need a sigmoid, else `no`. |
+| `threshold` | What a score must reach for the picture to get the tag. |
+| `threshold.general` and so on | The same for one category: `general`, `character`, `series`, `artist` or `meta`. |
+| `thresholds` | Instead, a file with one threshold for each tag, a line for each line of `tags`. |
+
+Files are named relative to the folder. A line that starts with `#` is a note.
+The model is the file you pick.
 
 ## Benchmark
 

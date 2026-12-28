@@ -216,6 +216,7 @@ impl Runner {
         }
     }
 
+    #[cfg(test)]
     pub fn model(&self) -> &Model {
         &self.model
     }
@@ -226,6 +227,7 @@ impl Runner {
     }
 
     /// Why the graphics card is not in use.
+    #[cfg(test)]
     pub fn why_not_graphics(&self) -> Option<String> {
         lock(&self.shared.state).given_up.clone()
     }
