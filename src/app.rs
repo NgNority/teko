@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use crate::bars::{self, End, Size, Top};
-use crate::bench::{Bench, Setup, Step};
+use crate::auto_tagging::AutoTagging;
+use crate::bars::{self, End, Job, Size, Top};
+use crate::bench::{Bench, Load, Setup, Step};
 use crate::cache::Cache;
 use crate::folders::Folders;
 use crate::grid::{CELL_SIZES, Grid};
@@ -33,6 +34,7 @@ use crate::settings_window::{Asked, LibraryView, SettingsWindow};
 use crate::sidebar::{Manage, Sidebar};
 use crate::stats::{Clock, Timing};
 use crate::tag_files::TagFiles;
+use crate::taggers::Store;
 use crate::tagging::{Panel, Targets};
 use crate::thumbnails::{Picture, Thumbnails};
 use crate::viewer::{self, Viewer};
@@ -60,6 +62,14 @@ pub struct BooruManager {
     tag_files: Option<TagFiles>,
     /// The tags of what is selected. `None` in a benchmark.
     tagging: Option<Panel>,
+    /// Tagging in the background. `None` in a benchmark.
+    auto: Option<AutoTagging>,
+    /// What the benchmark tags meanwhile, if it was given a tagger.
+    load: Option<Load>,
+    /// How far the library had got when the background tagging was last told.
+    told: Option<(usize, bool)>,
+    /// Still to ask it to finish tagging, as the settings file says.
+    finish_tagging: bool,
     /// `None` in a benchmark.
     search: Option<SearchBar>,
     /// Past searches and the common tags. `None` in a benchmark.
@@ -98,12 +108,13 @@ impl BooruManager {
     /// `paths` are folders to add to the library. With `bench` set, the app
     /// instead runs the scroll test on the first of them and then closes,
     /// without opening the library. `cell` is the size of the cells to start
-    /// with.
+    /// with, and `tagger` a tagger's folder to tag with during the test.
     pub fn new(
         ctx: &egui::Context,
         paths: Vec<PathBuf>,
         bench: Option<PathBuf>,
         cell: Option<f32>,
+        tagger: Option<PathBuf>,
     ) -> Self {
         let mut grid = Grid::default();
         if let Some(cell) = cell {
@@ -111,8 +122,17 @@ impl BooruManager {
         }
         let (mut path, mut folders, mut search) = (None, None, None);
         let (mut sidebar, mut tagging, mut tag_files) = (None, None, None);
-        let folder = if bench.is_some() {
+        let (mut auto, mut load) = (None, None);
+        let settings_file = Settings::default_file();
+        let settings = settings_file
+            .as_deref()
+            .map(Settings::load)
+            .unwrap_or_default();
+        let folder = if let Some(output) = &bench {
             path = paths.into_iter().next();
+            if let (Some(folder), Some(tagger)) = (&path, tagger) {
+                load = Some(Load::start(folder, tagger, output, ctx));
+            }
             let ctx = ctx.clone();
             Folder::Scanning(Scan::start(path.clone().unwrap_or_default(), move || {
                 ctx.request_repaint()
@@ -122,18 +142,24 @@ impl BooruManager {
             tagging = Some(Panel::start(file.clone(), ctx));
             sidebar = Some(Sidebar::default());
             let bar = SearchBar::new(file.clone(), History::default_file(), ctx);
-            folders = Some(Folders::start(file, paths, bar.changes(), ctx));
+            folders = Some(Folders::start(file.clone(), paths, bar.changes(), ctx));
+            let tagger_in_the_background = AutoTagging::start(file, bar.changes(), ctx);
+            let downloaded = settings
+                .tagger
+                .and_then(|tagger| Store::new(Store::default_folder()?).path(tagger));
+            tagger_in_the_background.pause(settings.tagging_paused);
+            tagger_in_the_background.use_tagger(downloaded);
+            auto = Some(tagger_in_the_background);
             search = Some(bar);
             Folder::Opening
         } else {
             Folder::Failed("the system has no folder for data".to_owned())
         };
-        let settings_file = Settings::default_file();
-        let settings = settings_file
-            .as_deref()
-            .map(Settings::load)
-            .unwrap_or_default();
         Self {
+            auto,
+            load,
+            told: None,
+            finish_tagging: settings.finish_tagging,
             settings,
             settings_window: SettingsWindow::default(),
             settings_file,
@@ -170,6 +196,8 @@ impl BooruManager {
         after: Arc<Listing>,
     ) {
         let files = Arc::clone(&after.files);
+        // Told of the files too, in `tell_tagging`.
+        self.told = None;
         if let Some(search) = &mut self.search {
             search.listing(Arc::clone(&after));
         }
@@ -280,6 +308,42 @@ impl BooruManager {
         {
             eprintln!("could not save {}: {error}", file.display());
         }
+    }
+
+    /// Keeps the background tagging in step with the library, and takes in
+    /// what it has written.
+    fn tell_tagging(&mut self) {
+        let (Some(auto), Some(folders)) = (&mut self.auto, &self.folders) else {
+            return;
+        };
+        let recorded = folders.recorded_so_far();
+        if recorded.is_some() && recorded != self.told {
+            self.told = recorded;
+            auto.library_changed();
+            if std::mem::take(&mut self.finish_tagging) {
+                auto.finish();
+            }
+        }
+        if auto.update()
+            && let Some(panel) = &mut self.tagging
+        {
+            panel.refresh();
+        }
+    }
+
+    /// Does what the button beside the tagging's progress says.
+    fn pause_or_resume_tagging(&mut self) {
+        let Some(auto) = &self.auto else {
+            return;
+        };
+        let stopped = auto.progress().is_some_and(|progress| progress.stopped);
+        if stopped {
+            auto.resume();
+        }
+        // "Resume" also ends a pause.
+        self.settings.tagging_paused = !stopped && !self.settings.tagging_paused;
+        auto.pause(self.settings.tagging_paused);
+        self.apply_settings();
     }
 
     /// Draws the settings window, and does what is asked for in it. Returns
@@ -467,6 +531,9 @@ impl BooruManager {
         if let Some(tag_files) = &self.tag_files {
             tag_files.messages(&mut messages);
         }
+        if let Some(auto) = &self.auto {
+            auto.messages(&mut messages);
+        }
         let Some(answer) = self.messages.show(ctx, space, &messages) else {
             return;
         };
@@ -479,6 +546,11 @@ impl BooruManager {
             Answer::Dismiss(Of::TagFiles, place) => {
                 if let Some(tag_files) = &mut self.tag_files {
                     tag_files.dismiss(place);
+                }
+            }
+            Answer::Dismiss(Of::Tagging, place) => {
+                if let Some(auto) = &mut self.auto {
+                    auto.dismiss(place);
                 }
             }
             Answer::Import => {
@@ -564,6 +636,11 @@ impl BooruManager {
         let Some(bench) = &mut self.bench else { return };
         // Draw frames without waiting for input.
         ctx.request_repaint();
+        if let Some(load) = &mut self.load
+            && !load.ready(ctx)
+        {
+            return;
+        }
         let text = match &self.folder {
             Folder::Scanning(_) => return,
             Folder::Listed(files, thumbnails) if !files.is_empty() => {
@@ -577,7 +654,8 @@ impl BooruManager {
                     }
                     Step::Done => {
                         let window = ctx.content_rect().size();
-                        bench.summary(&Setup {
+                        let tagged = self.load.as_ref().map(Load::summary);
+                        let summary = bench.summary(&Setup {
                             folder: self.path.clone().unwrap_or_default(),
                             files: files.len(),
                             gifs: files.iter().filter(|path| is_gif(path)).count(),
@@ -590,7 +668,8 @@ impl BooruManager {
                             preview_fps: self.settings.preview_fps,
                             moving_gifs: self.settings.moving_gifs,
                             peak_memory: memory::process().map(|memory| memory.peak),
-                        })
+                        });
+                        summary + &tagged.unwrap_or_default()
                     }
                 }
             }
@@ -603,6 +682,7 @@ impl BooruManager {
             eprintln!("could not write {}: {error}", bench.output.display());
         }
         self.bench = None;
+        self.load = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
@@ -654,6 +734,7 @@ impl eframe::App for BooruManager {
         if let Some(change) = self.search.as_mut().and_then(SearchBar::update) {
             self.show_search(ui.ctx(), change);
         }
+        self.tell_tagging();
 
         if let Some(tag_files) = &mut self.tag_files {
             let settled = self.folders.as_ref().and_then(Folders::settled);
@@ -776,7 +857,20 @@ impl eframe::App for BooruManager {
                 locked: self.bench.is_some(),
             })),
         };
-        bars::bottom(ui, &status, readout, end);
+        let paused = self.settings.tagging_paused;
+        let progress = self.auto.as_ref().and_then(AutoTagging::progress);
+        let text = progress.map(|progress| progress.text(paused));
+        let job = progress.zip(text.as_deref()).map(|(progress, text)| Job {
+            text,
+            button: if paused || progress.stopped {
+                "Resume"
+            } else {
+                "Pause"
+            },
+        });
+        if bars::bottom(ui, &status, job, readout, end) {
+            self.pause_or_resume_tagging();
+        }
 
         self.panels
             .lay_out(ui.available_width(), self.open_panels());
@@ -784,6 +878,9 @@ impl eframe::App for BooruManager {
         self.details(ui);
 
         (self.moving, self.sleep, self.settled) = (0, None, false);
+        // Whether the background tagging should leave the computer to what is
+        // on screen.
+        let mut thumbnails_first = false;
         let mut right_clicked = None;
         // One picture fills its space to the edges.
         let mut central = egui::Frame::central_panel(ui.style());
@@ -803,7 +900,7 @@ impl eframe::App for BooruManager {
                 Some(folders) => folders.empty(ui, frame),
                 None => message(ui, &format!("No JPEG, PNG, WebP or GIF files in {path}")),
             },
-            Folder::Listed(_, thumbnails) if self.viewer.is_some() => {
+            Folder::Listed(all, thumbnails) if self.viewer.is_some() => {
                 if let Some(viewer) = &mut self.viewer {
                     let place = viewer.index();
                     let file = self
@@ -816,6 +913,10 @@ impl eframe::App for BooruManager {
                     };
                     viewer.show(ui, placeholder);
                     self.sleep = viewer.sleep;
+                    if let Some(auto) = &mut self.auto {
+                        let files = self.found.as_ref().map_or(&*all, |found| &found.files);
+                        auto.on_screen(files.get(place).into_iter());
+                    }
                 }
             }
             Folder::Listed(files, thumbnails) => {
@@ -844,6 +945,11 @@ impl eframe::App for BooruManager {
                 }
                 let mut view = shown.view;
                 view.order = order;
+                if let Some(auto) = &mut self.auto {
+                    let visible = view.visible.start.min(files.len())..view.visible.end;
+                    let visible = visible.start..visible.end.min(files.len());
+                    auto.on_screen(files[visible].iter());
+                }
                 if let Some(bench) = &mut self.bench {
                     let shown = view
                         .visible
@@ -860,8 +966,12 @@ impl eframe::App for BooruManager {
                     bench.gifs(tick.moving, tick.frames, tick.late);
                 }
                 (self.moving, self.sleep, self.settled) = (tick.moving, tick.wake, tick.settled);
+                thumbnails_first = !thumbnails.screen_ready();
             }
         });
+        if let Some(auto) = &mut self.auto {
+            auto.hold(thumbnails_first);
+        }
         self.messages(ui.ctx(), central.response.rect);
         self.picture_menu(ui.ctx(), frame, right_clicked);
     }

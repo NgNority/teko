@@ -4,7 +4,7 @@
 
 use std::ops::RangeInclusive;
 
-use eframe::egui::{self, Align, Layout, Margin, Sense, Ui, Vec2, vec2};
+use eframe::egui::{self, Align, Color32, Layout, Margin, Sense, TextStyle, Ui, Vec2, vec2};
 
 use crate::icons::{Icon, IconButton};
 use crate::number::grouped;
@@ -116,9 +116,24 @@ pub enum End<'a> {
     Picture { pixels: String, zoom: String },
 }
 
-/// Draws the bottom bar: `status` at the left, `end` at the right, and the
-/// speed and memory numbers between them when they are on.
-pub fn bottom(ui: &mut Ui, status: &str, readout: Option<&str>, end: Option<End>) {
+/// A long job beside the status, such as "tagging 120 of 3,112", with the one
+/// button it has.
+pub struct Job<'a> {
+    pub text: &'a str,
+    pub button: &'static str,
+}
+
+/// Draws the bottom bar: `status` at the left with the job after it, `end` at
+/// the right, and the speed and memory numbers between them when they are on.
+/// Returns whether the job's button was clicked.
+pub fn bottom(
+    ui: &mut Ui,
+    status: &str,
+    job: Option<Job>,
+    readout: Option<&str>,
+    end: Option<End>,
+) -> bool {
+    let mut clicked = false;
     egui::Panel::bottom("status").show(ui, |ui| {
         ui.horizontal(|ui| {
             // The right end first, so that long words do not push it out.
@@ -141,7 +156,12 @@ pub fn bottom(ui: &mut Ui, status: &str, readout: Option<&str>, end: Option<End>
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.shrink_clip_rect(ui.max_rect().expand(2.0));
-                    ui.add(egui::Label::new(status).truncate());
+                    match job {
+                        Some(job) => clicked = with_job(ui, status, job),
+                        None => {
+                            ui.add(egui::Label::new(status).truncate());
+                        }
+                    }
                     if let Some(readout) = readout {
                         ui.add_space(8.0);
                         let readout = egui::RichText::new(readout).monospace();
@@ -150,6 +170,37 @@ pub fn bottom(ui: &mut Ui, status: &str, readout: Option<&str>, end: Option<End>
                 });
             });
         });
+    });
+    clicked
+}
+
+/// The status and then the job. In a narrow window the words are cut short,
+/// so that the button stays.
+fn with_job(ui: &mut Ui, status: &str, job: Job) -> bool {
+    let font = TextStyle::Button.resolve(ui.style());
+    let width = |ui: &Ui, text: &str| {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER);
+        galley.size().x.ceil()
+    };
+    let gap = ui.spacing().item_spacing.x;
+    let button = width(ui, job.button) + 2.0 * ui.spacing().button_padding.x;
+    // The status keeps what it needs, up to half of what the button leaves.
+    let room = (ui.available_width() - button - 3.0 * gap).max(0.0);
+    let for_job = width(ui, job.text).min((room - width(ui, status)).max(room / 2.0));
+    let for_status = width(ui, status).min(room - for_job);
+    truncated(ui, status, for_status);
+    ui.add_space(gap);
+    truncated(ui, job.text, for_job);
+    ui.add(egui::Button::new(job.button).small()).clicked()
+}
+
+/// Words cut short at `width`.
+fn truncated(ui: &mut Ui, text: &str, width: f32) {
+    let height = ui.spacing().interact_size.y;
+    ui.allocate_ui(vec2(width, height), |ui| {
+        ui.add(egui::Label::new(text).truncate());
     });
 }
 

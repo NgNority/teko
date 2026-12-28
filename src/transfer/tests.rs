@@ -361,6 +361,41 @@ fn an_export_with_pictures_needs_only_its_file() {
 }
 
 #[test]
+fn a_folder_that_is_not_tagged_by_itself_stays_that_way() {
+    let first = Computer::new("switch-from");
+    let indexer = tagged(&first);
+    let switched_off = |library: &Library| {
+        let folders = library.folders().unwrap();
+        let tagged = library.tagged_folders().unwrap();
+        folders
+            .into_iter()
+            .filter(|folder| !tagged.contains(&folder.id))
+            .map(|folder| folder.path.file_name().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut library = first.library();
+    let art = library.folders().unwrap()[0].clone();
+    library
+        .edit(|edit| edit.set_tag_new(art.id, false))
+        .unwrap();
+    let off = switched_off(&library);
+    assert_eq!(off.len(), 1);
+    drop(indexer);
+    let drive = first.path("drive");
+    fs::create_dir_all(&drive).unwrap();
+    let exported = export::with_pictures(&library, &drive, "today", &Progress::default())
+        .unwrap()
+        .unwrap();
+
+    let second = Computer::new("switch-to");
+    let indexer = second.index(&[]);
+    let file = exported.path.join("library.db");
+    let incoming = import::read(&second.database(), &file).unwrap();
+    apply(&indexer, incoming);
+    assert_eq!(switched_off(&second.library()), off);
+}
+
+#[test]
 fn merging_keeps_what_this_computer_says() {
     let first = Computer::new("merge-from");
     let second = Computer::new("merge-to");

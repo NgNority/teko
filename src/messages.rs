@@ -30,6 +30,7 @@ const ROWS: usize = 4;
 pub enum Of {
     Folders,
     TagFiles,
+    Tagging,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

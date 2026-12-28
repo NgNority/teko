@@ -3,7 +3,8 @@
 
 mod animation;
 mod app;
-// The app does not tag in the background yet: only its own process is used.
+mod auto_tagging;
+// Not all of it has a use in the window yet.
 #[allow(dead_code, unused_imports)]
 mod autotag;
 mod bars;
@@ -45,7 +46,7 @@ mod stats;
 mod suggest;
 mod tag_files;
 mod tag_menu;
-// The window has no use for it until the settings offer the taggers.
+// The window has no use for downloading until the settings offer the taggers.
 #[allow(dead_code, unused_imports)]
 mod taggers;
 mod tagging;
@@ -65,13 +66,15 @@ use eframe::egui;
 
 const USAGE: &str = "\
 Usage: booru-manager [<folder>...] [--cell <points>]
-       booru-manager <folder> --bench <file> [--cell <points>]
+       booru-manager <folder> --bench <file> [--cell <points>] [--tagger <tagger>]
 
 Each <folder> is added to the library, with its subfolders.
 
 --bench scrolls through the one folder by itself for about half a minute,
 writes a summary of frame times and memory to <file>, and closes. It does not
 use the library.
+--tagger, with --bench, tags the folder in the background meanwhile with the
+tagger in the folder <tagger>, in a library of its own.
 --cell starts with cells of that size, from 32 to 320 points.";
 
 #[derive(Debug, Default, PartialEq)]
@@ -79,6 +82,7 @@ struct Options {
     folders: Vec<PathBuf>,
     bench: Option<PathBuf>,
     cell: Option<f32>,
+    tagger: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -119,6 +123,7 @@ fn main() -> ExitCode {
                 options.folders,
                 options.bench,
                 options.cell,
+                options.tagger,
             )))
         }),
     );
@@ -137,6 +142,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
         if arg == "--bench" {
             let file = args.next().ok_or("--bench needs a file to write to")?;
             options.bench = Some(PathBuf::from(file));
+        } else if arg == "--tagger" {
+            let tagger = args.next().ok_or("--tagger needs a tagger's folder")?;
+            options.tagger = Some(PathBuf::from(tagger));
         } else if arg == "--cell" {
             let cell = args
                 .next()
@@ -152,6 +160,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
     }
     if options.bench.is_some() && options.folders.len() != 1 {
         return Err("--bench needs one folder".to_owned());
+    }
+    if options.tagger.is_some() && options.bench.is_none() {
+        return Err("--tagger goes with --bench".to_owned());
     }
     Ok(options)
 }
@@ -171,11 +182,14 @@ mod tests {
             folders: vec!["pictures".into()],
             bench: Some("out.txt".into()),
             cell: None,
+            tagger: None,
         };
         assert_eq!(run(&["pictures", "--bench", "out.txt"]).unwrap(), both);
         assert_eq!(run(&["--bench", "out.txt", "pictures"]).unwrap(), both);
         assert_eq!(run(&["--cell", "80"]).unwrap().cell, Some(80.0));
         assert_eq!(run(&["a", "b"]).unwrap().folders.len(), 2);
+        let tagging = run(&["a", "--bench", "out.txt", "--tagger", "model"]).unwrap();
+        assert_eq!(tagging.tagger, Some("model".into()));
     }
 
     #[test]
@@ -186,6 +200,8 @@ mod tests {
             &["a", "b", "--bench", "out.txt"],
             &["--fast"],
             &["--cell"],
+            &["a", "--tagger", "model"],
+            &["a", "--bench", "out.txt", "--tagger"],
             &["--cell", "8"],
         ] {
             assert!(run(args).is_err(), "{args:?}");

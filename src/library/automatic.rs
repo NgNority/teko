@@ -256,7 +256,8 @@ impl Edit<'_> {
             self.run(
                 "INSERT INTO autotags (picture_id, tagger_id, version, tagged) \
                  VALUES (?1, ?2, ?3, ?4) ON CONFLICT (picture_id) \
-                 DO UPDATE SET tagger_id = ?2, version = ?3, tagged = ?4, again = 0",
+                 DO UPDATE SET tagger_id = ?2, version = ?3, tagged = ?4, again = 0, \
+                 asked = 0, unreadable = 0",
                 params![picture, tagger_id, version, now()],
             )?;
             let wanted = self.wanted(&scores, &words, &mut tags)?;
@@ -314,8 +315,9 @@ impl Edit<'_> {
     pub fn ask_to_tag(&self, pictures: &[PictureId]) -> Result<()> {
         for &picture in pictures {
             self.run(
-                "INSERT INTO autotags (picture_id, again) VALUES (?1, 1) \
-                 ON CONFLICT (picture_id) DO UPDATE SET again = 1, removed = 0",
+                "INSERT INTO autotags (picture_id, again, asked) VALUES (?1, 1, 1) \
+                 ON CONFLICT (picture_id) \
+                 DO UPDATE SET again = 1, asked = 1, removed = 0, unreadable = 0",
                 [picture],
             )?;
         }
@@ -329,7 +331,7 @@ impl Edit<'_> {
     pub fn tag_again(&self, folders: Option<&[FolderId]>) -> Result<usize> {
         let query = format!(
             "UPDATE autotags SET again = 1 \
-             WHERE tagger_id IS NOT NULL AND NOT removed AND {}",
+             WHERE tagger_id IS NOT NULL AND NOT removed AND NOT unreadable AND {}",
             has_file("autotags.picture_id", folders)
         );
         Ok(self.connection().execute(&query, [])?)

@@ -8,6 +8,7 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use crate::preview::{DEFAULT_FPS, FPS};
+use crate::taggers::{BUILT_IN, Tagger};
 
 /// How many GIFs move at once, unless the user chooses otherwise.
 pub const DEFAULT_MOVING: u16 = 100;
@@ -28,6 +29,13 @@ pub struct Settings {
     pub recent_searches: bool,
     /// Whether frame times and memory use are shown at the bottom.
     pub speed_and_memory: bool,
+    /// The tagger for new pictures, which must have been downloaded.
+    pub tagger: Option<&'static Tagger>,
+    /// Whether to tag the pictures that no tagger has looked at, at start. It
+    /// stands in for the button until the settings have one.
+    pub finish_tagging: bool,
+    /// Whether background tagging is paused.
+    pub tagging_paused: bool,
 }
 
 impl Default for Settings {
@@ -39,6 +47,9 @@ impl Default for Settings {
             sidebar: true,
             recent_searches: true,
             speed_and_memory: false,
+            tagger: None,
+            finish_tagging: false,
+            tagging_paused: false,
         }
     }
 }
@@ -61,22 +72,32 @@ impl Settings {
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder)?;
         }
-        let text = format!(
+        let mut text = format!(
             "preview_fps = {}\nmoving_gifs = {}\ndetails = {}\nsidebar = {}\n\
-             recent_searches = {}\nspeed_and_memory = {}\n",
+             recent_searches = {}\nspeed_and_memory = {}\nfinish_tagging = {}\n\
+             tagging_paused = {}\n",
             self.preview_fps,
             self.moving_gifs,
             u8::from(self.details),
             u8::from(self.sidebar),
             u8::from(self.recent_searches),
-            u8::from(self.speed_and_memory)
+            u8::from(self.speed_and_memory),
+            u8::from(self.finish_tagging),
+            u8::from(self.tagging_paused)
         );
+        if let Some(tagger) = self.tagger {
+            text += &format!("tagger = {}\n", tagger.id);
+        }
         fs::write(file, text)
     }
 
     fn read(text: &str) -> Self {
         let mut settings = Self::default();
         for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
+            if name.trim() == "tagger" {
+                settings.tagger = BUILT_IN.iter().find(|tagger| tagger.id == value.trim());
+                continue;
+            }
             let Ok(number) = value.trim().parse::<u32>() else {
                 continue;
             };
@@ -95,6 +116,8 @@ impl Settings {
                 "sidebar" => settings.sidebar = number != 0,
                 "recent_searches" => settings.recent_searches = number != 0,
                 "speed_and_memory" => settings.speed_and_memory = number != 0,
+                "finish_tagging" => settings.finish_tagging = number != 0,
+                "tagging_paused" => settings.tagging_paused = number != 0,
                 _ => {}
             }
         }
@@ -119,6 +142,9 @@ mod tests {
             sidebar: false,
             recent_searches: false,
             speed_and_memory: true,
+            tagger: Some(&BUILT_IN[1]),
+            finish_tagging: true,
+            tagging_paused: true,
         };
         chosen.save(&file).unwrap();
         assert_eq!(Settings::load(&file), chosen);
@@ -149,5 +175,7 @@ mod tests {
         // Off until it is asked for, and on until it is turned off.
         assert!(!settings.speed_and_memory);
         assert!(settings.recent_searches);
+        assert!(settings.tagger.is_none() && !settings.tagging_paused);
+        assert!(Settings::read("tagger = no-such-thing").tagger.is_none());
     }
 }

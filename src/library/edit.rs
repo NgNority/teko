@@ -472,7 +472,12 @@ impl<'a> Edit<'a> {
         Ok(self.0.prepare_cached(statement)?.execute(params)?)
     }
 
-    fn change_one(&self, statement: &str, params: impl Params, what: &str) -> Result<()> {
+    pub(super) fn change_one(
+        &self,
+        statement: &str,
+        params: impl Params,
+        what: &str,
+    ) -> Result<()> {
         if self.run(statement, params)? == 0 {
             return refused(format!("there is no such {what}"));
         }

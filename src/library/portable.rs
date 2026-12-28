@@ -32,6 +32,15 @@ pub struct Merged {
     pub new_tags: usize,
 }
 
+/// A folder of an exported library with its pictures.
+pub struct ExportedFolder {
+    /// Relative to the exported file.
+    pub path: String,
+    /// "Tag new pictures automatically".
+    pub tag_new: bool,
+    pub files: Vec<ExportedFile>,
+}
+
 /// A file in the rewritten folders of an exported library.
 pub struct ExportedFile {
     pub path: RelativePath,
@@ -281,8 +290,10 @@ impl Edit<'_> {
                  WHERE true
                  ON CONFLICT (tagger_id, name, category) DO NOTHING;
              INSERT INTO main.autotags
-                     (picture_id, tagger_id, version, tagged, unsure, removed, again)
-                 SELECT mine.id, ours.id, a.version, a.tagged, a.unsure, a.removed, a.again
+                     (picture_id, tagger_id, version, tagged, unsure, removed, again,
+                     asked, unreadable)
+                 SELECT mine.id, ours.id, a.version, a.tagged, a.unsure, a.removed, a.again,
+                     a.asked, a.unreadable
                  FROM incoming.autotags AS a
                  JOIN incoming.pictures AS theirs ON theirs.id = a.picture_id
                  JOIN main.pictures AS mine ON mine.hash = theirs.hash
@@ -292,7 +303,8 @@ impl Edit<'_> {
                  ON CONFLICT (picture_id) DO UPDATE SET
                      tagger_id = excluded.tagger_id, version = excluded.version,
                      tagged = excluded.tagged, removed = excluded.removed,
-                     again = max(again, excluded.again);",
+                     again = max(again, excluded.again), asked = max(asked, excluded.asked),
+                     unreadable = excluded.unreadable;",
         )?;
 
         // Words are numbered differently here.
@@ -441,13 +453,18 @@ impl Edit<'_> {
     /// Replaces the folders and their files, in a copy of a library that is
     /// being exported with its pictures. A folder's path is kept as it is
     /// given: it is relative to the exported file.
-    pub fn replace_folders(&self, folders: &[(String, Vec<ExportedFile>)]) -> Result<()> {
+    pub fn replace_folders(&self, folders: &[ExportedFolder]) -> Result<()> {
         let db = self.connection();
         db.execute("DELETE FROM folders", [])?;
-        for (path, files) in folders {
+        for ExportedFolder {
+            path,
+            tag_new,
+            files,
+        } in folders
+        {
             db.execute(
-                "INSERT INTO folders (path) VALUES (?1)",
-                [to_value(path.as_ref())],
+                "INSERT INTO folders (path, tag_new) VALUES (?1, ?2)",
+                params![to_value(path.as_ref()), tag_new],
             )?;
             let folder = FolderId(db.last_insert_rowid());
             for file in files {

@@ -150,6 +150,31 @@ pub const MIGRATIONS: &[&str] = &[
     ALTER TABLE picture_tags ADD COLUMN unsure INTEGER NOT NULL DEFAULT 0
         CHECK (unsure IN (0, 1));
     ",
+    // 5
+    // Tagging in the background. See `queue.rs`.
+    "
+    -- \"Tag new pictures automatically\".
+    ALTER TABLE folders ADD COLUMN tag_new INTEGER NOT NULL DEFAULT 1
+        CHECK (tag_new IN (0, 1));
+
+    -- The user asked for this one to be tagged, whatever its folders say.
+    ALTER TABLE autotags ADD COLUMN asked INTEGER NOT NULL DEFAULT 0
+        CHECK (asked IN (0, 1));
+    -- The file cannot be read as a picture.
+    ALTER TABLE autotags ADD COLUMN unreadable INTEGER NOT NULL DEFAULT 0
+        CHECK (unreadable IN (0, 1));
+
+    -- One row, about this library on this computer.
+    CREATE TABLE tagging_run (
+        -- The newest picture looked at for new ones to queue. NULL while there
+        -- is no tagger.
+        seen INTEGER,
+        -- Pictures got through in the run that is going on.
+        done INTEGER NOT NULL DEFAULT 0,
+        retagging INTEGER NOT NULL DEFAULT 0 CHECK (retagging IN (0, 1))
+    );
+    INSERT INTO tagging_run (seen) VALUES (NULL);
+    ",
 ];
 
 /// How many migrations the database has had: 0 for a new one. Refuses a file

@@ -84,6 +84,8 @@ pub struct Thumbnails {
     waiting: HashMap<usize, Loaded>,
     broken: HashSet<usize>,
     frame: u64,
+    /// Whether everything on screen has its picture, as far as it can.
+    screen_ready: bool,
     /// Texture memory taken by `textures`.
     bytes: u64,
     budget: u64,
@@ -111,6 +113,7 @@ impl Thumbnails {
             waiting: HashMap::new(),
             broken: HashSet::new(),
             frame: 0,
+            screen_ready: false,
             bytes: 0,
             budget,
         }
@@ -149,6 +152,13 @@ impl Thumbnails {
             .collect();
         self.waiting.clear();
         self.hurried.clear();
+        self.screen_ready = false;
+    }
+
+    /// Whether every picture that was on screen at the last [`Self::update`]
+    /// is there, or cannot be.
+    pub fn screen_ready(&self) -> bool {
+        self.screen_ready
     }
 
     pub fn picture(&self, index: usize) -> Picture {
@@ -214,6 +224,12 @@ impl Thumbnails {
         }
         let first = view.visible.start;
         self.drop_over_budget(if first < count { view.file(first) } else { 0 });
+
+        // Those on screen come first in `near`.
+        self.screen_ready = near.iter().take(view.visible.len()).all(|index| {
+            let loaded = self.textures.get(index);
+            loaded.is_some_and(|entry| entry.size == size) || self.broken.contains(index)
+        });
 
         let wanted = near
             .iter()

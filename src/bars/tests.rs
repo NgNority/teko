@@ -44,7 +44,11 @@ fn controls(window: Vec2, label: &str) -> Vec<(String, Rect)> {
                 locked: false,
             };
             let readout = "60 fps    frame 16.7 ms, worst 20.1    memory 187 MB";
-            bottom(ui, &status, Some(readout), Some(End::Grid(size)));
+            let job = Job {
+                text: "tagging 1,120 of 100,000, about 14 hr 40 min left",
+                button: "Resume",
+            };
+            bottom(ui, &status, Some(job), Some(readout), Some(End::Grid(size)));
         });
         // There is no GPU to give the font texture to.
         output.textures_delta.clear();
@@ -75,8 +79,8 @@ fn controls(window: Vec2, label: &str) -> Vec<(String, Rect)> {
 fn every_control_can_be_reached_in_the_smallest_window() {
     let controls = controls(SMALLEST, "bars-smallest");
     // The sidebar, the box, saved searches, the picker, its direction,
-    // settings, tags and the slider.
-    assert_eq!(controls.len(), 8, "{controls:?}");
+    // settings, tags, the job's button and the slider.
+    assert_eq!(controls.len(), 9, "{controls:?}");
     let window = Rect::from_min_size(Pos2::ZERO, SMALLEST);
     for (place, (name, rect)) in controls.iter().enumerate() {
         assert!(window.contains_rect(*rect), "{name:?} at {rect}");

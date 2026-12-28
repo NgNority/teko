@@ -804,6 +804,11 @@ pub fn place(edit: &Edit, folder: &Path) -> Result<Placed> {
     // What they held is now held by the new folder, so that no file is listed
     // twice, and none is read again.
     let id = edit.add_folder(&path)?;
+    // What was not to be tagged still is not.
+    let tagged = edit.tagged_folders()?;
+    if within.iter().any(|(other, _)| !tagged.contains(other)) {
+        edit.set_tag_new(id, false)?;
+    }
     for (other, inside) in &within {
         for record in edit.files_in(*other)? {
             let under = inside.join(record.path.as_os_str());

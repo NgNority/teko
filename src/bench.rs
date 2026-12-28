@@ -4,6 +4,10 @@
 //! The pattern follows the clock and not the frame count, so a fast and a slow
 //! machine show the same files at the same moments.
 
+mod load;
+
+pub use load::Load;
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;

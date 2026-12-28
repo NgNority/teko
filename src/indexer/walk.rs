@@ -19,7 +19,7 @@ pub struct Mark {
 }
 
 impl Mark {
-    fn of(metadata: &Metadata) -> Self {
+    pub fn of(metadata: &Metadata) -> Self {
         let modified =
             metadata
                 .modified()

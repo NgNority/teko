@@ -32,6 +32,8 @@ pub struct OldFolder {
     /// How many of the files are at their places under `here`.
     pub there: usize,
     pub files: Files,
+    /// "Tag new pictures automatically".
+    pub tag_new: bool,
 }
 
 /// A folder's files: where each is inside it, and what was in it.
@@ -96,6 +98,7 @@ pub fn read(ours: &Path, source: &Path) -> Result<Incoming> {
         .map(|picture| (picture.id, picture.hash))
         .collect();
     let mut old = Vec::with_capacity(folders.len());
+    let tagged = library.tagged_folders()?;
     for folder in folders {
         let files: Files = library
             .files_in(folder.id)?
@@ -114,6 +117,7 @@ pub fn read(ours: &Path, source: &Path) -> Result<Incoming> {
         let here = here.filter(|path| path.is_dir());
         let there = here.as_deref().map_or(0, |here| count_there(here, &files));
         old.push(OldFolder {
+            tag_new: tagged.contains(&folder.id),
             path: folder.path,
             here,
             there,
@@ -157,12 +161,17 @@ pub fn apply(library: &mut Library, incoming: &Incoming, changes: &Changes) -> R
             }
         }
         found += there.len();
-        places.push((here, there));
+        places.push((here, folder.tag_new, there));
     }
 
     let (merged, ()) = library.merge(&incoming.staged.file(), |edit| {
-        for (here, files) in &places {
+        // A folder that is already here keeps its own switch.
+        let before: Vec<_> = edit.folders()?.iter().map(|folder| folder.id).collect();
+        for (here, tag_new, files) in &places {
             let placed = indexer::place(edit, here)?;
+            if !tag_new && !before.contains(&placed.folder) {
+                edit.set_tag_new(placed.folder, false)?;
+            }
             for (path, hash) in files {
                 let Some(path) = RelativePath::new(&placed.inside.join(path)) else {
                     continue;

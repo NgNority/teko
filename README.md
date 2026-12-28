@@ -45,7 +45,8 @@ search box with the number of results at its right end, the bookmark button for
 for the settings, and the button that shows or hides the tags panel.
 
 Along the bottom: how many pictures the library has, how many are selected and
-what is still being done with them, such as "adding 120 of 3,000", and at the
+what is still being done with them, such as "adding 120 of 3,000", how far
+[automatic tagging](#automatic-tagging) has got, and at the
 right the slider for the size of the thumbnails. Both bars have other controls
 while [one picture](#looking-at-one-picture) is shown.
 
@@ -379,10 +380,33 @@ cargo test --release search_speed -- --ignored --nocapture
 
 ## Automatic tagging
 
-Not offered in the window yet. What is there runs a tagger, a neural network
-that gives a picture tags, in a process of its own: the app starts itself again
-for it, so a crash in a graphics driver cannot take the app down, and the
-tagger's memory is given back after a minute with nothing to do.
+A tagger is a neural network that looks at each picture and gives it booru tags
+and a rating, on your own computer. The settings do not offer one yet. To try
+it, put a tagger's folder where the app keeps them,
+`booru-manager/taggers/wd-canary` beside the [library](#library), and add these
+lines to `settings.txt` while the app is closed:
+
+```
+tagger = wd-canary
+finish_tagging = 1
+```
+
+`tagger` is one of `wd-canary`, `pixai-v1`, `ram-plus` and `joytag`. Their files
+are listed in [`docs/tagger-results.md`](docs/tagger-results.md). With `tagger`
+set, pictures that are added from then on are tagged by themselves.
+`finish_tagging` also tags, at each start, those that no tagger has looked at.
+
+Tagging runs in the background: the pictures on screen first, then the rest. The
+bottom bar says how far it has got and about how long is left, with "Pause" or
+"Resume" beside it. A pause lasts until you resume, also after the app is
+closed, and a run that is cut short goes on at the next start. A tagger never
+changes a tag or a rating that you gave, imported or removed. A picture that
+cannot be read is skipped, and the [message card](#messages) says how many
+were.
+
+The tagger runs in a process of its own: the app starts itself again for it, so
+a crash in a graphics driver cannot take the app down, and the tagger's memory
+is given back after a minute with nothing to do.
 
 A tagger is a folder holding an ONNX model, its list of tags and `tagger.txt`,
 which says how the model takes its pictures; `src/autotag/model.rs` describes
@@ -407,7 +431,10 @@ cargo run --release -- <folder> --bench summary.txt
 ```
 
 The benchmark shows the files directly inside the folder, without subfolders,
-and does not use the library.
+and does not use the library. To measure with automatic tagging going on beside
+it, add `--tagger <a tagger's folder>`: the folder is then also tagged, in a
+library of the benchmark's own that is removed afterwards, and the test begins
+once the first pictures have their tags.
 
 Scrolls through the folder by itself in a fixed pattern for about half a minute,
 including pauses on the screen with the most GIFs, then writes the average, 95th

@@ -20,6 +20,7 @@ mod backup;
 mod edit;
 mod path;
 mod portable;
+mod queue;
 mod read;
 mod schema;
 #[cfg(test)]
@@ -44,8 +45,8 @@ pub use automatic::{
 };
 pub use edit::Edit;
 pub use path::RelativePath;
-pub use portable::{ExportedFile, Merged, UNVERIFIED};
-pub use read::Records;
+pub use portable::{ExportedFile, ExportedFolder, Merged, UNVERIFIED};
+pub use read::{Records, TaggingRun, Waiting};
 pub use types::{
     Alias, Category, ContentHash, FileRecord, Folder, FolderId, Implication, Kind, NewPicture,
     Picture, PictureId, PictureTag, Rating, SavedSearch, Source, Tag, TagId, Tagging, tag_name,

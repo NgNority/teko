@@ -134,6 +134,14 @@ impl Folders {
         (self.status.activity == Activity::Idle).then_some(recorded)
     }
 
+    /// [`Self::recorded`] while the library is still busy too, and whether it
+    /// is done. `None` until the library has been read.
+    pub fn recorded_so_far(&self) -> Option<(usize, bool)> {
+        self.shown.as_ref()?;
+        let recorded = self.status.read + self.transfer.imports();
+        Some((recorded, self.status.activity == Activity::Idle))
+    }
+
     /// Whether an export or import window is open.
     pub fn covered(&self) -> bool {
         self.transfer.is_open()

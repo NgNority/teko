@@ -123,12 +123,13 @@ pub trait Records: sealed::Database {
     }
 
     /// The pictures that no tagger has looked at and that have a file, in
-    /// `folders` or with `None` anywhere. Not those the user wants left alone.
+    /// `folders` or with `None` anywhere. Not those the user wants left alone,
+    /// nor those that cannot be read.
     fn not_looked_at(&self, folders: Option<&[FolderId]>) -> Result<Vec<PictureId>> {
         let query = format!(
             "SELECT id FROM pictures WHERE NOT EXISTS (\
                  SELECT 1 FROM autotags WHERE picture_id = pictures.id \
-                 AND (tagger_id IS NOT NULL OR removed)) \
+                 AND (tagger_id IS NOT NULL OR removed OR unreadable)) \
              AND {} ORDER BY id",
             has_file("pictures.id", folders)
         );
@@ -144,6 +145,39 @@ pub trait Records: sealed::Database {
             has_file("autotags.picture_id", folders)
         );
         all(self.database(), &query, [], |row| row.get(0))
+    }
+
+    /// The folders with "Tag new pictures automatically" on.
+    fn tagged_folders(&self) -> Result<Vec<FolderId>> {
+        let query = "SELECT id FROM folders WHERE tag_new ORDER BY id";
+        all(self.database(), query, [], |row| row.get(0))
+    }
+
+    /// The queue of [`super::queue`](crate::library): those the user asked for
+    /// first, then the rest, the oldest first.
+    fn waiting_for_tagger(&self) -> Result<Vec<Waiting>> {
+        let query = format!(
+            "SELECT picture_id, asked FROM autotags WHERE {} ORDER BY asked DESC, picture_id",
+            waiting(&self.tagged_folders()?)
+        );
+        all(self.database(), &query, [], |row| {
+            Ok(Waiting {
+                picture: row.get(0)?,
+                asked: row.get(1)?,
+            })
+        })
+    }
+
+    /// How far the background tagging has got.
+    fn tagging_run(&self) -> Result<TaggingRun> {
+        let query = "SELECT done, retagging FROM tagging_run";
+        let run = one(self.database(), query, [], |row| {
+            Ok(TaggingRun {
+                done: row.get::<_, i64>(0)? as usize,
+                retagging: row.get(1)?,
+            })
+        })?;
+        Ok(run.unwrap_or_default())
     }
 
     /// By name, without regard to case.
@@ -318,6 +352,33 @@ pub trait Records: sealed::Database {
             })
         })
     }
+}
+
+/// A picture that waits for a tagger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub picture: PictureId,
+    /// The user asked for it.
+    pub asked: bool,
+}
+
+/// How far the background tagging has got.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TaggingRun {
+    /// Pictures got through so far.
+    pub done: usize,
+    pub retagging: bool,
+}
+
+/// The condition on a row of `autotags` for its picture to be in the queue,
+/// when `tagged` are the folders that are on.
+pub(super) fn waiting(tagged: &[FolderId]) -> String {
+    format!(
+        "again AND NOT removed AND NOT unreadable \
+         AND CASE WHEN asked THEN {} ELSE {} END",
+        has_file("autotags.picture_id", None),
+        has_file("autotags.picture_id", Some(tagged))
+    )
 }
 
 /// Whether the picture numbered `picture` has a file that is there, in
