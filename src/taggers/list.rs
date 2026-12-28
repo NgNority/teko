@@ -90,7 +90,8 @@ const PIXAI_FP16_MHA: File = File {
     sha256: "fa21cf32be78bc5f6dd3f40f4e78caff59c44a14cef74793950f6fd893d6d766",
 };
 
-/// The first of each kind is the one to start with.
+/// The first of each kind is the one to start with, but for anime on a powerful
+/// computer (`settings::anime_for`).
 pub static BUILT_IN: [Tagger; 4] = [
     Tagger {
         id: "wd-canary",

@@ -131,7 +131,7 @@ impl BooruManager {
         let (mut sidebar, mut tagging, mut tag_files) = (None, None, None);
         let (mut auto, mut taggers, mut load) = (None, None, None);
         let settings_file = Settings::default_file();
-        let settings = settings_file
+        let mut settings = settings_file
             .as_deref()
             .map(Settings::load)
             .unwrap_or_default();
@@ -153,7 +153,7 @@ impl BooruManager {
             let tagger_in_the_background = AutoTagging::start(file, bar.changes(), ctx);
             let mut setup = TaggerSetup::new(Store::default_folder().map(Store::new));
             tagger_in_the_background.pause(settings.tagging_paused);
-            setup.sync(&settings, &tagger_in_the_background);
+            setup.sync(&mut settings, &tagger_in_the_background);
             taggers = Some(setup);
             auto = Some(tagger_in_the_background);
             search = Some(bar);
@@ -311,7 +311,7 @@ impl BooruManager {
             thumbnails.set_preview_fps(self.settings.preview_fps);
         }
         if let (Some(taggers), Some(auto)) = (&mut self.taggers, &self.auto) {
-            taggers.sync(&self.settings, auto);
+            taggers.sync(&mut self.settings, auto);
         }
         self.save_settings();
     }

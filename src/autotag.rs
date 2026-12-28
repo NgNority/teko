@@ -19,7 +19,7 @@ mod serve;
 mod tests;
 mod wire;
 
-pub use graphics::{graphics_card, graphics_card_if_known};
+pub use graphics::{graphics_card, graphics_card_if_known, graphics_if_known};
 pub use model::{Model, NOT_SCORES, SETTINGS, Scores, fields, settings_lines};
 pub use prepare::Prepared;
 pub use runner::{Device, Runner};

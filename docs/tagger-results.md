@@ -18,7 +18,9 @@ Both computers are measured: the Mac first, then the Windows PC the same day.
   3.25 to 3.33 s in three runs, or 9 hours. The canary takes 0.63 s, or
   1 hour 45 minutes. PixAI knows more (artist styles, series, 30,877 tags
   against 16,473), so it stays in the drop-down as the most accurate one. The
-  rule is about the Mac: on the Windows PC PixAI takes only 0.22 s.
+  rule is about the Mac: on the Windows PC PixAI takes only 0.22 s. So the app
+  starts with PixAI on a computer with its own graphics card of 6 GB or more,
+  and with the canary elsewhere. Only those two computers have been timed.
 - **General.** For photos RAM++ is more specific (`tabby`, `pagoda`, `espresso`,
   `dahlia`), where JoyTag gives broader booru tags and called a flower `food`.
   JoyTag is still worth having: booru tags, the smallest download and the

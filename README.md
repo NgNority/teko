@@ -423,6 +423,10 @@ settings: one of these, or [one of your own](#your-own-tagger).
 | General | RAM++ | 1.9 GB | photos and everything else, in everyday words |
 | General | JoyTag | 0.4 GB | photos and everything else, in booru tags |
 
+For anime the box starts with PixAI on a computer with its own graphics card of
+6 GB or more, and with the canary anywhere else, Macs included. A model that is
+already downloaded comes first, and one you pick stays picked.
+
 Press the download button beside the model. It shows how far the download has
 got, and pressing that cancels it. The app uses the internet for nothing else. A
 download that was cut off by a lost connection or by closing the app carries on

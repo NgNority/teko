@@ -32,7 +32,9 @@ impl Setup {
         let library = dir.path().join("library.db");
         drop(Library::open(&library).unwrap());
         let auto = AutoTagging::start(library, Changes::none(), &egui::Context::default());
-        let taggers = TaggerSetup::new(Some(Store::new(dir.path().to_owned())));
+        let mut taggers = TaggerSetup::new(Some(Store::new(dir.path().to_owned())));
+        // Whatever the computer that runs the tests has.
+        taggers.strong = Some(false);
         Self {
             dir,
             taggers,
@@ -55,6 +57,10 @@ impl Setup {
             assert!(start.elapsed() < Duration::from_secs(60), "{what}");
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    fn sync(&mut self) {
+        self.taggers.sync(&mut self.settings, &self.auto);
     }
 
     fn told(&self) -> (Option<&str>, u8) {
@@ -84,26 +90,53 @@ fn download(store: &Path, id: &str) {
 #[test]
 fn the_tagger_in_use_is_the_chosen_one_once_it_is_downloaded() {
     let mut setup = Setup::new("setup-choose", &[1, 2]);
-    // The first choice, the faster anime tagger, is not here.
-    setup.taggers.sync(&setup.settings, &setup.auto);
+    // The one picked is not here.
+    setup.settings.choose(&BUILT_IN[0]);
+    setup.sync();
     assert_eq!(setup.told(), (None, 50));
     setup.settings.choose(&BUILT_IN[1]);
-    setup.taggers.sync(&setup.settings, &setup.auto);
+    setup.sync();
     assert_eq!(setup.told(), (Some("pixai-v1"), 50));
     setup.settings.tag_with = TagWith::General;
     setup.settings.set_threshold(BUILT_IN[2].id, 70);
-    setup.taggers.sync(&setup.settings, &setup.auto);
+    setup.sync();
     assert_eq!(setup.told(), (Some("ram-plus"), 70));
     // One that is not downloaded tags nothing.
     setup.settings.choose(&BUILT_IN[3]);
-    setup.taggers.sync(&setup.settings, &setup.auto);
+    setup.sync();
     assert_eq!(setup.told(), (None, 50));
+}
+
+#[test]
+fn a_powerful_computer_starts_with_the_more_accurate_anime_tagger() {
+    let mut setup = Setup::new("setup-strong", &[]);
+    setup.sync();
+    assert_eq!(setup.settings.tagger_id(), Some("wd-canary"));
+    setup.taggers.strong = Some(true);
+    setup.sync();
+    assert_eq!(setup.settings.tagger_id(), Some("pixai-v1"));
+    assert_eq!(setup.told(), (None, 50));
+    // Picking the other one sticks.
+    setup.settings.choose(&BUILT_IN[0]);
+    setup.sync();
+    assert_eq!(setup.settings.tagger_id(), Some("wd-canary"));
+}
+
+#[test]
+fn a_model_that_is_here_is_used_over_the_computers_default() {
+    for (here, strong) in [(0, true), (1, false)] {
+        let mut setup = Setup::new("setup-here", &[here]);
+        setup.taggers.strong = Some(strong);
+        setup.sync();
+        assert_eq!(setup.told(), (Some(BUILT_IN[here].id), 50));
+        assert_eq!(setup.settings.anime_picked, None);
+    }
 }
 
 #[test]
 fn a_new_threshold_is_noted_until_it_has_been_applied() {
     let mut setup = Setup::new("setup-threshold", &[0]);
-    setup.taggers.sync(&setup.settings, &setup.auto);
+    setup.sync();
     setup.settings.set_threshold(BUILT_IN[0].id, 80);
     setup.settings.set_unapplied(BUILT_IN[0].id, true);
     setup.auto.library_changed();
@@ -114,7 +147,7 @@ fn a_new_threshold_is_noted_until_it_has_been_applied() {
 #[test]
 fn a_deleted_tagger_is_gone_from_the_list_at_once() {
     let mut setup = Setup::new("setup-delete", &[0, 3]);
-    setup.taggers.sync(&setup.settings, &setup.auto);
+    setup.sync();
     assert_eq!(setup.taggers.downloaded().len(), 2);
     setup.taggers.delete(&BUILT_IN[0], &setup.auto);
     assert_eq!(setup.taggers.downloaded().len(), 1);
@@ -150,13 +183,13 @@ fn described(folder: &Path, name: &str) -> BTreeMap<String, String> {
 #[test]
 fn ones_own_tagger_is_chosen_once_added_and_its_files_stay_when_it_is_removed() {
     let mut setup = Setup::new("setup-own", &[0]);
-    setup.taggers.sync(&setup.settings, &setup.auto);
+    setup.sync();
     let mine = described(&setup.dir.path().join("mine"), "Painter");
     let model = PathBuf::from(&mine["model"]);
     setup.taggers.add_own(mine, &mut setup.settings).unwrap();
     let id = setup.settings.own_tagger.clone().unwrap();
     assert_eq!(setup.settings.tag_with, TagWith::Own);
-    setup.taggers.sync(&setup.settings, &setup.auto);
+    setup.sync();
     assert_eq!(setup.told(), (Some(id.as_str()), 50));
     assert_eq!(setup.taggers.own()[0].name, "Painter");
     // So the menu on a picture tags with it.
@@ -175,7 +208,7 @@ fn ones_own_tagger_is_chosen_once_added_and_its_files_stay_when_it_is_removed() 
     assert_eq!(setup.settings.tagger_id(), None);
     assert!(setup.settings.thresholds.is_empty());
     assert!(!setup.taggers.ready(&setup.settings));
-    setup.taggers.sync(&setup.settings, &setup.auto);
+    setup.sync();
     assert_eq!(setup.told(), (None, 50));
     assert!(model.is_file());
 }

@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use crate::auto_tagging::AutoTagging;
-use crate::autotag::graphics_card;
+use crate::autotag::{graphics_card, graphics_if_known};
 use crate::messages::{Message, Of};
 use crate::own_taggers::{Own, OwnStore};
-use crate::settings::{NORMAL, Settings, TagWith};
-use crate::taggers::{Download, Downloaded, State, Store, Tagger};
+use crate::settings::{NORMAL, Settings, TagWith, anime_for};
+use crate::taggers::{BUILT_IN, Download, Downloaded, Kind, State, Store, Tagger};
 
 pub struct TaggerSetup {
     /// `None` if the system has no folder for data.
@@ -30,6 +30,9 @@ pub struct TaggerSetup {
     deleting: Vec<&'static Tagger>,
     /// The folder and the threshold that the background tagging was last told.
     told: Option<(Option<PathBuf>, u8)>,
+    /// Stands in for what the computer's graphics card was found to be.
+    #[cfg(test)]
+    strong: Option<bool>,
 }
 
 impl TaggerSetup {
@@ -44,6 +47,8 @@ impl TaggerSetup {
             failures: Vec::new(),
             deleting: Vec::new(),
             told: None,
+            #[cfg(test)]
+            strong: None,
         };
         if let Some(own) = setup.own_store() {
             own.clear_drafts();
@@ -156,9 +161,31 @@ impl TaggerSetup {
         &self.failures
     }
 
+    /// Whether the computer runs the most accurate anime tagger quickly. Not
+    /// until it has been looked at.
+    fn strong(&self) -> bool {
+        #[cfg(test)]
+        if let Some(strong) = self.strong {
+            return strong;
+        }
+        graphics_if_known().is_some_and(|graphics| graphics.strong)
+    }
+
+    /// The model for anime while the user has not picked one. One that is here
+    /// comes first, so that a computer never stops tagging for want of another
+    /// download.
+    fn anime_default(&self) -> &'static Tagger {
+        BUILT_IN
+            .iter()
+            .filter(|tagger| tagger.kind == Kind::Anime)
+            .find(|&tagger| self.downloaded.iter().any(|each| each.tagger == tagger))
+            .unwrap_or_else(|| anime_for(self.strong()))
+    }
+
     /// Tells the background tagging to use the chosen tagger at its threshold,
     /// if that is not what it was last told.
-    pub fn sync(&mut self, settings: &Settings, auto: &AutoTagging) {
+    pub fn sync(&mut self, settings: &mut Settings, auto: &AutoTagging) {
+        settings.anime_default = self.anime_default();
         let id = settings.tagger_id();
         let folder = id.and_then(|id| self.folder(id));
         let threshold = id.map_or(NORMAL, |id| settings.threshold(id));

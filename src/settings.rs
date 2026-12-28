@@ -62,8 +62,12 @@ pub struct Settings {
     pub tag_with: TagWith,
     /// The model chosen for each of the two. Only what has been downloaded
     /// tags anything.
-    pub anime_tagger: &'static Tagger,
     pub general_tagger: &'static Tagger,
+    /// The one for anime that the user picked. `None` until they pick one.
+    pub anime_picked: Option<&'static Tagger>,
+    /// The one for anime until then. It depends on the computer and on what is
+    /// downloaded, so it is not kept: `TaggerSetup` sets it.
+    pub anime_default: &'static Tagger,
     /// The one of the user's own that was last chosen.
     pub own_tagger: Option<String>,
     /// The tag thresholds that are not [`NORMAL`], by the tagger's id.
@@ -85,8 +89,9 @@ impl Default for Settings {
             recent_searches: true,
             speed_and_memory: false,
             tag_with: TagWith::Anime,
-            anime_tagger: first_of(Kind::Anime),
             general_tagger: first_of(Kind::General),
+            anime_picked: None,
+            anime_default: first_of(Kind::Anime),
             own_tagger: None,
             thresholds: BTreeMap::new(),
             unapplied: BTreeSet::new(),
@@ -103,6 +108,16 @@ fn first_of(kind: Kind) -> &'static Tagger {
         .expect("there is a tagger of each kind")
 }
 
+/// The model for anime to start with: the most accurate one on a computer that
+/// runs it quickly, and the faster one elsewhere.
+pub fn anime_for(strong: bool) -> &'static Tagger {
+    if strong {
+        &BUILT_IN[1]
+    } else {
+        first_of(Kind::Anime)
+    }
+}
+
 /// Whether `id` could be that of a tagger.
 fn known(id: &str) -> bool {
     named(id).is_some() || id.starts_with(own_taggers::ID)
@@ -116,7 +131,7 @@ impl Settings {
     /// The model chosen for this kind of picture.
     pub fn model(&self, kind: Kind) -> &'static Tagger {
         match kind {
-            Kind::Anime => self.anime_tagger,
+            Kind::Anime => self.anime_picked.unwrap_or(self.anime_default),
             Kind::General => self.general_tagger,
         }
     }
@@ -125,7 +140,7 @@ impl Settings {
     /// the user's own is wanted and none has been chosen.
     pub fn tagger_id(&self) -> Option<&str> {
         match self.tag_with {
-            TagWith::Anime => Some(self.anime_tagger.id),
+            TagWith::Anime => Some(self.model(Kind::Anime).id),
             TagWith::General => Some(self.general_tagger.id),
             TagWith::Own => self.own_tagger.as_deref(),
         }
@@ -135,7 +150,7 @@ impl Settings {
     pub fn choose(&mut self, tagger: &'static Tagger) {
         self.tag_with = tagger.kind.into();
         match tagger.kind {
-            Kind::Anime => self.anime_tagger = tagger,
+            Kind::Anime => self.anime_picked = Some(tagger),
             Kind::General => self.general_tagger = tagger,
         }
     }
@@ -199,7 +214,7 @@ impl Settings {
         let mut text = format!(
             "preview_fps = {}\nmoving_gifs = {}\ndetails = {}\nsidebar = {}\n\
              recent_searches = {}\nspeed_and_memory = {}\ntagging_paused = {}\n\
-             tag_with = {}\nanime_tagger = {}\ngeneral_tagger = {}\n",
+             tag_with = {}\ngeneral_tagger = {}\n",
             self.preview_fps,
             self.moving_gifs,
             u8::from(self.details),
@@ -208,9 +223,11 @@ impl Settings {
             u8::from(self.speed_and_memory),
             u8::from(self.tagging_paused),
             word(self.tag_with),
-            self.anime_tagger.id,
             self.general_tagger.id
         );
+        if let Some(tagger) = self.anime_picked {
+            text += &format!("anime_picked = {}\n", tagger.id);
+        }
         if let Some(id) = &self.own_tagger {
             text += &format!("own_tagger = {id}\n");
         }
@@ -228,12 +245,18 @@ impl Settings {
         for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
             let (name, value) = (name.trim(), value.trim());
             match name {
-                // `tagger` is from before there was a choice of two.
-                "tagger" | "anime_tagger" | "general_tagger" => {
+                // `tagger` is from before there was a choice of two, and
+                // `anime_tagger` from before the default depended on the
+                // computer. That one was written whether or not it had been
+                // picked, so only one that was not the default says anything.
+                "tagger" | "anime_picked" | "anime_tagger" | "general_tagger" => {
                     if let Some(tagger) = named(value) {
                         match (name, tagger.kind) {
                             ("tagger", _) => settings.choose(tagger),
-                            ("anime_tagger", Kind::Anime) => settings.anime_tagger = tagger,
+                            ("anime_picked", Kind::Anime) => settings.anime_picked = Some(tagger),
+                            ("anime_tagger", Kind::Anime) if tagger != first_of(Kind::Anime) => {
+                                settings.anime_picked = Some(tagger);
+                            }
                             ("general_tagger", Kind::General) => settings.general_tagger = tagger,
                             _ => {}
                         }
@@ -318,8 +341,9 @@ mod tests {
             recent_searches: false,
             speed_and_memory: true,
             tag_with: TagWith::Own,
-            anime_tagger: &BUILT_IN[1],
             general_tagger: &BUILT_IN[3],
+            anime_picked: Some(&BUILT_IN[0]),
+            anime_default: first_of(Kind::Anime),
             own_tagger: Some("own-0123".to_owned()),
             thresholds: [("pixai-v1", 80), ("own-0123", 0), ("joytag", 100)]
                 .map(|(id, at)| (id.to_owned(), at))
@@ -367,7 +391,7 @@ mod tests {
         let settings = Settings::read("tagger = joytag\nfinish_tagging = 1\n");
         assert_eq!(settings.tagger_id(), Some("joytag"));
         assert_eq!(settings.tag_with, TagWith::General);
-        assert_eq!(settings.anime_tagger.id, "wd-canary");
+        assert_eq!(settings.anime_picked, None);
         assert_eq!(
             Settings::read("tagger = no-such-thing").tagger_id(),
             Some("wd-canary")
@@ -376,7 +400,33 @@ mod tests {
         assert_eq!(Settings::read("tag_with = own").tagger_id(), None);
         // A tagger of the other kind is not taken.
         let settings = Settings::read("anime_tagger = joytag\ngeneral_tagger = pixai-v1");
-        assert_eq!(settings.anime_tagger.id, "wd-canary");
+        assert_eq!(settings.anime_picked, None);
         assert_eq!(settings.general_tagger.id, "ram-plus");
+    }
+
+    #[test]
+    fn a_picked_anime_model_stays_and_the_default_is_not_kept() {
+        let dir = TempDir::new("settings-picked");
+        let file = dir.path().join("settings.txt");
+        let strong = Settings {
+            anime_default: anime_for(true),
+            ..Settings::default()
+        };
+        assert_eq!(strong.tagger_id(), Some("pixai-v1"));
+        strong.save(&file).unwrap();
+        assert_eq!(Settings::load(&file), Settings::default());
+
+        for tagger in [&BUILT_IN[0], &BUILT_IN[1]] {
+            let mut picked = strong.clone();
+            picked.choose(tagger);
+            picked.save(&file).unwrap();
+            assert_eq!(Settings::load(&file).anime_picked, Some(tagger));
+        }
+
+        // Written by an earlier version: the faster one was the default, so
+        // only the other says that it was picked.
+        let picked = |text| Settings::read(text).anime_picked;
+        assert_eq!(picked("anime_tagger = wd-canary"), None);
+        assert_eq!(picked("anime_tagger = pixai-v1"), Some(&BUILT_IN[1]));
     }
 }
