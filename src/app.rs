@@ -56,7 +56,7 @@ pub struct BooruManager {
     tagging: Option<Panel>,
     /// `None` in a benchmark.
     search: Option<SearchBar>,
-    /// Saved searches and the common tags. `None` in a benchmark.
+    /// Past searches and the common tags. `None` in a benchmark.
     sidebar: Option<Sidebar>,
     /// What a search found, shown in place of all the files. The grid, the
     /// selection and the viewer count places among these.
@@ -106,7 +106,7 @@ impl BooruManager {
         } else if let Some(file) = Library::default_file() {
             tag_files = Some(TagFiles::new(file.clone()));
             tagging = Some(Panel::start(file.clone(), ctx));
-            sidebar = Some(Sidebar::new(file.clone(), ctx));
+            sidebar = Some(Sidebar::default());
             let bar = SearchBar::new(file.clone(), History::default_file(), ctx);
             folders = Some(Folders::start(file, paths, bar.changes(), ctx));
             search = Some(bar);
@@ -264,7 +264,7 @@ impl BooruManager {
         }
     }
 
-    /// Saved searches and the common tags, beside the grid.
+    /// Past searches and the common tags, beside the grid.
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         if let (Some(sidebar), Some(search)) = (&mut self.sidebar, &mut self.search)
             && self.settings.sidebar
@@ -272,7 +272,7 @@ impl BooruManager {
             && matches!(self.folder, Folder::Listed(..))
         {
             let found = self.found.as_ref().map(|found| &*found.tags);
-            sidebar.show(ui, search, found);
+            sidebar.show(ui, search, found, self.settings.recent_searches);
         }
     }
 

@@ -20,8 +20,9 @@ The gear at the right of the top bar, or Cmd or Ctrl+`,`, opens the settings in
 a window over the grid. Each change is in use at once. The cross, Esc or a click
 outside closes it.
 
-- **General:** "Show speed and memory" puts a line of numbers at the bottom. It
-  is off unless you turn it on.
+- **General:** "Show recent searches" lists your latest searches at the top of
+  the sidebar, and is on unless you turn it off. "Show speed and memory" puts a
+  line of numbers at the bottom, and is off unless you turn it on.
 - **Viewport:** the two limits for GIFs in the grid, described under
   [GIFs in the grid](#gifs-in-the-grid).
 - **Shortcuts:** a list of the app's keys.
@@ -227,7 +228,9 @@ colour of their category and with how many pictures have them, found by their
 aliases too. The up and down arrows choose one, and Enter, Tab or a click takes
 it. Esc closes the list. With no list open, Enter leaves the bar for the grid,
 and up and down go through your past searches, which are kept in `searches.txt`
-beside the settings.
+beside the settings. A search is added to them when you leave the bar, with
+Enter or a click elsewhere, when you pick a saved one and when you click a tag
+in the sidebar. One with a mistake in it is not added.
 
 Results stay in the grid's own order, folder by folder, unless the sort picker
 or an `order:` in the search says otherwise. The button beside the picker turns
@@ -272,16 +275,25 @@ typed, so `filesize:2mb` finds 1.5 to 2.5 MB and `filesize:2.0mb` 1.95 to 2.05.
 `width`, `height`, `mpixels`, `landscape`, `portrait`, `tagcount`, `duration`,
 `stars` and `random`. Add `_asc` or `_desc` to choose the direction.
 
-### Common tags and saved searches
+### Recent searches and common tags
 
-The sidebar at the left lists the tags that the most pictures in the grid have,
+The sidebar at the left starts with your last five searches, the latest first,
+with the one on screen marked. A click runs one. While you click one tag after
+another, only where you ended up is listed. "Clear" forgets your past searches,
+those the arrow keys go through too. "Show recent searches", under General in
+the settings, hides the list.
+
+Below them it lists the tags that the most pictures in the grid have,
 by category, with how many: of the whole library, or of what a search found.
 Click a tag, or its `+`, to add it to the search, and its `−` to leave out the
 pictures that have it. "Sidebar" in the top bar hides it.
 
-"Save" keeps the current search under a name, and a click on the name runs it
-again. The `…` beside it renames it, replaces it with the current search or
-deletes it. Saved searches are kept in the library, so they move with it.
+### Saved searches
+
+The bookmark button beside the search bar opens your saved searches. "Save this
+search" keeps the current one under a name, and a click on a name runs it again.
+The `…` beside it renames it, replaces it with the current search or deletes it.
+Saved searches are kept in the library, so they move with it.
 
 To time searches over 100,000 made-up pictures with about 35 tags each:
 

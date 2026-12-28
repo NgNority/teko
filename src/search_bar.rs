@@ -1,5 +1,5 @@
 //! The row above the grid: what is searched for, with suggestions while typing,
-//! the order, and how many were found or what is wrong.
+//! the saved searches, the order, and how many were found or what is wrong.
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -11,6 +11,7 @@ use eframe::egui::{self, Event, Id, Key, Modifiers, RectAlign};
 
 use crate::history::History;
 use crate::indexer::Listing;
+use crate::saved_menu::SavedMenu;
 use crate::search::{By, Order, Problem, Vocabulary, order_terms, with_term};
 use crate::searcher::{Changes, Query, Results, Searcher};
 use crate::suggest;
@@ -18,7 +19,7 @@ use crate::suggest;
 /// The text field, so that it can be given the keys.
 const FIELD: &str = "search";
 /// What the row needs beside the text field.
-const CONTROLS: f32 = 440.0;
+const CONTROLS: f32 = 476.0;
 /// The most height of the list of suggestions.
 const LIST_HEIGHT: f32 = 340.0;
 /// What the sort picker offers, by name and by what follows `order:`.
@@ -47,8 +48,17 @@ pub enum Change {
     Found { results: Results, new: bool },
 }
 
+/// How a search came to be run, for the list of past ones.
+enum Run {
+    /// Typed, or picked from the saved ones.
+    Whole,
+    /// Made by clicking a tag while `from` was searched for.
+    Tag { from: String },
+}
+
 pub struct SearchBar {
     searcher: Searcher,
+    saved: SavedMenu,
     text: String,
     /// The text of the search last asked for, and its number.
     asked: String,
@@ -59,6 +69,9 @@ pub struct SearchBar {
     shown: u64,
     seed: u64,
     history: History,
+    /// A search that has been run, to remember once it is known that nothing is
+    /// wrong with it.
+    to_remember: Option<(String, Run)>,
     /// The listing that results are places in.
     listing: Option<Arc<Listing>>,
     problems: Vec<Problem>,
@@ -78,10 +91,12 @@ pub struct SearchBar {
 impl SearchBar {
     /// Searches the library in `file`.
     pub fn new(file: PathBuf, history: Option<PathBuf>, ctx: &egui::Context) -> Self {
+        let saved = SavedMenu::new(file.clone(), ctx);
         let ctx = ctx.clone();
         let searcher = Searcher::start(file, move || ctx.request_repaint());
         Self {
             searcher,
+            saved,
             text: String::new(),
             asked: String::new(),
             number: 0,
@@ -89,6 +104,7 @@ impl SearchBar {
             shown: 0,
             seed: seed(),
             history: History::load(history),
+            to_remember: None,
             listing: None,
             problems: Vec::new(),
             cleared: false,
@@ -109,13 +125,44 @@ impl SearchBar {
         self.searcher.vocabulary()
     }
 
+    #[cfg(test)]
+    pub fn saved_menu(&self) -> &SavedMenu {
+        &self.saved
+    }
+
     /// What is in the box.
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// Searches for `text`, afresh even if it is what was searched for.
+    /// Searches for `text`, afresh even if it is what was searched for, and
+    /// remembers it as the latest.
     pub fn put(&mut self, ctx: &egui::Context, text: String) {
+        self.replace(ctx, text);
+        self.remember_later(Run::Whole);
+    }
+
+    /// Searches for a past search, which keeps its place among them.
+    pub fn run_past(&mut self, ctx: &egui::Context, text: String) {
+        self.replace(ctx, text);
+        self.to_remember = None;
+        self.history.picked();
+    }
+
+    /// The latest searches, the latest first.
+    pub fn past(&self) -> impl Iterator<Item = &str> {
+        self.history.latest()
+    }
+
+    /// Forgets the past searches, those the arrows go through too.
+    pub fn forget_past(&mut self) {
+        self.to_remember = None;
+        self.history.clear();
+    }
+
+    fn replace(&mut self, ctx: &egui::Context, text: String) {
+        // What was run before goes first.
+        self.remember();
         self.again = true;
         self.history.reset();
         // Nothing is suggested until it is typed in.
@@ -123,6 +170,29 @@ impl SearchBar {
         self.text = text;
         self.ask(ctx);
         ctx.request_repaint();
+    }
+
+    fn remember_later(&mut self, run: Run) {
+        let text = self.text.trim();
+        self.to_remember = (!text.is_empty()).then(|| (text.to_owned(), run));
+    }
+
+    /// Adds the search that was run to the past ones, once it has been answered
+    /// and if nothing is wrong with it.
+    fn remember(&mut self) {
+        if self.answered != self.number {
+            return;
+        }
+        let Some((text, run)) = self.to_remember.take() else {
+            return;
+        };
+        if text != self.asked.trim() || !self.problems.is_empty() {
+            return;
+        }
+        match run {
+            Run::Whole => self.history.push(&text),
+            Run::Tag { from } => self.history.push_step(&text, &from),
+        }
     }
 
     /// Adds the tag `name` to the search, or leaves it out of the search.
@@ -135,7 +205,15 @@ impl SearchBar {
         let text = with_term(&self.text, name, exclude, &known);
         // Nothing to do if it was already asked for.
         if text != self.text {
-            self.put(ctx, text);
+            self.remember();
+            // A tag clicked before the last one was answered carries on from
+            // where that one did.
+            let from = match self.to_remember.take() {
+                Some((last, Run::Tag { from })) if last == self.text.trim() => from,
+                _ => self.text.trim().to_owned(),
+            };
+            self.replace(ctx, text);
+            self.remember_later(Run::Tag { from });
         }
     }
 
@@ -147,6 +225,9 @@ impl SearchBar {
 
     /// What the grid should now show, if that changed.
     pub fn update(&mut self) -> Option<Change> {
+        // Here and not where it was run, so that the sidebar's list does not
+        // move under a click.
+        self.remember();
         if std::mem::take(&mut self.cleared) {
             return Some(Change::All);
         }
@@ -158,7 +239,7 @@ impl SearchBar {
             return None;
         }
         self.answered = found.number;
-        match found.results {
+        let change = match found.results {
             Ok(results) => {
                 self.problems.clear();
                 let new = self.shown != found.number;
@@ -169,7 +250,9 @@ impl SearchBar {
                 self.problems = problems;
                 None
             }
-        }
+        };
+        self.remember();
+        change
     }
 
     /// Draws the row. `found` is how many are shown for a search, and whether
@@ -179,6 +262,9 @@ impl SearchBar {
         self.shortcuts(ui.ctx(), id);
         ui.horizontal(|ui| {
             let cursor = self.field(ui, id);
+            if let Some(saved) = self.saved.show(ui, self.text.trim()) {
+                self.put(ui.ctx(), saved);
+            }
             self.sort_picker(ui);
             self.status(ui, found, cursor);
         });
@@ -274,9 +360,8 @@ impl SearchBar {
             });
             // Searches again, for what changed since.
             self.again |= enter;
-            if self.problems.is_empty() {
-                self.history.push(&self.text);
-            }
+            self.remember_later(Run::Whole);
+            ui.ctx().request_repaint();
         }
 
         let cursor = output.text_edit.cursor_range?.primary.index.0;

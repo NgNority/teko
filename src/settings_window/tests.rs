@@ -263,6 +263,16 @@ fn the_switch_turns_the_numbers_on() {
 }
 
 #[test]
+fn recent_searches_are_listed_until_turned_off() {
+    let mut app = App::new();
+    app.open();
+    assert!(app.settings.recent_searches);
+    assert!(app.click(app.find("On").center()));
+    assert!(!app.settings.recent_searches);
+    assert!(!app.shows("On"));
+}
+
+#[test]
 fn a_frame_rate_is_taken_when_the_slider_is_let_go() {
     let mut app = App::new();
     app.open();

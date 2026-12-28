@@ -22,6 +22,7 @@ mod preview;
 mod priority;
 mod readout;
 mod saved;
+mod saved_menu;
 mod scan;
 mod search;
 mod search_bar;

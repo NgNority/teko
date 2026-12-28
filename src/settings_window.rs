@@ -221,20 +221,28 @@ fn heading(ui: &mut Ui, text: &str) {
 }
 
 fn general(ui: &mut Ui, settings: &mut Settings) -> bool {
-    row(
+    let mut changed = row(
+        ui,
+        "Show recent searches",
+        "Lists your latest searches at the top of the sidebar.",
+        SWITCH,
+        |ui| switch(ui, &mut settings.recent_searches),
+    );
+    ui.separator();
+    changed |= row(
         ui,
         "Show speed and memory",
         "Puts frame times and memory use in the bottom bar.",
         SWITCH,
-        |ui| {
-            let word = if settings.speed_and_memory {
-                "On"
-            } else {
-                "Off"
-            };
-            ui.checkbox(&mut settings.speed_and_memory, word).changed()
-        },
-    )
+        |ui| switch(ui, &mut settings.speed_and_memory),
+    );
+    changed
+}
+
+/// A box that says whether it is on. Returns whether it was clicked.
+fn switch(ui: &mut Ui, on: &mut bool) -> bool {
+    let word = if *on { "On" } else { "Off" };
+    ui.checkbox(on, word).changed()
 }
 
 fn viewport(ui: &mut Ui, settings: &mut Settings) -> bool {

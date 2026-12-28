@@ -22,8 +22,10 @@ pub struct Settings {
     pub moving_gifs: u16,
     /// Whether the panel with the selected pictures' tags is shown.
     pub details: bool,
-    /// Whether the saved searches and the list of tags are shown.
+    /// Whether the panel with past searches and the list of tags is shown.
     pub sidebar: bool,
+    /// Whether the sidebar starts with the latest searches.
+    pub recent_searches: bool,
     /// Whether frame times and memory use are shown at the bottom.
     pub speed_and_memory: bool,
 }
@@ -35,6 +37,7 @@ impl Default for Settings {
             moving_gifs: DEFAULT_MOVING,
             details: true,
             sidebar: true,
+            recent_searches: true,
             speed_and_memory: false,
         }
     }
@@ -60,11 +63,12 @@ impl Settings {
         }
         let text = format!(
             "preview_fps = {}\nmoving_gifs = {}\ndetails = {}\nsidebar = {}\n\
-             speed_and_memory = {}\n",
+             recent_searches = {}\nspeed_and_memory = {}\n",
             self.preview_fps,
             self.moving_gifs,
             u8::from(self.details),
             u8::from(self.sidebar),
+            u8::from(self.recent_searches),
             u8::from(self.speed_and_memory)
         );
         fs::write(file, text)
@@ -89,6 +93,7 @@ impl Settings {
                 }
                 "details" => settings.details = number != 0,
                 "sidebar" => settings.sidebar = number != 0,
+                "recent_searches" => settings.recent_searches = number != 0,
                 "speed_and_memory" => settings.speed_and_memory = number != 0,
                 _ => {}
             }
@@ -112,6 +117,7 @@ mod tests {
             moving_gifs: 7,
             details: false,
             sidebar: false,
+            recent_searches: false,
             speed_and_memory: true,
         };
         chosen.save(&file).unwrap();
@@ -140,7 +146,8 @@ mod tests {
         assert_eq!(settings.preview_fps, 30);
         assert_eq!(settings.moving_gifs, 7);
         assert!(!settings.details && settings.sidebar);
-        // Off until it is asked for.
+        // Off until it is asked for, and on until it is turned off.
         assert!(!settings.speed_and_memory);
+        assert!(settings.recent_searches);
     }
 }
