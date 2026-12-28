@@ -1,0 +1,156 @@
+//! The two bars that frame the window: the controls along the top, and along the
+//! bottom how many pictures there are and how large they are shown.
+
+use std::ops::RangeInclusive;
+
+use eframe::egui::{self, Align, Layout, Margin, Sense, Ui, Vec2, vec2};
+
+use crate::icons::{Icon, IconButton};
+use crate::number::grouped;
+
+/// The height of the controls in the top bar.
+const CONTROL: f32 = 28.0;
+/// In a window narrower than this the controls stand closer.
+const NARROW: f32 = 590.0;
+/// The length of the thumbnail size slider.
+const SLIDER: f32 = 120.0;
+
+/// What the top bar has at its ends.
+pub struct Top<'a> {
+    /// Whether the sidebar is to be shown, or `None` where there is none.
+    pub sidebar: Option<&'a mut bool>,
+    /// The same for the tags panel.
+    pub tags: Option<&'a mut bool>,
+    pub settings_open: bool,
+    pub may_open_settings: bool,
+}
+
+/// What was clicked at the ends of the top bar.
+#[derive(Default)]
+pub struct Clicked {
+    /// A panel was shown or hidden.
+    pub panel: bool,
+    pub settings: bool,
+}
+
+/// Draws the top bar, with `middle` between the buttons at its ends.
+pub fn top(ui: &mut Ui, top: Top, middle: impl FnOnce(&mut Ui)) -> Clicked {
+    let mut clicked = Clicked::default();
+    let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(Margin::symmetric(8, 6));
+    egui::Panel::top("bar").frame(frame).show(ui, |ui| {
+        let gap = if ui.available_width() < NARROW {
+            6.0
+        } else {
+            8.0
+        };
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.spacing_mut().interact_size.y = CONTROL;
+        let size = vec2(ui.available_width(), CONTROL);
+        // The far end first, so that a narrow window does not push it out.
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            if let Some(shown) = top.tags {
+                let name = "Show or hide the tags of the selected pictures";
+                clicked.panel |= panel_button(ui, Icon::TagsPanel, name, shown);
+            }
+            ui.add_enabled_ui(top.may_open_settings, |ui| {
+                let gear = IconButton {
+                    icon: Icon::Settings,
+                    name: "Settings",
+                    size: vec2(32.0, CONTROL),
+                    icon_size: 17.0,
+                    selected: top.settings_open,
+                    frame: true,
+                };
+                clicked.settings = gear.show(ui).clicked();
+            });
+            ui.separator();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                // What does not fit is cut off, not drawn over the buttons.
+                ui.shrink_clip_rect(ui.max_rect().expand(2.0));
+                if let Some(shown) = top.sidebar {
+                    let name = "Show or hide the sidebar";
+                    clicked.panel |= panel_button(ui, Icon::Sidebar, name, shown);
+                }
+                middle(ui);
+            });
+        });
+    });
+    clicked
+}
+
+/// A button that shows or hides a panel. Returns whether it was clicked.
+fn panel_button(ui: &mut Ui, icon: Icon, name: &'static str, shown: &mut bool) -> bool {
+    let button = IconButton {
+        icon,
+        name,
+        size: vec2(32.0, CONTROL),
+        icon_size: 16.0,
+        selected: *shown,
+        frame: true,
+    };
+    let clicked = button.show(ui).clicked();
+    *shown ^= clicked;
+    clicked
+}
+
+/// The thumbnail size, to be changed with the slider.
+pub struct Size<'a> {
+    pub cell: &'a mut f32,
+    pub sizes: RangeInclusive<f32>,
+    /// The benchmark keeps the size it started with.
+    pub locked: bool,
+}
+
+/// Draws the bottom bar: `status` at the left, the slider at the right, and the
+/// speed and memory numbers between them when they are on.
+pub fn bottom(ui: &mut Ui, status: &str, readout: Option<&str>, size: Option<Size>) {
+    egui::Panel::bottom("status").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            // The slider first, so that long words do not push it out.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(size) = size {
+                    ui.spacing_mut().slider_width = SLIDER;
+                    picture(ui, Icon::LargeCell, 15.0);
+                    let slider = egui::Slider::new(size.cell, size.sizes).show_value(false);
+                    ui.add_enabled(!size.locked, slider)
+                        .on_hover_text("Thumbnail size");
+                    picture(ui, Icon::SmallCells, 13.0);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.shrink_clip_rect(ui.max_rect().expand(2.0));
+                    ui.add(egui::Label::new(status).truncate());
+                    if let Some(readout) = readout {
+                        ui.add_space(8.0);
+                        let readout = egui::RichText::new(readout).monospace();
+                        ui.add(egui::Label::new(readout).truncate());
+                    }
+                });
+            });
+        });
+    });
+}
+
+/// An icon that is only there to be looked at.
+fn picture(ui: &mut Ui, icon: Icon, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    icon.paint(ui.painter(), rect, size, ui.visuals().text_color());
+}
+
+/// How many pictures the library has, how many are selected and what is still
+/// being done with them.
+pub fn status(pictures: usize, selected: usize, progress: Option<String>) -> String {
+    let mut status = match pictures {
+        1 => "1 picture".to_owned(),
+        count => format!("{} pictures", grouped(count)),
+    };
+    if selected > 0 {
+        status += &format!(", {} selected", grouped(selected));
+    }
+    if let Some(progress) = progress {
+        status += &format!(", {progress}");
+    }
+    status
+}
+
+#[cfg(test)]
+mod tests;

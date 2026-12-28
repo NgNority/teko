@@ -16,7 +16,7 @@ folder, sorted by name. Folders given on the command line are added to it.
 
 ## Settings
 
-The gear at the right of the top bar, or Cmd or Ctrl+`,`, opens the settings in
+The gear near the right end of the top bar, or Cmd or Ctrl+`,`, opens the settings in
 a window over the grid. Each change is in use at once. The cross, Esc or a click
 outside closes it. It opens on Library the first time, and after that on the
 section you last looked at.
@@ -37,6 +37,17 @@ They are kept in `booru-manager/settings.txt` inside:
 - Linux: `$XDG_CONFIG_HOME`, or `~/.config`
 - Windows: `%APPDATA%`
 
+## The two bars
+
+Along the top, from the left: the button that shows or hides the sidebar, the
+search box with the number of results at its right end, the bookmark button for
+[saved searches](#saved-searches), the sort picker and its direction, the gear
+for the settings, and the button that shows or hides the tags panel.
+
+Along the bottom: how many pictures the library has, how many are selected and
+what is still being done with them, such as "adding 120 of 3,000", and at the
+right the slider for the size of the thumbnails.
+
 ## Folders
 
 Add a folder with "Add folder…", under Library in the settings, by dropping it
@@ -46,7 +57,7 @@ marked hidden), the Windows recycle bin and Mac Photos libraries are left out.
 Your files are never changed or written over.
 
 The pictures appear as soon as the folder has been listed. Recording them in the
-library then goes on in the background, with its progress in the top bar.
+library then goes on in the background, with its progress in the bottom bar.
 
 At each start, and on "Check for changes", the app looks for new, changed, moved
 and removed files. A file whose size and date are unchanged is not read again.
@@ -108,7 +119,8 @@ their own speed.
 ### Tagging
 
 The panel at the right shows the tags, rating, stars and favorite of the selected
-pictures, or of the one shown large. "Tags" in the top bar hides it. What you do
+pictures, or of the one shown large. The button at the right end of the top bar
+hides it. What you do
 there applies to all of them at once, and one undo takes it back.
 
 From the top, it has the file name or the number of pictures, with the undo and
@@ -190,7 +202,7 @@ in `booru-manager/thumbnails` inside:
 
 It can be deleted at any time, and is then made again.
 
-With "Show speed and memory" on, the line at the bottom shows the frame rate,
+With "Show speed and memory" on, the bottom bar also shows the frame rate,
 the average and worst frame time and CPU time per frame, the memory the app is
 using, the memory in textures and how many GIFs are moving. While only GIFs move,
 the window redraws no more often than they change, and the waits between their
@@ -261,16 +273,16 @@ chose. Pictures without tags or a rating get no file.
 
 ## Search
 
-Type in the bar above the grid, which `/` or Cmd or Ctrl+F goes to. The grid
-follows as you type, with the number of results beside the bar, or what is wrong
-with the search.
+Type in the box in the top bar, which `/` or Cmd or Ctrl+F goes to. The grid
+follows as you type, with the number of results at the right end of the box.
+What is wrong with a search is said under the box, which is outlined in red.
 
 While you type a word, tags and filters that fit it are listed, tags in the
 colour of their category and with how many pictures have them, found by their
 aliases too. The up and down arrows choose one, and Enter, Tab or a click takes
-it. Esc closes the list. With no list open, Enter leaves the bar for the grid,
+it. Esc closes the list. With no list open, Enter leaves the box for the grid,
 and up and down go through your past searches, which are kept in `searches.txt`
-beside the settings. A search is added to them when you leave the bar, with
+beside the settings. A search is added to them when you leave the box, with
 Enter or a click elsewhere, when you pick a saved one and when you click a tag
 in the sidebar. One with a mistake in it is not added.
 
@@ -279,7 +291,7 @@ or an `order:` in the search says otherwise. The button beside the picker turns
 the order round.
 
 A picture that stops matching, because its tags changed, stays in the results
-until you press Enter in the bar to search again.
+until you press Enter in the box to search again.
 
 The syntax is Danbooru's.
 
@@ -329,12 +341,12 @@ Below them it lists the tags that the most pictures in the grid have,
 by category, with how many: of the whole library, or of what a search found.
 Click a tag, or its `+`, to add it to the search, and its `−` to leave out the
 pictures that have it. A right click on a tag offers both, and "Edit this tag…",
-and so does a right click on a tag in the panel at the right. "Sidebar" in the
-top bar hides the sidebar.
+and so does a right click on a tag in the panel at the right. The button at the
+left end of the top bar hides the sidebar.
 
 ### Saved searches
 
-The bookmark button beside the search bar opens your saved searches. "Save this
+The bookmark button beside the search box opens your saved searches. "Save this
 search" keeps the current one under a name, and a click on a name runs it again.
 The `…` beside it renames it, replaces it with the current search or deletes it.
 Saved searches are kept in the library, so they move with it.

@@ -1,5 +1,6 @@
-//! The row above the grid: what is searched for, with suggestions while typing,
-//! the saved searches, the order, and how many were found or what is wrong.
+//! The search in the top bar: a box for what is searched for, with suggestions
+//! while typing and how many were found, then the saved searches and the order.
+//! What is wrong with a search is said under the box.
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -7,10 +8,15 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::text::{CCursor, CCursorRange, CharIndex};
-use eframe::egui::{self, Event, Id, Key, Modifiers, RectAlign};
+use eframe::egui::{
+    self, Align, Event, Id, IdSalt, Key, Layout, Margin, Modifiers, Rect, RectAlign, Stroke,
+    StrokeKind, Vec2, vec2,
+};
 
 use crate::history::History;
+use crate::icons::{Icon, IconButton};
 use crate::indexer::Listing;
+use crate::number::grouped;
 use crate::saved_menu::SavedMenu;
 use crate::search::{By, Order, Problem, Vocabulary, order_terms, with_term};
 use crate::searcher::{Changes, Query, Results, Searcher};
@@ -18,8 +24,13 @@ use crate::suggest;
 
 /// The text field, so that it can be given the keys.
 const FIELD: &str = "search";
-/// What the row needs beside the text field.
-const CONTROLS: f32 = 476.0;
+/// With less room than this for the box and what follows it, the sort picker
+/// is made narrower.
+const NARROW: f32 = 440.0;
+/// A box narrower than this gives only the number of results.
+const SHORT: f32 = 240.0;
+/// A box at least this wide has room to say that Enter searches again.
+const LONG: f32 = 360.0;
 /// The most height of the list of suggestions.
 const LIST_HEIGHT: f32 = 340.0;
 /// What the sort picker offers, by name and by what follows `order:`.
@@ -81,6 +92,9 @@ pub struct SearchBar {
     again: bool,
     /// The list of suggestions is open, and has the arrow keys.
     open: bool,
+    /// The word being typed, as bytes of the text, while suggestions are shown
+    /// for it.
+    typing: Option<Range<usize>>,
     /// A search gone back to, for which nothing is suggested until it is
     /// changed: the arrows are still going through past searches.
     recalled: Option<String>,
@@ -110,6 +124,7 @@ impl SearchBar {
             cleared: false,
             again: false,
             open: false,
+            typing: None,
             recalled: None,
             suggested: Default::default(),
         }
@@ -255,19 +270,26 @@ impl SearchBar {
         change
     }
 
-    /// Draws the row. `found` is how many are shown for a search, and whether
-    /// searching again would show something else.
+    /// Draws the box and the buttons after it, across the room there is.
+    /// `found` is how many are shown for a search, and whether searching again
+    /// would show something else.
     pub fn show(&mut self, ui: &mut egui::Ui, found: Option<(usize, bool)>) {
         let id = Id::unique(FIELD);
         self.shortcuts(ui.ctx(), id);
-        ui.horizontal(|ui| {
-            let cursor = self.field(ui, id);
+        let narrow = ui.available_width() < NARROW;
+        let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
+        // From the far end, so that the box has what the buttons leave.
+        let field = ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            self.sort_picker(ui, narrow);
             if let Some(saved) = self.saved.show(ui, self.text.trim()) {
                 self.put(ui.ctx(), saved);
             }
-            self.sort_picker(ui);
-            self.status(ui, found, cursor);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                self.field(ui, id, found)
+            })
+            .inner
         });
+        self.note(ui, field.inner, found);
         self.ask(ui.ctx());
     }
 
@@ -291,9 +313,9 @@ impl SearchBar {
         }
     }
 
-    /// The text field and its suggestions. Returns the word being typed, as
-    /// bytes of the text, while suggestions are shown for it.
-    fn field(&mut self, ui: &mut egui::Ui, id: Id) -> Option<Range<usize>> {
+    /// The text field and its suggestions, with the number of results at its
+    /// right end. Returns where it is.
+    fn field(&mut self, ui: &mut egui::Ui, id: Id, found: Option<(usize, bool)>) -> Rect {
         if !self.open && ui.memory(|memory| memory.has_focus(id)) {
             let (up, down) = ui.input_mut(|input| {
                 (
@@ -315,13 +337,22 @@ impl SearchBar {
             }
         }
 
+        let width = ui.available_width();
+        let count = self.count(found, width);
         let vocabulary = self.searcher.vocabulary();
         let (recalled, suggested) = (&self.recalled, &mut self.suggested);
-        let width = (ui.available_width() - CONTROLS).max(160.0);
+        let magnifier = IdSalt::new("search magnifier");
         let dark = ui.visuals().dark_mode;
-        let edit = egui::TextEdit::singleline(&mut self.text)
+        let mut edit = egui::TextEdit::singleline(&mut self.text)
             .hint_text("Search tags and filters  ( / )")
+            .prefix(egui::Atom::custom(magnifier, Vec2::splat(14.0)))
+            .margin(Margin::symmetric(10, 4))
+            .min_size(vec2(0.0, ui.spacing().interact_size.y))
+            .align(egui::Align2::LEFT_CENTER)
             .desired_width(width);
+        if let Some(count) = count {
+            edit = edit.suffix(count);
+        }
         let output = egui::CompletionPopup::new(id)
             .align(RectAlign::BOTTOM_START)
             .max_height(LIST_HEIGHT)
@@ -343,6 +374,10 @@ impl SearchBar {
                 suggested.2.clone()
             });
         self.open = output.is_open;
+        if let Some(rect) = output.text_edit.response.rect(magnifier) {
+            let colour = ui.visuals().weak_text_color();
+            Icon::Search.paint(ui.painter(), rect, rect.width(), colour);
+        }
         let response = &output.text_edit.response.response;
 
         if response.changed() || output.accepted.is_some() {
@@ -364,15 +399,26 @@ impl SearchBar {
             ui.ctx().request_repaint();
         }
 
-        let cursor = output.text_edit.cursor_range?.primary.index.0;
-        let end = byte_of(&self.text, cursor);
-        let start = self.text[..end]
-            .rfind(char::is_whitespace)
-            .map_or(0, |space| space + 1);
-        self.open.then_some(start..end)
+        let cursor = output.text_edit.cursor_range;
+        self.typing = cursor.filter(|_| self.open).map(|cursor| {
+            let end = byte_of(&self.text, cursor.primary.index.0);
+            let start = self.text[..end]
+                .rfind(char::is_whitespace)
+                .map_or(0, |space| space + 1);
+            start..end
+        });
+        let rect = response.rect;
+        if !self.wrong().is_empty() {
+            let stroke = Stroke::new(1.0, ui.visuals().error_fg_color);
+            let corner = ui.visuals().widgets.inactive.corner_radius;
+            ui.painter()
+                .rect_stroke(rect, corner, stroke, StrokeKind::Inside);
+        }
+        rect
     }
 
-    fn sort_picker(&mut self, ui: &mut egui::Ui) {
+    /// The direction of the order and then the picker, from right to left.
+    fn sort_picker(&mut self, ui: &mut egui::Ui, narrow: bool) {
         let term = order_terms(&self.text).pop();
         let typed = term.map(|term| self.text[term]["order:".len()..].to_lowercase());
         let typed = typed.as_deref().unwrap_or_default();
@@ -383,9 +429,33 @@ impl SearchBar {
         };
 
         let mut pick = None;
+        let turnable = order.filter(|order| order.by != By::Random);
+        let arrow = if turnable.is_some_and(|order| !order.descending) {
+            Icon::Up
+        } else {
+            Icon::Down
+        };
+        let turn = ui.add_enabled_ui(turnable.is_some(), |ui| {
+            let button = IconButton {
+                icon: arrow,
+                name: "Turn the order round",
+                size: vec2(32.0, ui.spacing().interact_size.y),
+                icon_size: 14.0,
+                selected: false,
+                frame: true,
+            };
+            button.show(ui)
+        });
+        if turn.inner.clicked()
+            && let Some((order, (_, value))) = turnable.zip(chosen)
+        {
+            pick = Some(Some(turned(value, order)));
+        }
+
         egui::ComboBox::from_id_salt("order")
-            .width(110.0)
+            .width(if narrow { 80.0 } else { 110.0 })
             .height(LIST_HEIGHT)
+            .wrap_mode(egui::TextWrapMode::Truncate)
             .selected_text(chosen.map_or(FOLDER_ORDER, |(label, _)| label))
             .show_ui(ui, |ui| {
                 if ui
@@ -407,67 +477,81 @@ impl SearchBar {
                 }
             });
 
-        let turnable = order.filter(|order| order.by != By::Random);
-        let arrow = if turnable.is_some_and(|order| !order.descending) {
-            "⬆"
-        } else {
-            "⬇"
-        };
-        let turn = ui
-            .add_enabled(turnable.is_some(), egui::Button::new(arrow))
-            .on_hover_text("Turn the order round");
-        if turn.clicked()
-            && let Some((order, (_, value))) = turnable.zip(chosen)
-        {
-            pick = Some(Some(turned(value, order)));
-        }
-
         if let Some(value) = pick {
             self.text = with_order(&self.text, value.as_deref());
             self.recalled = Some(self.text.clone());
         }
     }
 
-    /// How many were found, or what is wrong.
-    fn status(
-        &self,
-        ui: &mut egui::Ui,
-        found: Option<(usize, bool)>,
-        typing: Option<Range<usize>>,
-    ) {
-        if let Some(error) = self.searcher.failed() {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-            return;
-        }
+    /// What is wrong with the search. The word being typed is not wrong yet
+    /// while it has suggestions.
+    fn wrong(&self) -> Vec<&str> {
         if self.asked.trim().is_empty() {
-            return;
+            return Vec::new();
         }
-        // The word being typed is not wrong yet while it has suggestions.
-        let wrong: Vec<&str> = self
-            .problems
+        self.problems
             .iter()
             .filter(|problem| {
-                typing.as_ref().is_none_or(|word| {
+                self.typing.as_ref().is_none_or(|word| {
                     problem.span.end <= word.start || problem.span.start >= word.end
                 })
             })
             .map(|problem| problem.message.as_str())
-            .collect();
-        if let Some(first) = wrong.first() {
-            let text = egui::RichText::new(*first).color(ui.visuals().error_fg_color);
-            ui.add(egui::Label::new(text).truncate())
-                .on_hover_text(wrong.join("\n"));
-        } else if let Some((count, stale)) = found {
-            ui.label(match count {
-                1 => "1 result".to_owned(),
-                count => format!("{count} results"),
-            });
-            if stale {
-                ui.weak("Enter to search again");
-            }
-        } else if self.answered != self.number {
-            ui.weak("Searching…");
+            .collect()
+    }
+
+    /// What the box, `width` wide, says at its right end.
+    fn count(&self, found: Option<(usize, bool)>, width: f32) -> Option<String> {
+        if self.searcher.failed().is_some()
+            || self.asked.trim().is_empty()
+            || !self.wrong().is_empty()
+        {
+            return None;
         }
+        let Some((count, stale)) = found else {
+            return (self.answered != self.number).then(|| "Searching…".to_owned());
+        };
+        let mut text = match count {
+            count if width < SHORT => grouped(count),
+            1 => "1 result".to_owned(),
+            count => format!("{} results", grouped(count)),
+        };
+        if stale && width >= LONG {
+            text += ", Enter to search again";
+        }
+        Some(text)
+    }
+
+    /// Says under the box what is wrong, over the grid so that nothing moves.
+    fn note(&self, ui: &egui::Ui, field: Rect, found: Option<(usize, bool)>) {
+        let error = self.searcher.failed();
+        let wrong: Vec<&str> = error
+            .as_deref()
+            .map_or_else(|| self.wrong(), |error| vec![error]);
+        let stale = found.is_some_and(|(_, stale)| stale) && field.width() < LONG;
+        let (lines, colour) = if !wrong.is_empty() {
+            (wrong, ui.visuals().error_fg_color)
+        } else if stale && !self.asked.trim().is_empty() {
+            (
+                vec!["Enter to search again"],
+                ui.visuals().weak_text_color(),
+            )
+        } else {
+            return;
+        };
+        let room = ui.ctx().content_rect().width() - field.left() - 24.0;
+        egui::Area::new(Id::unique("search note"))
+            .fixed_pos(field.left_bottom() + vec2(0.0, 8.0))
+            .interactable(false)
+            .fade_in(false)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(field.width().max(280.0).min(room));
+                    for line in lines {
+                        ui.add(egui::Label::new(egui::RichText::new(line).color(colour)).wrap());
+                    }
+                });
+            });
     }
 
     /// Asks for a new search if the text changed.

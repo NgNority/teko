@@ -12,6 +12,7 @@ use eframe::egui;
 use crate::dialog;
 use crate::indexer::{Activity, FolderStatus, Indexer, Listing, Status};
 use crate::library::FolderId;
+use crate::number::grouped;
 use crate::searcher::Changes;
 use crate::transfer::Transfer;
 
@@ -116,9 +117,11 @@ impl Folders {
         match self.status.activity {
             Activity::Idle => None,
             Activity::Looking { found: 0 } => Some("checking the folders".to_owned()),
-            Activity::Looking { found } => Some(format!("checking the folders, {found} found")),
+            Activity::Looking { found } => {
+                Some(format!("checking the folders, {} found", grouped(found)))
+            }
             Activity::Adding { done, total } => {
-                Some(format!("adding {done} of {total} to the library"))
+                Some(format!("adding {} of {}", grouped(done), grouped(total)))
             }
         }
     }

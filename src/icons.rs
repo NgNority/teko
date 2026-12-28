@@ -15,7 +15,7 @@ const LINE: f32 = 1.4;
 /// The straight pieces that a quarter of a circle is drawn with.
 const QUARTER: usize = 6;
 
-// Most are for the panels and bars that are still to come.
+// Some are for the view of one picture, which is still to come.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -26,6 +26,14 @@ pub enum Icon {
     /// Shows or hides the panel at the right.
     TagsPanel,
     Bookmark,
+    /// Stands in front of the search box.
+    Search,
+    /// The direction of the order: rising or falling.
+    Up,
+    Down,
+    /// The ends of the thumbnail size slider.
+    SmallCells,
+    LargeCell,
     Undo,
     Redo,
     Back,
@@ -80,6 +88,28 @@ impl Icon {
                 ];
                 let points = points.iter().map(|&(x, y)| at(x, y)).collect();
                 painter.add(Shape::closed_line(points, stroke));
+            }
+            Self::Search => {
+                painter.circle_stroke(at(7.0, 7.0), 4.3 * scale, stroke);
+                line(&[(10.3, 10.3), (14.0, 14.0)]);
+            }
+            Self::Up | Self::Down => {
+                // Down is up upside down.
+                let turn = |y: f32| if self == Self::Up { y } else { GRID - y };
+                line(&[(8.0, turn(13.5)), (8.0, turn(2.5))]);
+                line(&[(4.0, turn(6.5)), (8.0, turn(2.5)), (12.0, turn(6.5))]);
+            }
+            Self::SmallCells => {
+                for x in [2.0, 6.5, 11.0] {
+                    for y in [2.0, 6.5, 11.0] {
+                        let cell = Rect::from_min_max(at(x, y), at(x + 3.0, y + 3.0));
+                        painter.rect_stroke(cell, 0.0, stroke, StrokeKind::Middle);
+                    }
+                }
+            }
+            Self::LargeCell => {
+                let cell = Rect::from_min_max(at(2.0, 2.0), at(14.0, 14.0));
+                painter.rect_stroke(cell, 1.5 * scale, stroke, StrokeKind::Middle);
             }
             Self::Undo | Self::Redo => {
                 // Redo is undo in a mirror.
@@ -162,6 +192,11 @@ mod tests {
             Icon::Sidebar,
             Icon::TagsPanel,
             Icon::Bookmark,
+            Icon::Search,
+            Icon::Up,
+            Icon::Down,
+            Icon::SmallCells,
+            Icon::LargeCell,
             Icon::Undo,
             Icon::Redo,
             Icon::Back,

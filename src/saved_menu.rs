@@ -60,8 +60,8 @@ impl SavedMenu {
         let button = IconButton {
             icon: Icon::Bookmark,
             name: "Saved searches",
-            size: vec2(28.0, ui.spacing().interact_size.y),
-            icon_size: 14.0,
+            size: vec2(32.0, ui.spacing().interact_size.y),
+            icon_size: 15.0,
             selected: self.open,
             frame: true,
         };

@@ -232,3 +232,27 @@ fn the_order_is_written_into_the_search() {
         assert!(Order::parse(value).is_ok(), "{value}");
     }
 }
+
+#[test]
+fn the_box_says_how_many_were_found() {
+    let mut window = Window::new("bar-count");
+    let ctx = window.ctx.clone();
+    assert_eq!(window.bar.count(None, 800.0), None);
+    window.bar.put(&ctx, "dog".to_owned());
+    window.shows(&["b.png"]);
+    let says = |window: &Window, count, stale, width| window.bar.count(Some((count, stale)), width);
+    assert_eq!(says(&window, 1, false, 800.0).as_deref(), Some("1 result"));
+    assert_eq!(
+        says(&window, 12_000, true, 800.0).as_deref(),
+        Some("12,000 results, Enter to search again")
+    );
+    // A narrow box has room for the number only.
+    assert_eq!(
+        says(&window, 12_000, true, 200.0).as_deref(),
+        Some("12,000")
+    );
+    // Nor is there a number beside a mistake.
+    window.bar.put(&ctx, "no_such_tag".to_owned());
+    window.until(|window| !window.bar.wrong().is_empty());
+    assert_eq!(says(&window, 1, false, 800.0), None);
+}

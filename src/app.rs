@@ -1,21 +1,23 @@
-//! The window contents: a top bar, and the grid or one file shown large.
+//! The window contents: a bar at the top and one at the bottom, and between
+//! them the grid or one file shown large.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Layout};
+use eframe::egui;
 
+use crate::bars::{self, Size, Top};
 use crate::bench::{Bench, Setup, Step};
 use crate::cache::Cache;
 use crate::folders::Folders;
 use crate::grid::{CELL_SIZES, Grid};
 use crate::history::History;
-use crate::icons::{Icon, IconButton};
 use crate::indexer::Listing;
 use crate::library::Library;
 use crate::memory;
+use crate::number::grouped;
 use crate::picture_menu::{Around, Chosen, PictureMenu};
 use crate::preview::is_gif;
 use crate::readout::Readout;
@@ -320,6 +322,32 @@ impl BooruManager {
         ctx.request_repaint();
     }
 
+    /// What the bottom bar says of the pictures.
+    fn status(&self) -> String {
+        let (files, thumbnails) = match &self.folder {
+            Folder::Failed(_) => return String::new(),
+            Folder::Opening => return "Opening the library…".to_owned(),
+            Folder::Scanning(scan) => return format!("Scanning… {} found", grouped(scan.found())),
+            Folder::Listed(files, thumbnails) => (files, thumbnails),
+        };
+        let (progress, previews) = (thumbnails.progress(), thumbnails.previews());
+        let of =
+            |ready, total, what| format!("{} of {} {what} ready", grouped(ready), grouped(total));
+        let busy = self
+            .folders
+            .as_ref()
+            .and_then(Folders::activity)
+            .or_else(|| {
+                (progress.ready() < progress.total)
+                    .then(|| of(progress.ready(), progress.total, "thumbnails"))
+            })
+            .or_else(|| {
+                (previews.ready() < previews.total)
+                    .then(|| of(previews.ready(), previews.total, "GIF previews"))
+            });
+        bars::status(files.len(), self.selection.len(), busy)
+    }
+
     /// Past searches and the common tags, beside the grid.
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         if let (Some(sidebar), Some(search)) = (&mut self.sidebar, &mut self.search)
@@ -584,6 +612,8 @@ impl eframe::App for BooruManager {
         }
 
         let textures = texture_bytes(ui.ctx());
+        // Asked before the last frame of the benchmark ends it.
+        let benchmarking = self.bench.is_some();
         self.run_bench(ui.ctx(), frame, now, timing, textures);
 
         // A copy, so that the settings can change while it is in use.
@@ -631,103 +661,43 @@ impl eframe::App for BooruManager {
                 .viewer
                 .as_mut()
                 .is_some_and(|viewer| viewer.keys(ui.ctx()));
-        egui::Panel::top("bar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                // At the far end first, so that a narrow window does not push
-                // it out.
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_enabled_ui(may_open, |ui| {
-                        let gear = IconButton {
-                            icon: Icon::Settings,
-                            name: "Settings",
-                            size: egui::vec2(24.0, ui.spacing().interact_size.y),
-                            icon_size: 15.0,
-                            selected: self.settings_window.is_open(),
-                            frame: true,
-                        };
-                        if gear.show(ui).clicked() {
-                            self.settings_window.open(ui.ctx());
-                        }
-                    });
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        // What does not fit is cut off, not drawn over the
-                        // gear.
-                        ui.shrink_clip_rect(ui.max_rect().expand(2.0));
-                        if self.sidebar.is_some() && self.viewer.is_none() {
-                            let shown = ui.toggle_value(&mut self.settings.sidebar, "Sidebar");
-                            chosen |= shown.changed();
-                        }
-                        if self.tagging.is_some() {
-                            let shown = ui.toggle_value(&mut self.settings.details, "Tags");
-                            chosen |= shown.changed();
-                            ui.separator();
-                        }
-                        if let Some(viewer) = &mut self.viewer {
-                            close |= viewer.bar(ui);
-                            return;
-                        }
-                        // The benchmark keeps the size it started with.
-                        let slider =
-                            egui::Slider::new(&mut self.grid.cell, CELL_SIZES).show_value(false);
-                        ui.add_enabled(self.bench.is_none(), slider);
-                        ui.label("Size");
-                        ui.separator();
-                        let status = match &self.folder {
-                            Folder::Failed(_) => String::new(),
-                            Folder::Opening => "Opening the library…".to_owned(),
-                            Folder::Scanning(scan) => format!("Scanning… {} found", scan.found()),
-                            Folder::Listed(files, thumbnails) => {
-                                let files = match files.len() {
-                                    1 => "1 file".to_owned(),
-                                    count => format!("{count} files"),
-                                };
-                                let (progress, previews) =
-                                    (thumbnails.progress(), thumbnails.previews());
-                                let activity = self.folders.as_ref().and_then(Folders::activity);
-                                if let Some(activity) = activity {
-                                    format!("{files}, {activity}")
-                                } else if progress.ready() < progress.total {
-                                    format!(
-                                        "{files}, {} of {} thumbnails ready",
-                                        progress.ready(),
-                                        progress.total
-                                    )
-                                } else if previews.ready() < previews.total {
-                                    format!(
-                                        "{files}, {} of {} GIF previews ready",
-                                        previews.ready(),
-                                        previews.total
-                                    )
-                                } else {
-                                    files
-                                }
-                            }
-                        };
-                        ui.label(status);
-                        if self.selection.len() > 0 {
-                            ui.label(format!("{} selected", self.selection.len()));
-                        }
-                        ui.add(egui::Label::new(path.to_string()).truncate());
-                    });
-                });
+        // Before the bar, so that an export or import window takes the keys
+        // from the search box too.
+        if let Some(folders) = &mut self.folders {
+            folders.transfer(ui.ctx(), frame);
+        }
+        // The benchmark has nothing for the top bar, and its grid stays the
+        // size it was when the only bar was at the top.
+        if !benchmarking {
+            let listed = matches!(self.folder, Folder::Listed(..));
+            let sidebar = self.sidebar.is_some() && self.viewer.is_none();
+            let top = Top {
+                sidebar: sidebar.then_some(&mut self.settings.sidebar),
+                tags: self.tagging.is_some().then_some(&mut self.settings.details),
+                settings_open: self.settings_window.is_open(),
+                may_open_settings: may_open,
+            };
+            let clicked = bars::top(ui, top, |ui| {
+                if let Some(viewer) = &mut self.viewer {
+                    close |= viewer.bar(ui);
+                } else if let Some(search) = &mut self.search
+                    && listed
+                {
+                    let found = self.found.as_ref();
+                    search.show(ui, found.map(|found| (found.files.len(), found.stale)));
+                }
             });
-        });
+            chosen |= clicked.panel;
+            if clicked.settings {
+                self.settings_window.open(ui.ctx());
+            }
+        }
 
         if let Some(folders) = &mut self.folders {
             folders.notices(ui);
-            folders.transfer(ui.ctx(), frame);
         }
         if let Some(tag_files) = &mut self.tag_files {
             tag_files.bar(ui);
-        }
-        if let Some(search) = &mut self.search
-            && self.viewer.is_none()
-            && matches!(self.folder, Folder::Listed(..))
-        {
-            let found = self.found.as_ref();
-            egui::Panel::top("search").show(ui, |ui| {
-                search.show(ui, found.map(|found| (found.files.len(), found.stale)));
-            });
         }
 
         if chosen {
@@ -737,12 +707,20 @@ impl eframe::App for BooruManager {
             self.close_viewer(ui.ctx());
         }
 
-        if self.settings.speed_and_memory {
-            egui::Panel::bottom("readout").show(ui, |ui| {
-                let text = self.readout.text(now, textures, self.moving);
-                ui.add(egui::Label::new(egui::RichText::new(text).monospace()).truncate());
-            });
+        let mut status = self.status();
+        if self.path.is_some() {
+            status = format!("{status}   {path}");
         }
+        let readout = self
+            .settings
+            .speed_and_memory
+            .then(|| self.readout.text(now, textures, self.moving));
+        let size = self.viewer.is_none().then(|| Size {
+            cell: &mut self.grid.cell,
+            sizes: CELL_SIZES,
+            locked: self.bench.is_some(),
+        });
+        bars::bottom(ui, &status, readout, size);
 
         self.sidebar(ui);
         self.details(ui);
