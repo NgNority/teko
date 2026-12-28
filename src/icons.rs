@@ -122,6 +122,12 @@ pub struct IconButton {
 
 impl IconButton {
     pub fn show(self, ui: &mut Ui) -> Response {
+        let name = self.name;
+        self.show_hovering(ui, name)
+    }
+
+    /// The same, with `hover` said on pointing at it instead of the name.
+    pub fn show_hovering(self, ui: &mut Ui, hover: &str) -> Response {
         let button = egui::Button::new("")
             .min_size(self.size)
             .selected(self.selected)
@@ -136,7 +142,7 @@ impl IconButton {
             self.icon
                 .paint(ui.painter(), response.rect, self.icon_size, colour);
         }
-        response.on_hover_text(self.name)
+        response.on_hover_text(hover)
     }
 }
 

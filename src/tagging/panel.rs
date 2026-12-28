@@ -4,26 +4,44 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, Event, Id, Key, Modifiers, RectAlign, RichText};
+use eframe::egui::text::LayoutJob;
+use eframe::egui::{
+    self, Align, Color32, Event, Id, Key, Layout, Margin, Modifiers, RectAlign, RichText, vec2,
+};
 
+use crate::icons::{Icon, IconButton};
 use crate::library::{Category, Rating, TagId};
 use crate::search::Vocabulary;
 use crate::selection::Selection;
 use crate::suggest::{self, colour};
 
-use super::change::{CATEGORIES, Change, Summary, rating_name};
+use super::change::{CATEGORIES, Change, Summary};
 use super::manager::Manager;
 use super::typed::{self, Wanted};
 use super::worker::{Files, Request, Worker};
 
 const WIDTH: f32 = 260.0;
 const WIDTHS: std::ops::RangeInclusive<f32> = 200.0..=480.0;
+/// The space between the panel's edges and what is in it.
+const MARGIN: i8 = 10;
+/// The height of the panel's top row, and of the rows for stars and favourite.
+const ROW: f32 = 26.0;
+/// The room kept at the right of the list of tags for its scroll bar, so that
+/// it does not cover the buttons there.
+const SCROLL_BAR: f32 = 8.0;
+/// The most lines of what was just done.
+const MESSAGE_ROWS: usize = 3;
+/// Below this height of the panel, what was just done gets one line only.
+const SHORT: f32 = 360.0;
+/// The least height of the list of tags. In a window too short for that, the
+/// panel scrolls as a whole.
+const TAGS_HEIGHT: f32 = 96.0;
 /// The keys that rate, in the order of the ratings.
-const RATINGS: [(Key, Rating, &str); 4] = [
-    (Key::G, Rating::General, "G"),
-    (Key::S, Rating::Sensitive, "S"),
-    (Key::Q, Rating::Questionable, "Q"),
-    (Key::E, Rating::Explicit, "E"),
+const RATINGS: [(Key, Rating, &str, &str); 4] = [
+    (Key::G, Rating::General, "General", "G"),
+    (Key::S, Rating::Sensitive, "Sensitive", "S"),
+    (Key::Q, Rating::Questionable, "Questionable", "Q"),
+    (Key::E, Rating::Explicit, "Explicit", "E"),
 ];
 /// Pressed with Cmd, or Ctrl, to give that many stars.
 const STARS: [Key; 5] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
@@ -238,7 +256,7 @@ impl Panel {
                 _ => {
                     if let Some(stars) = STARS.iter().position(|&star| star == key) {
                         self.apply(Change::Stars(stars as u8 + 1), targets);
-                    } else if let Some(&(_, rating, _)) =
+                    } else if let Some(&(_, rating, ..)) =
                         RATINGS.iter().find(|&&(rating, ..)| rating == key)
                     {
                         self.apply(Change::Rating(rating), targets);
@@ -306,114 +324,151 @@ impl Panel {
             (news.undoes.clone(), news.redoes.clone())
         };
 
-        let width = egui::Panel::right("details")
+        let frame =
+            egui::Frame::side_top_panel(ui.style()).inner_margin(Margin::symmetric(MARGIN, 4));
+        egui::Panel::right("details")
             .resizable(true)
             .default_size(WIDTH)
-            .size_range(WIDTHS);
-        width.show(ui, |ui| {
-            self.history(ui, targets, undoes, redoes);
-            ui.separator();
-            self.details(ui, targets, vocabulary);
-            ui.take_available_space();
-        });
+            .size_range(WIDTHS)
+            .frame(frame)
+            .show(ui, |ui| {
+                self.header(ui, targets, undoes, redoes);
+                ui.separator();
+                self.footer(ui, targets);
+                egui::ScrollArea::vertical()
+                    .id_salt("details")
+                    .auto_shrink(false)
+                    .show(ui, |ui| self.details(ui, targets, vocabulary));
+            });
         go
     }
 
-    /// Undo, redo, the way on to the next untagged picture, and what was just
-    /// done.
-    fn history(
+    /// The file name or number of pictures, with undo and redo beside it.
+    fn header(
         &mut self,
         ui: &mut egui::Ui,
         targets: Targets,
         undoes: Option<String>,
         redoes: Option<String>,
     ) {
-        ui.horizontal(|ui| {
-            let undo = ui.add_enabled(undoes.is_some(), egui::Button::new("Undo"));
-            if let Some(what) = undoes
-                && undo.on_hover_text(format!("{what} (Cmd/Ctrl+Z)")).clicked()
-            {
-                self.worker.ask(Request::Undo);
-            }
-            let redo = ui.add_enabled(redoes.is_some(), egui::Button::new("Redo"));
-            if let Some(what) = redoes
-                && redo
-                    .on_hover_text(format!("{what} (Cmd/Ctrl+Shift+Z)"))
-                    .clicked()
-            {
+        let size = vec2(ui.available_width(), ROW);
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let redo = history_button(ui, Icon::Redo, "Redo", redoes, "Cmd/Ctrl+Shift+Z");
+            if redo {
                 self.worker.ask(Request::Redo);
             }
-            if ui
-                .button("Next untagged")
-                .on_hover_text("N, or Cmd/Ctrl+Enter in the tag box")
-                .clicked()
-            {
-                self.next(targets);
+            let undo = history_button(ui, Icon::Undo, "Undo", undoes, "Cmd/Ctrl+Z");
+            if undo {
+                self.worker.ask(Request::Undo);
             }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                title(ui, targets);
+            });
         });
-        if !self.message.is_empty() {
-            ui.add(egui::Label::new(RichText::new(&self.message).weak()).wrap());
-        }
+    }
+
+    /// What was just done, and the way on to the next untagged picture, along
+    /// the bottom of the panel.
+    fn footer(&mut self, ui: &mut egui::Ui, targets: Targets) {
+        let frame = egui::Frame::new().inner_margin(Margin {
+            top: 6,
+            bottom: 4,
+            ..Margin::ZERO
+        });
+        let rows = if ui.available_height() < SHORT {
+            1
+        } else {
+            MESSAGE_ROWS
+        };
+        egui::Panel::bottom("details footer")
+            .resizable(false)
+            .frame(frame)
+            .show(ui, |ui| {
+                if !self.message.is_empty() {
+                    message(ui, &self.message, rows);
+                }
+                let size = vec2(ui.available_width(), 28.0);
+                if ui
+                    .add_sized(size, egui::Button::new("Next untagged (N)"))
+                    .on_hover_text("N, or Cmd/Ctrl+Enter in the tag box")
+                    .clicked()
+                {
+                    self.next(targets);
+                }
+            });
     }
 
     fn details(&mut self, ui: &mut egui::Ui, targets: Targets, vocabulary: &Arc<Vocabulary>) {
-        let count = targets.count();
-        if count == 0 {
+        if targets.count() == 0 {
             self.typing = false;
             self.focus = false;
             ui.label("Select pictures to tag them.");
             return;
         }
-        let name = targets
-            .viewing
-            .or_else(|| targets.selection.chosen().next())
-            .and_then(|index| targets.files.get(index))
-            .and_then(|file| file.file_name());
-        match name {
-            Some(name) if count == 1 => {
-                let name = name.to_string_lossy();
-                ui.add(egui::Label::new(RichText::new(name.as_ref()).strong()).truncate())
-                    .on_hover_text(name.as_ref());
-            }
-            _ => {
-                ui.strong(format!("{count} pictures"));
-            }
-        }
         let summary = self.summary.clone().unwrap_or_default();
         if summary.unknown > 0 {
             ui.weak(format!("{} not in the library yet", summary.unknown));
         }
-        self.marks(ui, targets, &summary);
+        self.rating(ui, targets, &summary);
+        ui.separator();
+        self.stars(ui, targets, &summary);
+        ui.separator();
+        self.favorite(ui, targets, &summary);
+        ui.separator();
+        section(ui, "Tags");
         self.tag_box(ui, targets, vocabulary);
         self.tags(ui, targets, &summary);
     }
 
-    /// Rating, stars and favourite.
-    fn marks(&mut self, ui: &mut egui::Ui, targets: Targets, summary: &Summary) {
+    /// The four ratings, two to a row.
+    fn rating(&mut self, ui: &mut egui::Ui, targets: Targets, summary: &Summary) {
         ui.horizontal(|ui| {
-            ui.label("Rating");
-            for (_, rating, letter) in RATINGS {
-                let on = summary.rating == Some(Some(rating));
-                let hover = format!("{} ({letter})", rating_name(rating));
-                if ui
-                    .selectable_label(on, letter)
-                    .on_hover_text(hover)
-                    .clicked()
-                {
-                    self.apply(Change::Rating(rating), targets);
-                }
-            }
+            section(ui, "Rating");
             if summary.rating.is_none() && summary.pictures > 1 {
                 ui.weak("mixed");
             }
         });
-        ui.horizontal(|ui| {
-            ui.label("Stars");
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            // "Questionable" has to fit in half of the narrowest panel.
+            ui.spacing_mut().button_padding.x = 2.0;
+            let width = (ui.available_width() - 4.0) / 2.0;
+            for pair in RATINGS.chunks(2) {
+                ui.horizontal(|ui| {
+                    for &(_, rating, name, letter) in pair {
+                        let on = summary.rating == Some(Some(rating));
+                        let button = egui::Button::new(name).selected(on);
+                        if ui
+                            .add_sized([width, ROW], button)
+                            .on_hover_text(format!("{name} ({letter})"))
+                            .clicked()
+                        {
+                            self.apply(Change::Rating(rating), targets);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    fn stars(&mut self, ui: &mut egui::Ui, targets: Targets, summary: &Summary) {
+        let mixed = summary.stars.is_none() && summary.pictures > 1;
+        let note = mixed.then(|| "mixed".to_owned());
+        mark_row(ui, "Stars", note, |ui| {
             let stars = summary.stars.unwrap_or(0);
             ui.spacing_mut().item_spacing.x = 0.0;
-            for number in 1..=5u8 {
-                let star = if number <= stars { "★" } else { "☆" };
-                let button = egui::Button::new(RichText::new(star).size(16.0)).frame(false);
+            ui.spacing_mut().button_padding.x = 0.0;
+            // From the right, so the fifth star comes first.
+            for number in (1..=5u8).rev() {
+                let on = number <= stars;
+                let mut star = RichText::new(if on { "★" } else { "☆" }).size(17.0);
+                if on {
+                    star = star.color(gold(ui.visuals().dark_mode));
+                }
+                let button = egui::Button::new(star)
+                    .frame(false)
+                    .min_size(vec2(20.0, ROW));
                 if ui
                     .add(button)
                     .on_hover_text(format!("Cmd/Ctrl+{number}"))
@@ -422,19 +477,29 @@ impl Panel {
                     self.apply(Change::Stars(number), targets);
                 }
             }
-            if summary.stars.is_none() && summary.pictures > 1 {
-                ui.add_space(6.0);
-                ui.weak("mixed");
+        });
+    }
+
+    fn favorite(&mut self, ui: &mut egui::Ui, targets: Targets, summary: &Summary) {
+        let all = summary.pictures > 0 && summary.favorites == summary.pictures;
+        let note = (!all && summary.favorites > 0)
+            .then(|| format!("{} of {}", summary.favorites, summary.pictures));
+        mark_row(ui, "Favorite", note, |ui| {
+            let mut heart = RichText::new(if all { "♥" } else { "♡" }).size(18.0);
+            if all {
+                heart = heart.color(rose(ui.visuals().dark_mode));
+            }
+            let button = egui::Button::new(heart)
+                .frame(false)
+                .min_size(vec2(ROW, ROW));
+            let response = ui.add(button);
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::CheckBox, true, all, "Favorite")
+            });
+            if response.on_hover_text("Favorite (H)").clicked() {
+                self.apply(Change::Favorite, targets);
             }
         });
-        let all = summary.pictures > 0 && summary.favorites == summary.pictures;
-        let mut text = "♥ Favorite".to_owned();
-        if !all && summary.favorites > 0 {
-            text = format!("{text} ({} of {})", summary.favorites, summary.pictures);
-        }
-        if ui.selectable_label(all, text).on_hover_text("H").clicked() {
-            self.apply(Change::Favorite, targets);
-        }
     }
 
     /// The box for new tags, and what it suggests while typing. Tab takes a
@@ -477,8 +542,13 @@ impl Panel {
         if response.changed() || output.accepted.is_some() {
             self.picking = false;
         }
-        if std::mem::take(&mut self.focus) {
+        let opened = std::mem::take(&mut self.focus);
+        if opened {
             response.request_focus();
+        }
+        // It may be out of sight in a short window.
+        if opened || response.changed() {
+            response.scroll_to_me(None);
         }
         // The box gives up the keyboard at Enter. It is taken back, to type
         // more, and nothing else is to see the key.
@@ -514,7 +584,6 @@ impl Panel {
     }
 
     fn tags(&mut self, ui: &mut egui::Ui, targets: Targets, summary: &Summary) {
-        ui.separator();
         if summary.tags.is_empty() {
             if summary.pictures > 0 {
                 ui.weak("No tags yet.");
@@ -532,11 +601,13 @@ impl Panel {
         }
         let mut change = None;
         let height = ui.spacing().interact_size.y;
-        egui::ScrollArea::vertical().auto_shrink(false).show_rows(
-            ui,
-            height,
-            rows.len(),
-            |ui, visible| {
+        let room = ui.available_height().max(TAGS_HEIGHT);
+        ui.spacing_mut().scroll.floating_allocated_width = SCROLL_BAR;
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .max_height(room)
+            .min_scrolled_height(room)
+            .show_rows(ui, height, rows.len(), |ui, visible| {
                 for row in &rows[visible] {
                     match *row {
                         Row::Heading(category) => {
@@ -551,8 +622,7 @@ impl Panel {
                         }
                     }
                 }
-            },
-        );
+            });
         if let Some(change) = change {
             self.apply(change, targets);
         }
@@ -584,8 +654,19 @@ fn tag_row(
     pictures: usize,
 ) -> Option<Change> {
     let mut change = None;
-    ui.horizontal(|ui| {
-        if ui.small_button("×").on_hover_text("Remove").clicked() {
+    let height = ui.spacing().interact_size.y;
+    let size = vec2(ui.available_width(), height);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let remove = IconButton {
+            icon: Icon::Close,
+            name: "Remove",
+            size: vec2(22.0, height),
+            icon_size: 12.0,
+            selected: false,
+            frame: false,
+        };
+        if remove.show(ui).clicked() {
             change = Some(Change::Remove(tag));
         }
         if count < pictures {
@@ -601,10 +682,112 @@ fn tag_row(
             }
             ui.weak(format!("{count}/{pictures}"));
         }
-        ui.add(egui::Label::new(RichText::new(name).color(colour)).truncate())
-            .on_hover_text(name);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            // A name that is cut off is shown whole on pointing at it.
+            ui.add(egui::Label::new(RichText::new(name).color(colour)).truncate());
+        });
     });
     change
+}
+
+/// What was just done. A long one is cut short, and shown whole on pointing at
+/// it.
+fn message(ui: &mut egui::Ui, text: &str, rows: usize) {
+    let mut job = LayoutJob::simple(
+        text.to_owned(),
+        egui::TextStyle::Body.resolve(ui.style()),
+        ui.visuals().weak_text_color(),
+        ui.available_width(),
+    );
+    job.wrap.max_rows = rows;
+    ui.add(egui::Label::new(job).wrap());
+}
+
+/// The file name, or how many pictures the panel is about.
+fn title(ui: &mut egui::Ui, targets: Targets) {
+    let count = targets.count();
+    let name = targets
+        .viewing
+        .or_else(|| targets.selection.chosen().next())
+        .and_then(|index| targets.files.get(index))
+        .and_then(|file| file.file_name());
+    match name {
+        Some(name) if count == 1 => {
+            let name = RichText::new(name.to_string_lossy()).strong();
+            ui.add(egui::Label::new(name).truncate());
+        }
+        _ if count == 0 => {
+            ui.strong("Tags");
+        }
+        _ => {
+            ui.add(
+                egui::Label::new(RichText::new(format!("{count} pictures")).strong()).truncate(),
+            );
+        }
+    }
+}
+
+/// Undo or redo, as an icon. `what` it would take back or do again is told on
+/// pointing at it. Returns whether it was pressed.
+fn history_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    name: &'static str,
+    what: Option<String>,
+    keys: &str,
+) -> bool {
+    ui.add_enabled_ui(what.is_some(), |ui| {
+        let button = IconButton {
+            icon,
+            name,
+            size: vec2(28.0, ROW),
+            icon_size: 15.0,
+            selected: false,
+            frame: false,
+        };
+        let hover = what.map(|what| format!("{what} ({keys})"));
+        button
+            .show_hovering(ui, hover.as_deref().unwrap_or(name))
+            .clicked()
+    })
+    .inner
+}
+
+/// The label over one part of the panel.
+fn section(ui: &mut egui::Ui, name: &str) {
+    let colour = ui.visuals().widgets.inactive.fg_stroke.color;
+    ui.label(RichText::new(name).size(12.0).color(colour));
+}
+
+/// A part of the panel on one row: its label at the left, with a `note` about
+/// several pictures, and what `add` draws at the right, from the right.
+fn mark_row(ui: &mut egui::Ui, name: &str, note: Option<String>, add: impl FnOnce(&mut egui::Ui)) {
+    let size = vec2(ui.available_width(), ROW);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        section(ui, name);
+        if let Some(note) = note {
+            ui.weak(note);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), add);
+    });
+}
+
+/// The colour of a star that is given.
+fn gold(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(255, 215, 110)
+    } else {
+        Color32::from_rgb(166, 120, 0)
+    }
+}
+
+/// The colour of the heart of a favourite.
+fn rose(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(255, 125, 146)
+    } else {
+        Color32::from_rgb(196, 36, 74)
+    }
 }
 
 /// The tags that fit the word being typed, which may start with a category.
@@ -631,3 +814,6 @@ pub(super) fn suggestions(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

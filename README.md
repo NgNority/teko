@@ -86,14 +86,20 @@ The panel at the right shows the tags, rating, stars and favorite of the selecte
 pictures, or of the one shown large. "Tags" in the top bar hides it. What you do
 there applies to all of them at once, and one undo takes it back.
 
+From the top, it has the file name or the number of pictures, with the undo and
+redo arrows beside it, then the rating, the stars, the favorite heart, and the
+tags under the box for adding them. Pointing at an arrow says what it would undo
+or redo. "Next untagged" is at the bottom, under a line saying what was just
+done. Where the pictures differ, it says "mixed" or how many are favorites.
+
 Type in the box and press Enter to add tags, separated by spaces. A new tag can
 be given a category as you type it, as in `artist:name`, `character:name`,
 `series:name` or `meta:name`; `art:`, `char:`, `copy:` and `copyright:` work too.
 Tags you already have are suggested as you type: Tab takes the first, or pick one
 with the up and down arrows and press Enter. A tag that pictures already have
 keeps its category. Each tag in the list has a
-button to remove it. A tag that only some of the pictures have shows how many,
-with a button to add it to the rest.
+button at its right end to remove it. A tag that only some of the pictures have
+shows how many, with a button to add it to the rest.
 
 | Keys | Does |
 | --- | --- |
