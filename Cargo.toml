@@ -5,6 +5,14 @@ edition = "2024"
 rust-version = "1.96"
 publish = false
 
+# Only for the trial of the automatic taggers in examples/try-tagger.rs. The app
+# does not use them.
+[features]
+try-tagger = ["dep:ort"]
+webgpu = ["ort?/webgpu"]
+coreml = ["ort?/coreml"]
+directml = ["ort?/directml"]
+
 [dependencies]
 # Default features include the wgpu renderer.
 eframe = "0.38.1"
@@ -26,6 +34,14 @@ pollster = "1.0.3"
 jiff = "1"
 # Exports: two ways of writing a name are one file to a Mac.
 unicode-normalization = "0.1.26"
+# ONNX Runtime, to try the automatic taggers.
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = [
+    "std",
+    "download-binaries",
+    "copy-dylibs",
+    "tls-native",
+    "api-31",
+] }
 
 # Asking the file manager to show a file. The accessibility support that comes
 # with eframe already builds it.
@@ -51,3 +67,7 @@ windows-sys = { version = "0.61.2", features = [
 name = "make-test-library"
 # Run its tests along with the app's.
 test = true
+
+[[example]]
+name = "try-tagger"
+required-features = ["try-tagger"]
