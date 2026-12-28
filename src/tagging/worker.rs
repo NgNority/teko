@@ -8,7 +8,8 @@ use std::thread;
 
 use eframe::egui;
 
-use crate::library::{Library, Result, TagId};
+use crate::library::{Library, PictureId, Result, TagId};
+use crate::number::grouped;
 
 use super::change::{self, Change, History, Summary, Written};
 use super::rules::{self, Details, Look, TagChange};
@@ -31,6 +32,10 @@ pub enum Request {
     /// Say what these have. The number comes back with the answer.
     Show(u64, Files),
     Apply(Change, Files),
+    /// Take off what taggers gave these, and leave them alone from now on.
+    RemoveAutomatic(Files),
+    /// Say which pictures are in these, for a tagger to look at.
+    ToTag(Files),
     /// Change the tags themselves.
     Manage(TagChange),
     /// Say all there is about this tag. The number comes back with the answer.
@@ -59,6 +64,8 @@ pub struct News {
     pub summary: Option<(u64, Arc<Summary>)>,
     /// Everything written since it was last taken.
     pub written: Written,
+    /// The pictures of [`Request::ToTag`], since they were last taken.
+    pub to_tag: Vec<PictureId>,
     pub undoes: Option<String>,
     pub redoes: Option<String>,
     pub found: Option<Found>,
@@ -148,6 +155,20 @@ fn run(file: &std::path::Path, requests: Receiver<Request>, news: &Mutex<News>, 
                         })
                 }
                 Request::Apply(change, files) => apply(&mut library, &mut history, &change, &files),
+                Request::RemoveAutomatic(files) => remove_automatic(&mut library, &files),
+                Request::ToTag(files) => {
+                    match change::pictures_in(&library, files.paths()) {
+                        Ok((pictures, unknown)) => {
+                            let mut news = lock(news);
+                            news.to_tag.extend(pictures);
+                            if unknown > 0 {
+                                news.written.message = not_in_the_library(unknown);
+                            }
+                        }
+                        Err(error) => lock(news).error = Some(error.to_string()),
+                    }
+                    continue;
+                }
                 Request::Undo => history.undo(&mut library),
                 Request::Redo => history.redo(&mut library),
                 Request::Next { all, from } => {
@@ -171,6 +192,7 @@ fn run(file: &std::path::Path, requests: Receiver<Request>, news: &Mutex<News>, 
                     news.written.pictures.extend(written.pictures);
                     news.written.tags |= written.tags;
                     news.written.managed |= written.managed;
+                    news.written.queue |= written.queue;
                     news.written.message = written.message;
                 }
                 Err(error) => news.error = Some(error.to_string()),
@@ -207,15 +229,44 @@ fn apply(
     let (pictures, unknown) = change::pictures_in(&*library, files.paths())?;
     let mut written = history.apply(library, change, &pictures)?;
     if unknown > 0 {
-        let left = match unknown {
-            1 => "1 file is not in the library yet, so it was left as it was.".to_owned(),
-            count => {
-                format!("{count} files are not in the library yet, so they were left as they were.")
-            }
-        };
-        written.message = format!("{} {left}", written.message)
-            .trim_start()
-            .to_owned();
+        add_left_out(&mut written, unknown);
     }
     Ok(written)
+}
+
+/// Not part of the history: a tagger can give the tags again.
+fn remove_automatic(library: &mut Library, files: &Files) -> Result<Written> {
+    let (pictures, unknown) = change::pictures_in(&*library, files.paths())?;
+    // All of them are left alone from now on, also those with none to take off.
+    let had = change::with_automatic(&*library, &pictures)?;
+    let pictures = library.edit(|edit| edit.remove_automatic(Some(&pictures), true))?;
+    let mut written = Written {
+        message: match had {
+            0 => "No automatic tags to remove".to_owned(),
+            1 => "Removed automatic tags from 1 picture".to_owned(),
+            count => format!("Removed automatic tags from {} pictures", grouped(count)),
+        },
+        pictures,
+        queue: true,
+        ..Written::default()
+    };
+    if unknown > 0 {
+        add_left_out(&mut written, unknown);
+    }
+    Ok(written)
+}
+
+fn not_in_the_library(files: usize) -> String {
+    match files {
+        1 => "1 file is not in the library yet, so it was left as it was.".to_owned(),
+        count => {
+            format!("{count} files are not in the library yet, so they were left as they were.")
+        }
+    }
+}
+
+fn add_left_out(written: &mut Written, files: usize) {
+    written.message = format!("{} {}", written.message, not_in_the_library(files))
+        .trim_start()
+        .to_owned();
 }

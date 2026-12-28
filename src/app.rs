@@ -16,7 +16,7 @@ use crate::folders::Folders;
 use crate::grid::{CELL_SIZES, Grid};
 use crate::history::History;
 use crate::indexer::Listing;
-use crate::library::Library;
+use crate::library::{Library, PictureId};
 use crate::memory;
 use crate::messages::{Answer, Messages, Of};
 use crate::number::grouped;
@@ -347,12 +347,12 @@ impl BooruManager {
         let Some(auto) = &self.auto else {
             return;
         };
-        let stopped = auto.progress().is_some_and(|progress| progress.stopped);
-        if stopped {
+        let progress = auto.progress().unwrap_or_default();
+        if progress.stopped {
             auto.resume();
         }
         // "Resume" also ends a pause.
-        self.settings.tagging_paused = !stopped && !self.settings.tagging_paused;
+        self.settings.tagging_paused = progress.pauses(self.settings.tagging_paused);
         auto.pause(self.settings.tagging_paused);
         self.apply_settings();
     }
@@ -555,7 +555,14 @@ impl BooruManager {
             return;
         };
         let changes = self.search.as_ref().map(SearchBar::changes);
-        if let Some(written) = panel.written()
+        let written = panel.written();
+        let to_tag = panel.found_to_tag();
+        if written.as_ref().is_some_and(|written| written.queue)
+            && let Some(auto) = &self.auto
+        {
+            auto.library_changed();
+        }
+        if let Some(written) = written
             && let Some(changes) = changes
         {
             if written.managed {
@@ -573,6 +580,28 @@ impl BooruManager {
             .map(SearchBar::vocabulary)
             .unwrap_or_default();
         panel.manage(ctx, &vocabulary);
+        if !to_tag.is_empty() {
+            self.tag_asked(to_tag);
+        }
+    }
+
+    /// Has the background tagging look at these first.
+    fn tag_asked(&mut self, pictures: Vec<PictureId>) {
+        let Some(auto) = &self.auto else {
+            return;
+        };
+        // With nothing else waiting, a pause has nothing to hold back. A run
+        // that is paused stays so, and these are tagged all the same, until it
+        // is paused again.
+        let resume = self.settings.tagging_paused && auto.progress().is_none();
+        if resume {
+            auto.pause(false);
+        }
+        auto.ask(pictures);
+        if resume {
+            self.settings.tagging_paused = false;
+            self.apply_settings();
+        }
     }
 
     /// The panel with the tags of what is selected or shown large.
@@ -700,6 +729,32 @@ impl BooruManager {
             Some(Chosen::Reveal(place)) => {
                 if let Some(file) = files.get(place) {
                     self.reveal.show(file.clone(), ctx);
+                }
+            }
+            Some(Chosen::Tag) => {
+                let ready = cfg!(onnxruntime)
+                    && self
+                        .taggers
+                        .as_mut()
+                        .is_some_and(|taggers| taggers.ready(&self.settings));
+                if !ready {
+                    self.settings_window.open_tagging(ctx);
+                    ctx.request_repaint();
+                } else if let Some(panel) = &mut self.tagging {
+                    panel.ask_to_tag(Targets {
+                        files: &files,
+                        viewing: None,
+                        selection: &self.selection,
+                    });
+                }
+            }
+            Some(Chosen::Untag) => {
+                if let Some(panel) = &mut self.tagging {
+                    panel.remove_automatic(Targets {
+                        files: &files,
+                        viewing: None,
+                        selection: &self.selection,
+                    });
                 }
             }
             Some(Chosen::Export) => {
@@ -975,10 +1030,10 @@ impl eframe::App for BooruManager {
         let text = progress.map(|progress| progress.text(paused));
         let job = progress.zip(text.as_deref()).map(|(progress, text)| Job {
             text,
-            button: if paused || progress.stopped {
-                "Resume"
-            } else {
+            button: if progress.pauses(paused) {
                 "Pause"
+            } else {
+                "Resume"
             },
         });
         if bars::bottom(ui, &status, job, readout, end) {

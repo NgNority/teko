@@ -560,3 +560,130 @@ fn the_bar_says_how_far_it_is() {
     assert_eq!(duration(Duration::from_secs(3600)), "1 hr");
     assert_eq!(duration(Duration::from_secs(3 * 3600 + 61)), "3 hr 2 min");
 }
+
+#[test]
+fn what_is_asked_for_is_tagged_during_a_pause_also_after_being_removed() {
+    let setup = Setup::new("auto-asked");
+    let pictures = setup.pictures(6);
+    let mut tagging = setup.start();
+    tagging.pause(true);
+    tagging.finish();
+    until(&mut tagging, "counted", |tagging| {
+        tagging.progress().is_some()
+    });
+    setup
+        .open()
+        .edit(|edit| edit.remove_automatic(Some(&pictures[4..5]), true))
+        .unwrap();
+    tagging.library_changed();
+
+    tagging.ask(vec![pictures[4], pictures[5]]);
+    until(&mut tagging, "tagged those asked for", |tagging| {
+        setup.tagged(&pictures[4..]) == 2 && tagging.progress().is_some_and(|p| p.chosen == 0)
+    });
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(setup.given(), 2, "the rest stay paused");
+    let progress = tagging.progress().unwrap();
+    assert_eq!(progress.text(true), "tagging paused, 2 of 6");
+
+    // One that was tagged before is tagged again.
+    tagging.ask(vec![pictures[5]]);
+    until(&mut tagging, "tagged it again", |_| setup.given() == 3);
+    tagging.pause(false);
+    until(&mut tagging, "finished", |_| setup.tagged(&pictures) == 6);
+    assert_eq!(setup.given(), 7);
+    tagging.close();
+}
+
+#[test]
+fn a_pause_holds_what_was_asked_for_before_it() {
+    let setup = Setup::new("auto-hold");
+    let pictures = setup.pictures(8);
+    let gate = setup.gate();
+    let mut tagging = setup.start();
+    tagging.ask(pictures.clone());
+    until(&mut tagging, "began", |_| setup.given() == 1);
+    tagging.pause(true);
+    drop(gate);
+    thread::sleep(Duration::from_millis(300));
+    tagging.update();
+    assert_eq!(setup.given(), 1, "the one in hand, and no more");
+    let progress = tagging.progress().unwrap();
+    assert_eq!(progress.text(true), "tagging paused, 1 of 8");
+    assert!(!progress.pauses(true), "the button says Resume");
+
+    // One chosen during the pause goes through, and Pause holds it too.
+    let gate = setup.gate();
+    tagging.ask(vec![pictures[7]]);
+    until(&mut tagging, "began the chosen one", |tagging| {
+        setup.given() == 2 && tagging.progress().is_some_and(|p| p.chosen == 1)
+    });
+    assert!(tagging.progress().unwrap().pauses(true));
+    tagging.pause(true);
+    drop(gate);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(setup.given(), 2);
+    tagging.close();
+}
+
+#[test]
+fn a_picture_chosen_again_is_in_the_total_once() {
+    let setup = Setup::new("auto-twice");
+    let pictures = setup.pictures(20);
+    let gate = setup.gate();
+    let mut tagging = setup.start();
+    tagging.finish();
+    // Far enough for the first batch to be written.
+    for _ in 0..10 {
+        gate.send(()).unwrap();
+    }
+    until(&mut tagging, "began", |_| setup.given() == 11);
+    tagging.ask(pictures[..3].to_vec());
+    gate.send(()).unwrap();
+    until(&mut tagging, "took the choice", |_| setup.given() == 12);
+    tagging.update();
+    let progress = tagging.progress().unwrap();
+    assert_eq!(progress.total, 20, "{progress:?}");
+    drop(gate);
+    until(&mut tagging, "finished", |_| setup.given() == 23);
+    tagging.close();
+}
+
+#[test]
+fn what_is_asked_for_goes_ahead_of_the_rest() {
+    let setup = Setup::new("auto-ahead");
+    let pictures = setup.pictures(30);
+    let gate = setup.gate();
+    let mut tagging = setup.start();
+    tagging.finish();
+    // The first is with the tagger, and the second has been read.
+    until(&mut tagging, "began", |_| setup.given() == 1);
+    tagging.ask(pictures[25..].to_vec());
+    for _ in 0..6 {
+        gate.send(()).unwrap();
+    }
+    // Long enough that the next picture has all of them written.
+    until(&mut tagging, "gave the next", |_| setup.given() == 7);
+    thread::sleep(BATCH_AGE);
+    gate.send(()).unwrap();
+    until(&mut tagging, "wrote them", |_| setup.tagged(&pictures) >= 6);
+    assert_eq!(setup.tagged(&pictures[25..]), 5, "they went first");
+    drop(gate);
+    tagging.close();
+}
+
+#[test]
+fn the_bar_says_that_those_asked_for_go_on_during_a_pause() {
+    let progress = Progress {
+        done: 2,
+        total: 1003,
+        chosen: 3,
+        ..Progress::default()
+    };
+    assert_eq!(progress.text(true), "tagging 3 you chose, the rest paused");
+    let only = Progress {
+        total: 5,
+        ..progress
+    };
+    assert_eq!(only.text(true), "tagging 3 you chose");
+}

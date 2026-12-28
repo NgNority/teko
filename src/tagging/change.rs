@@ -1,11 +1,11 @@
 //! What can be done to a set of pictures by hand, and taken back.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::library::{
-    Category, Edit, Error, Folder, Library, PictureId, Rating, Records, RelativePath, Result,
-    Source, Tag, TagId, Tagging,
+    Category, Edit, Error, Folder, Library, Picture, PictureId, Rating, Records, RelativePath,
+    Result, Source, Tag, TagId, Tagging,
 };
 
 use super::rules::{self, TagChange};
@@ -19,7 +19,12 @@ const HISTORY: usize = 200;
 pub enum Change {
     Add(Vec<Wanted>),
     Remove(TagId),
-    /// Gives them all this rating. If they all have it already, takes it off.
+    /// Makes a tag that a tagger gave count as given by hand, so that no later
+    /// run takes it off.
+    Keep(TagId),
+    /// Gives them all this rating. If they all have it already, takes it off,
+    /// unless a tagger gave it to any of them: then it is kept, as given by
+    /// hand.
     Rating(Rating),
     /// The same for stars, from 1 to 5.
     Stars(u8),
@@ -105,6 +110,8 @@ pub struct Written {
     /// The change was to the tags themselves, so what a search shows should
     /// be found afresh.
     pub managed: bool,
+    /// Which pictures wait for a tagger may have changed.
+    pub queue: bool,
     /// What was done, for the user.
     pub message: String,
 }
@@ -354,12 +361,27 @@ fn make(edit: &Edit, change: &Change, pictures: &[PictureId]) -> Result<Action> 
             }
             format!("Removed {name} from")
         }
+        Change::Keep(tag) => {
+            let name = edit.tag(*tag)?.map(|tag| tag.name).unwrap_or_default();
+            for &picture in pictures {
+                let by_tagger = edit.tagging(picture, *tag)?.is_some_and(|tagging| {
+                    !tagging.removed && matches!(tagging.source, Source::Tagger(_))
+                });
+                if by_tagger {
+                    let before = edit.add_tag(picture, *tag, &Source::Hand, 1.0)?;
+                    tag_step(edit, picture, *tag, before, &mut steps)?;
+                }
+            }
+            format!("Kept {name} on")
+        }
         Change::Rating(rating) => {
             let all = read_all(edit, pictures)?;
-            let clear = all.iter().all(|picture| picture.rating == Some(*rating));
-            let to = (!clear).then_some(*rating);
+            let same = all.iter().all(|picture| picture.rating == Some(*rating));
+            let keeps = same && all.iter().any(rated_by_tagger);
+            let to = (keeps || !same).then_some(*rating);
             for picture in all {
-                if picture.rating == to {
+                // One that a tagger rated so is now rated so by hand.
+                if picture.rating == to && !rated_by_tagger(&picture) {
                     continue;
                 }
                 let before = edit.set_rating(picture.id, to, &Source::Hand)?;
@@ -370,6 +392,7 @@ fn make(edit: &Edit, change: &Change, pictures: &[PictureId]) -> Result<Action> 
                 });
             }
             match to {
+                Some(rating) if keeps => format!("Kept the {} rating on", rating_name(rating)),
                 Some(rating) => format!("Rated {}:", rating_name(rating)),
                 None => "Took the rating off".to_owned(),
             }
@@ -435,6 +458,10 @@ fn make(edit: &Edit, change: &Change, pictures: &[PictureId]) -> Result<Action> 
     Ok(action)
 }
 
+fn rated_by_tagger(picture: &Picture) -> bool {
+    picture.rating.is_some() && matches!(picture.rating_by, Some(Source::Tagger(_)))
+}
+
 /// The tag asked for, made if need be. A category typed for a tag that no
 /// picture has is given to it, so that a slip can be put right.
 fn tag_wanted(edit: &Edit, wanted: &Wanted, steps: &mut Vec<Step>) -> Result<Tag> {
@@ -488,7 +515,7 @@ fn tag_step(
     Ok(())
 }
 
-fn read_all(edit: &Edit, pictures: &[PictureId]) -> Result<Vec<crate::library::Picture>> {
+fn read_all(edit: &Edit, pictures: &[PictureId]) -> Result<Vec<Picture>> {
     let mut all = Vec::with_capacity(pictures.len());
     for &picture in pictures {
         all.extend(edit.picture(picture)?);
@@ -553,6 +580,19 @@ pub fn pictures_in<'a>(
     Ok((pictures, unknown))
 }
 
+/// How many of `pictures` have a tag or a rating from a tagger.
+pub fn with_automatic(records: &impl Records, pictures: &[PictureId]) -> Result<usize> {
+    let mut count = 0;
+    for &id in pictures {
+        let rated = records.picture(id)?.as_ref().is_some_and(rated_by_tagger);
+        let tags = records.tags_of(id)?;
+        if rated || tags.iter().any(|on| matches!(on.source, Source::Tagger(_))) {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 /// What a set of pictures has, to show in the panel.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Summary {
@@ -567,6 +607,11 @@ pub struct Summary {
     /// The stars they all have. `None` if they differ.
     pub stars: Option<u8>,
     pub favorites: usize,
+    /// With one picture, how sure the tagger was of each tag it gave, in
+    /// percent.
+    pub sure: HashMap<TagId, u8>,
+    /// With one picture, whether a tagger gave its rating.
+    pub rating_given: bool,
 }
 
 /// The order categories are shown in.
@@ -587,7 +632,8 @@ pub fn summarize<'a>(
         unknown,
         ..Summary::default()
     };
-    let mut counts = std::collections::HashMap::new();
+    let mut counts = HashMap::new();
+    let (mut sure, mut rating_given) = (HashMap::new(), false);
     for id in pictures {
         let Some(picture) = records.picture(id)? else {
             continue;
@@ -600,9 +646,17 @@ pub fn summarize<'a>(
         summary.rating = summary.rating.filter(|&rating| rating == picture.rating);
         summary.stars = summary.stars.filter(|&stars| stars == picture.stars);
         summary.favorites += usize::from(picture.favorite);
+        rating_given = rated_by_tagger(&picture);
         for on in records.tags_of(id)? {
+            if matches!(on.source, Source::Tagger(_)) {
+                sure.insert(on.tag.id, (on.confidence * 100.0).round() as u8);
+            }
             counts.entry(on.tag.id).or_insert((on.tag, 0)).1 += 1;
         }
+    }
+    if summary.pictures == 1 {
+        summary.sure = sure;
+        summary.rating_given = rating_given;
     }
     summary.tags = counts.into_values().collect();
     summary.tags.sort_by(|(a, _), (b, _)| {

@@ -375,10 +375,10 @@ fn finish(
         },
         |ui| match view.run {
             Some(run) => {
-                let word = if settings.tagging_paused || run.stopped {
-                    "Resume"
-                } else {
+                let word = if run.pauses(settings.tagging_paused) {
                     "Pause"
+                } else {
+                    "Resume"
                 };
                 let button = Button::new(word).min_size(BUTTON);
                 ui.add(button).clicked().then_some(Asked::PauseTagging)

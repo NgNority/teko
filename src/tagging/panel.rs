@@ -10,7 +10,7 @@ use eframe::egui::{
 };
 
 use crate::icons::{Icon, IconButton};
-use crate::library::{Category, Rating, TagId};
+use crate::library::{Category, PictureId, Rating, TagId};
 use crate::panels::{Panels, Side};
 use crate::search::Vocabulary;
 use crate::selection::Selection;
@@ -48,6 +48,8 @@ const STARS: [Key; 5] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
 const FAVORITE: Key = Key::H;
 const TYPE: Key = Key::T;
 const NEXT: Key = Key::N;
+/// What pointing at a tagger's mark on a tag or a rating says.
+const KEEP: &str = "Added by the tagger. Click to keep it as your own.";
 /// The most height of the list of suggestions.
 const LIST_HEIGHT: f32 = 300.0;
 
@@ -177,7 +179,13 @@ impl Panel {
         if !written.message.is_empty() {
             self.message.clone_from(&written.message);
         }
-        (!written.pictures.is_empty() || written.tags).then_some(written)
+        (!written.pictures.is_empty() || written.tags || written.queue).then_some(written)
+    }
+
+    /// The pictures asked for with [`Self::ask_to_tag`], for the background
+    /// tagging, since the last call.
+    pub fn found_to_tag(&mut self) -> Vec<PictureId> {
+        std::mem::take(&mut self.worker.news().to_tag)
     }
 
     /// Opens the window for managing tags, with the tag named `tag` chosen if
@@ -282,6 +290,16 @@ impl Panel {
     /// Does `change` to the targets, as one step of the undo history.
     pub fn apply(&mut self, change: Change, targets: Targets) {
         self.worker.ask(Request::Apply(change, targets.files()));
+    }
+
+    /// Takes off what taggers gave the targets.
+    pub fn remove_automatic(&mut self, targets: Targets) {
+        self.worker.ask(Request::RemoveAutomatic(targets.files()));
+    }
+
+    /// Finds the pictures of the targets, which [`Self::found_to_tag`] then gives.
+    pub fn ask_to_tag(&mut self, targets: Targets) {
+        self.worker.ask(Request::ToTag(targets.files()));
     }
 
     fn next(&mut self, targets: Targets) {
@@ -464,6 +482,14 @@ impl Panel {
             section(ui, "Rating");
             if summary.rating.is_none() && summary.pictures > 1 {
                 ui.weak("mixed");
+            }
+            if targets.count() == 1
+                && summary.rating_given
+                && let Some(Some(rating)) = summary.rating
+                && keep_button(ui, "by tagger", "Keep the rating as your own")
+            {
+                // The rating it has, which keeps it.
+                self.apply(Change::Rating(rating), targets);
             }
         });
         ui.scope(|ui| {
@@ -665,8 +691,16 @@ impl Panel {
                         Row::Tag(index) => {
                             let (tag, count) = &summary.tags[index];
                             let colour = colour(tag.category, ui.visuals().dark_mode);
-                            let (pressed, row) =
-                                tag_row(ui, tag.id, &tag.name, colour, *count, summary.pictures);
+                            let of = Of {
+                                count: *count,
+                                pictures: summary.pictures,
+                                sure: summary
+                                    .sure
+                                    .get(&tag.id)
+                                    .copied()
+                                    .filter(|_| targets.count() == 1),
+                            };
+                            let (pressed, row) = tag_row(ui, tag.id, &tag.name, colour, of);
                             change = pressed.or(change.take());
                             let menu = Id::unique(("panel tag menu", &tag.name));
                             if let Some(choice) = tag_menu::show(&row, menu) {
@@ -705,16 +739,46 @@ fn heading(ui: &mut egui::Ui, category: Category) {
     });
 }
 
+/// Who has a tag among the pictures shown.
+struct Of {
+    /// How many of the `pictures` have it.
+    count: usize,
+    pictures: usize,
+    /// How sure the tagger that gave it was, in percent, if one did and there
+    /// is one picture.
+    sure: Option<u8>,
+}
+
+/// A tagger's mark, in grey. Returns whether it was clicked, to keep what it
+/// marks. `label` is what it is called for those who cannot see it.
+fn keep_button(ui: &mut egui::Ui, text: &str, label: &str) -> bool {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = vec2(5.0, 0.0);
+        let height = ui.spacing().interact_size.y;
+        let button = egui::Button::new(RichText::new(text).size(12.0).weak())
+            .frame_when_inactive(false)
+            .corner_radius(5)
+            .min_size(vec2(0.0, height));
+        let response = ui.add(button);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        response.on_hover_text(KEEP).clicked()
+    })
+    .inner
+}
+
 /// One tag: what to do if one of its buttons is pressed, and its whole row.
-/// `count` of the `pictures` shown have it.
 fn tag_row(
     ui: &mut egui::Ui,
     tag: TagId,
     name: &str,
     colour: Color32,
-    count: usize,
-    pictures: usize,
+    of: Of,
 ) -> (Option<Change>, egui::Response) {
+    let Of {
+        count,
+        pictures,
+        sure,
+    } = of;
     let mut change = None;
     let height = ui.spacing().interact_size.y;
     let size = vec2(ui.available_width(), height);
@@ -743,6 +807,11 @@ fn tag_row(
                 }]));
             }
             ui.weak(format!("{count}/{pictures}"));
+        }
+        if let Some(sure) = sure
+            && keep_button(ui, &format!("{sure}%"), &format!("Keep {name} as your own"))
+        {
+            change = Some(Change::Keep(tag));
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             // A name that is cut off is shown whole on pointing at it.

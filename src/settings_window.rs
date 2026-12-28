@@ -80,6 +80,12 @@ impl SettingsWindow {
         dialog::take_over(ctx);
     }
 
+    /// Opens the window on its Automatic tagging section.
+    pub fn open_tagging(&mut self, ctx: &egui::Context) {
+        self.section = Section::AutomaticTagging;
+        self.open(ctx);
+    }
+
     /// Opens the window at Cmd or Ctrl+`,` if `may_open`, and draws it while it
     /// is open. No key or typed text is left for anything behind it, so call
     /// this before anything else reads them. What is asked for of the library

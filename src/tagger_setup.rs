@@ -74,6 +74,15 @@ impl TaggerSetup {
         found.map(|each| each.folder.as_path())
     }
 
+    /// Whether the tagger chosen in `settings` can be used.
+    pub fn ready(&mut self, settings: &Settings) -> bool {
+        // Another window of the app may have downloaded it since.
+        if self.folder(settings.tagger()).is_none() {
+            self.refresh();
+        }
+        self.folder(settings.tagger()).is_some()
+    }
+
     /// Those on their way, with how far each has got in percent.
     pub fn downloading(&self) -> Vec<(&'static Tagger, u8)> {
         let each = self.downloads.iter();

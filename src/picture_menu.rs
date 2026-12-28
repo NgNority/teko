@@ -31,6 +31,10 @@ pub enum Chosen {
     Reveal(usize),
     /// Write the text files of what is selected.
     Export,
+    /// Tag what is selected with the chosen tagger.
+    Tag,
+    /// Take off what taggers gave what is selected.
+    Untag,
 }
 
 /// What the menu is over.
@@ -179,6 +183,7 @@ impl PictureMenu {
         let summary = opened.summary.clone();
         let (mut open, mut change) = (opened.enter, None);
         let (mut reveals, mut exports) = (false, false);
+        let (mut tags, mut untags) = (false, false);
         let modal = egui::Modal::new(id)
             .area(area)
             .frame(frame)
@@ -189,6 +194,12 @@ impl PictureMenu {
                 open |= item(ui, true, button).clicked();
                 ui.separator();
                 change = marks(ui, panel.is_some(), summary.as_deref());
+                ui.separator();
+                // Also without a tagger, to get one.
+                let button = Button::new("Tag automatically");
+                tags = item(ui, panel.is_some(), button).clicked();
+                let button = Button::new("Remove automatic tags");
+                untags = item(ui, panel.is_some(), button).clicked();
                 ui.separator();
                 reveals = item(ui, true, Button::new(reveal::LABEL)).clicked();
                 let button = Button::new("Export tags to text files…");
@@ -215,6 +226,14 @@ impl PictureMenu {
         if exports {
             self.close();
             return Some(Chosen::Export);
+        }
+        if tags {
+            self.close();
+            return Some(Chosen::Tag);
+        }
+        if untags {
+            self.close();
+            return Some(Chosen::Untag);
         }
         if outside.secondary_clicked()
             && let Some(at) = outside.interact_pointer_pos()

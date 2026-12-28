@@ -234,6 +234,8 @@ fn a_right_click_selects_an_unselected_picture_and_keeps_a_selection() {
         "Q",
         "E",
         "♡",
+        "Tag automatically",
+        "Remove automatic tags",
         reveal::LABEL,
         "Export tags to text files…",
     ] {
@@ -384,4 +386,20 @@ fn a_mac_takes_a_click_with_ctrl_for_a_right_click() {
     app.click_with(PointerButton::Primary, app.picture(1), control);
     assert!(app.menu.is_open());
     assert_eq!(app.selected(), [0, 1]);
+}
+
+#[test]
+fn tagging_and_taking_tags_off_are_for_the_window_and_close_the_menu() {
+    let mut app = App::new("menu-tags");
+    app.select_two();
+    for (word, chosen) in [
+        ("Tag automatically", Chosen::Tag),
+        ("Remove automatic tags", Chosen::Untag),
+    ] {
+        app.right_click(app.picture(0));
+        app.click(app.find(word));
+        assert_eq!(app.chosen.pop(), Some(chosen));
+        assert!(!app.menu.is_open());
+        assert_eq!(app.selected(), [0, 1]);
+    }
 }

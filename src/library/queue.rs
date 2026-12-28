@@ -125,6 +125,15 @@ impl Edit<'_> {
         Ok(())
     }
 
+    /// Takes back from the count pictures that are to be tagged again.
+    pub fn uncount_done(&self, pictures: usize) -> Result<()> {
+        self.run(
+            "UPDATE tagging_run SET done = max(done - ?1, 0)",
+            [pictures as i64],
+        )?;
+        Ok(())
+    }
+
     /// Gives up the run that is going on: nothing waits any more, and the
     /// pictures that were waiting keep what they have.
     pub fn stop_run(&self) -> Result<()> {

@@ -114,6 +114,15 @@ on the whole selection.
   favorites, as in the tags panel, also while the panel is hidden. Pointing at a
   letter shows its full name. The menu stays open to show what you set, and one
   undo takes each change back.
+- **Tag automatically** tags the selected pictures with the chosen
+  [tagger](#automatic-tagging), ahead of everything else, also ones that have
+  been tagged before and ones in folders that are switched off. What you choose
+  during a pause is tagged all the same, and "Pause" holds that too. Without a
+  downloaded tagger it opens Automatic tagging in the settings.
+- **Remove automatic tags** takes off the tags and ratings that taggers gave the
+  selected pictures. Those from you and from text files stay. The app does not
+  tag these pictures again unless you ask with "Tag automatically". Undo does not
+  cover this.
 - **Show in Finder** on a Mac, **Show in File Explorer** on Windows or **Show
   in folder** on Linux opens the folder of the picture you clicked, with it
   selected. On Linux, a file manager that cannot select it only opens the
@@ -160,6 +169,11 @@ keeps its category. Each tag in the list has a
 button at its right end to remove it. A tag that only some of the pictures have
 shows how many, with a button to add it to the rest.
 
+With one picture, a tag that a tagger gave shows in grey how sure it was, such
+as "88%", and a rating that a tagger gave says "by tagger". Click that to keep
+the tag or rating as your own, so that no later tagging changes it. Asking for
+the same rating, by its button or key, keeps it too. One undo takes it back.
+
 | Keys | Does |
 | --- | --- |
 | T | type tags; Esc leaves the box |
@@ -171,7 +185,8 @@ shows how many, with a button to add it to the rest.
 | Cmd or Ctrl + Z | undo |
 | Cmd or Ctrl + Shift + Z, or Ctrl + Y | redo |
 
-The same rating, stars or favorite again takes it off. These keys work while the
+The same rating, stars or favorite again takes it off, but for a rating that a
+tagger gave, which it keeps. These keys work while the
 panel is shown. Undo and redo work without it too, and G, S, Q, E and H also
 while the [menu on a picture](#the-menu-on-a-picture) is open. Undo lasts until
 the app is closed.

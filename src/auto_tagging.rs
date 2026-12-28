@@ -15,7 +15,7 @@ mod reader;
 mod tests;
 mod threshold;
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -113,9 +113,18 @@ pub struct Progress {
     pub stopped: bool,
     /// Unknown until a few pictures have been timed.
     pub left: Option<Duration>,
+    /// How many that the user chose during a pause wait. It does not hold
+    /// them.
+    pub chosen: usize,
 }
 
 impl Progress {
+    /// Whether the button beside it says "Pause", and not "Resume": it pauses,
+    /// or during a pause holds what was chosen since.
+    pub fn pauses(&self, paused: bool) -> bool {
+        !self.stopped && (!paused || self.chosen > 0)
+    }
+
     /// What the bottom bar says.
     pub fn text(&self, paused: bool) -> String {
         let name = if self.retagging {
@@ -126,6 +135,13 @@ impl Progress {
         let count = format!("{} of {}", grouped(self.done), grouped(self.total));
         if self.stopped {
             format!("{name} stopped, {count}")
+        } else if paused && self.chosen > 0 {
+            let chosen = grouped(self.chosen);
+            if self.total - self.done > self.chosen {
+                format!("tagging {chosen} you chose, the rest paused")
+            } else {
+                format!("tagging {chosen} you chose")
+            }
         } else if paused {
             format!("{name} paused, {count}")
         } else if let Some(left) = self.left {
@@ -278,8 +294,8 @@ impl AutoTagging {
         self.send(Command::RetagAll);
     }
 
-    /// Tags these pictures first, also ones tagged before.
-    #[allow(dead_code)] // For the menu on a picture (issue 70).
+    /// Tags these pictures first, also ones tagged before. During a pause they
+    /// are tagged all the same, until it is paused again.
     pub fn ask(&self, pictures: Vec<PictureId>) {
         self.send(Command::Ask(pictures));
     }
@@ -454,6 +470,9 @@ struct Worker {
     batch: Batch,
     written: Instant,
     run_so_far: TaggingRun,
+    /// The pictures counted as done in this run, since the app started, so
+    /// that one chosen again is not in the total twice.
+    counted_done: HashSet<PictureId>,
     /// The files on screen, and whether they are still to be looked up.
     on_screen: Vec<PathBuf>,
     scrolled: bool,
@@ -502,6 +521,7 @@ impl Worker {
             batch: Batch::default(),
             written: Instant::now(),
             run_so_far: TaggingRun::default(),
+            counted_done: HashSet::new(),
             on_screen: Vec::new(),
             scrolled: false,
             paused: false,
@@ -587,7 +607,12 @@ impl Worker {
 
     /// Whether there is a picture that could be tagged now.
     fn able(&self) -> bool {
-        self.tagger.is_some() && !self.paused && !self.stopped && !self.queue.is_empty()
+        let waits = if self.paused {
+            self.queue.chosen() > 0
+        } else {
+            !self.queue.is_empty()
+        };
+        self.tagger.is_some() && !self.stopped && waits
     }
 
     fn take(&mut self, command: Command) {
@@ -622,11 +647,32 @@ impl Worker {
             }
             Command::Finish => self.change(|library| library.edit(|edit| edit.finish_tagging())),
             Command::RetagAll => {
+                self.counted_done.clear();
                 self.change(|library| library.edit(|edit| edit.retag_all()));
                 self.unreadable = 0;
             }
             Command::Ask(pictures) => {
-                self.change(|library| library.edit(|edit| edit.ask_to_tag(&pictures)));
+                // Also those whose files could not be opened before.
+                self.queue.try_again();
+                if self.paused {
+                    self.queue.choose(&pictures);
+                }
+                // What is done is written, and so counted, before it is asked
+                // which of these were.
+                let written = self.write();
+                self.check(written);
+                let again = pictures
+                    .iter()
+                    .filter(|&picture| self.counted_done.remove(picture))
+                    .count();
+                self.change(|library| {
+                    library.edit(|edit| {
+                        edit.ask_to_tag(&pictures)?;
+                        edit.uncount_done(again)
+                    })
+                });
+                // So that these are next, not the one that was read ahead.
+                self.forget_reading();
             }
             Command::SetFolder(folder, on) => {
                 self.change(|library| library.edit(|edit| edit.set_tag_new(folder, on)));
@@ -636,7 +682,12 @@ impl Worker {
                 self.scrolled = true;
             }
             Command::Hold(held) => self.held = held.then(Instant::now),
-            Command::Pause(paused) => self.paused = paused,
+            Command::Pause(paused) => {
+                self.paused = paused;
+                if paused {
+                    self.queue.hold_chosen();
+                }
+            }
             Command::Resume => self.go_on(),
             Command::Close => self.closing = true,
         }
@@ -692,6 +743,7 @@ impl Worker {
             // Stopped first: Windows does not delete files that are open.
             self.use_tagger(None);
             self.apply_due = false;
+            self.counted_done.clear();
             self.change(|library| library.edit(|edit| edit.stop_run()));
         }
         let failed = store.delete(tagger).err().map(|why| why.to_string());
@@ -819,7 +871,15 @@ impl Worker {
         let (Some(library), Some(tagger)) = (&self.library, &self.tagger) else {
             return Ok(false);
         };
-        while let Some(picture) = self.queue.next(not) {
+        loop {
+            let next = if self.paused {
+                self.queue.next_chosen(not)
+            } else {
+                self.queue.next(not)
+            };
+            let Some(picture) = next else {
+                break;
+            };
             match Job::find(library, picture, &tagger.model)? {
                 Some(job) => {
                     self.reader.read(job);
@@ -841,6 +901,14 @@ impl Worker {
 
     /// Tags one picture, and starts reading the one after it.
     fn step(&mut self) -> Result<()> {
+        // One read ahead before a pause is not one to tag during it.
+        if self.paused
+            && self
+                .reading
+                .is_some_and(|picture| !self.queue.is_chosen(picture))
+        {
+            self.forget_reading();
+        }
         if self.reading.is_none() && !self.read_next(None)? {
             return Ok(());
         }
@@ -926,7 +994,7 @@ impl Worker {
             return Ok(());
         };
         let (model, threshold) = (&tagger.model, self.threshold);
-        let (recorded, run) = library.edit_in_background(|edit| {
+        let (recorded, unreadable, run) = library.edit_in_background(|edit| {
             // Not those that were taken out of the queue meanwhile.
             let mut results = Vec::with_capacity(batch.results.len());
             for result in batch.results {
@@ -938,17 +1006,19 @@ impl Worker {
                 edit.record_results(model.name(), model.version(), &results, |n, c| {
                     adjusted(model.needed(n, c), threshold)
                 })?;
-            let mut done = recorded.pictures.len();
+            let mut unreadable = Vec::new();
             for picture in batch.unreadable {
                 if edit.is_waiting(picture)? {
                     edit.set_unreadable(picture)?;
-                    done += 1;
+                    unreadable.push(picture);
                 }
             }
-            edit.count_done(done)?;
-            Ok((recorded, edit.tagging_run()?))
+            edit.count_done(recorded.pictures.len() + unreadable.len())?;
+            Ok((recorded, unreadable, edit.tagging_run()?))
         })?;
         self.run_so_far = run;
+        self.counted_done.extend(&recorded.pictures);
+        self.counted_done.extend(unreadable);
         if !recorded.pictures.is_empty() {
             self.changes.pictures(recorded.pictures);
             lock(&self.news).written = true;
@@ -967,6 +1037,7 @@ impl Worker {
         }
         library.edit_in_background(|edit| edit.end_run())?;
         self.run_so_far = TaggingRun::default();
+        self.counted_done.clear();
         self.count()?;
         match std::mem::take(&mut self.unreadable) {
             0 => {}
@@ -997,6 +1068,7 @@ impl Worker {
             retagging: self.run_so_far.retagging,
             stopped: self.stopped,
             left,
+            chosen: if self.paused { self.queue.chosen() } else { 0 },
         })
     }
 

@@ -16,6 +16,9 @@ pub struct Queue {
     /// Those whose files could not be opened: not tried again until something
     /// changes.
     later: HashSet<PictureId>,
+    /// Those the user chose since tagging was last paused, which a pause does
+    /// not hold.
+    chosen: HashSet<PictureId>,
 }
 
 impl Queue {
@@ -73,8 +76,42 @@ impl Queue {
             .copied()
     }
 
+    /// The user chose these during a pause.
+    pub fn choose(&mut self, pictures: &[PictureId]) {
+        self.chosen.extend(pictures);
+    }
+
+    /// A pause holds everything, also what was chosen before it.
+    pub fn hold_chosen(&mut self) {
+        self.chosen.clear();
+    }
+
+    /// The next of those chosen during a pause, other than `not`.
+    pub fn next_chosen(&self, not: Option<PictureId>) -> Option<PictureId> {
+        self.order
+            .iter()
+            .find(|&&picture| {
+                Some(picture) != not && self.contains(picture) && self.is_chosen(picture)
+            })
+            .copied()
+    }
+
+    /// How many of those chosen during a pause wait.
+    pub fn chosen(&self) -> usize {
+        let waits = self
+            .chosen
+            .iter()
+            .filter(|&&picture| self.contains(picture));
+        waits.count()
+    }
+
+    pub fn is_chosen(&self, picture: PictureId) -> bool {
+        self.chosen.contains(&picture)
+    }
+
     pub fn done(&mut self, picture: PictureId) {
         self.waiting.remove(&picture);
+        self.chosen.remove(&picture);
     }
 
     /// Its file cannot be opened now.
@@ -137,6 +174,21 @@ mod tests {
         let mut queue = filled(&[7, 9], &[1, 2, 3, 4, 5]);
         queue.on_screen(ids([4, 8, 2]).to_vec());
         assert_eq!(order(&mut queue), [7, 9, 4, 2, 1, 3, 5]);
+    }
+
+    #[test]
+    fn those_chosen_during_a_pause_are_told_apart() {
+        let mut queue = filled(&[5], &[1, 2]);
+        let [one, two, five, six] = ids([1, 2, 5, 6]);
+        // Asked for before the pause, so not chosen during it.
+        assert_eq!((queue.chosen(), queue.next_chosen(None)), (0, None));
+        queue.choose(&[two, one, six]);
+        assert_eq!(queue.chosen(), 2, "the last does not wait");
+        assert!(queue.is_chosen(one) && !queue.is_chosen(five));
+        assert_eq!(queue.next_chosen(Some(one)), Some(two));
+        queue.done(one);
+        queue.hold_chosen();
+        assert_eq!((queue.chosen(), queue.next_chosen(None)), (0, None));
     }
 
     #[test]

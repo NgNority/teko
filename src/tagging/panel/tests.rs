@@ -5,10 +5,11 @@ use eframe::egui::{Modifiers, PointerButton, Pos2, Rect, Shape, pos2};
 
 use crate::testing::TempDir;
 
+use crate::library::{Library, Records};
 use crate::panels::{Panels, Side};
 use crate::search::Word;
 
-use super::super::tests::library;
+use super::super::tests::{library, tagged_by};
 use super::*;
 
 const SCREEN: egui::Vec2 = vec2(1280.0, 800.0);
@@ -433,4 +434,54 @@ fn the_list_scrolls_to_the_tag_to_edit() {
         app.places("hat")
     );
     assert!(!app.shows("tag_000"));
+}
+
+/// Where a tagger's marks are written.
+fn marks(app: &App) -> Vec<&str> {
+    let words = app.words.iter().map(|(word, _)| word.as_str());
+    words
+        .filter(|word| word.ends_with('%') || *word == "by tagger")
+        .collect()
+}
+
+#[test]
+fn a_click_on_a_percentage_or_on_by_tagger_keeps_what_a_tagger_gave() {
+    let mut app = App::new("panel-sure", 2);
+    let file = app._dir.path().join("library.db");
+    let mut library = Library::open(&file).unwrap();
+    let pictures: Vec<_> = library.pictures().unwrap().iter().map(|p| p.id).collect();
+    let rating = [(Rating::Sensitive, 0.9)];
+    tagged_by(&mut library, "wd", &pictures, &[("cat", 0.88)], &rating);
+    app.selection.only(0);
+    app.until("showed the tag", |app| app.shows("cat"));
+    assert_eq!(marks(&app), ["by tagger", "88%"]);
+    // The mark is between the name and the button that removes the tag.
+    let (name, sure) = (app.find("cat"), app.find("88%"));
+    assert!(name.right() < sure.left() && sure.right() < SCREEN.x - 22.0);
+
+    app.click(sure.center());
+    app.until("kept it", |app| app.shows("Kept cat on 1 picture"));
+    assert!(app.shows("cat"));
+    assert_eq!(marks(&app), ["by tagger"]);
+    app.click(app.undo("0000.png"));
+    app.until("undid it", |app| app.shows("88%"));
+
+    app.click(app.find("by tagger").center());
+    app.until("kept the rating", |app| {
+        app.shows("Kept the sensitive rating on 1 picture")
+    });
+    assert_eq!(marks(&app), ["88%"]);
+    app.click(app.undo("0000.png"));
+    app.until("undid it", |app| app.shows("by tagger"));
+    // The rating's own button keeps it too, rather than take it off.
+    app.click(app.find("Sensitive").center());
+    app.until("kept the rating", |app| marks(app) == ["88%"]);
+    let library = Library::open(&file).unwrap();
+    let picture = library.picture(pictures[0]).unwrap().unwrap();
+    assert_eq!(picture.rating, Some(Rating::Sensitive));
+
+    // With several pictures, no percentage and no mark.
+    app.selection.toggle(1);
+    app.until("showed both", |app| app.shows("2 pictures"));
+    app.until("read both", |app| marks(app).is_empty());
 }

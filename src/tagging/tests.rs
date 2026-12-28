@@ -561,12 +561,30 @@ fn an_undo_that_can_never_work_does_not_block_those_before_it() {
 
 /// What a tagger does with `pictures` when it is sure of each of `words`.
 fn auto_tag(library: &mut Library, pictures: &[PictureId], words: &[&str]) {
+    tagged_by(
+        library,
+        "wd",
+        pictures,
+        &words.iter().map(|&word| (word, 0.9)).collect::<Vec<_>>(),
+        &[],
+    );
+}
+
+/// What the tagger called `tagger` does with `pictures` when it gives each of
+/// `words` its score.
+pub(crate) fn tagged_by(
+    library: &mut Library,
+    tagger: &str,
+    pictures: &[PictureId],
+    words: &[(&str, f32)],
+    ratings: &[(Rating, f32)],
+) {
     let tags: Vec<TagScore> = words
         .iter()
-        .map(|&name| TagScore {
+        .map(|&(name, score)| TagScore {
             name: name.to_owned(),
             category: Category::General,
-            score: 0.9,
+            score,
         })
         .collect();
     let results: Vec<TaggerResult> = pictures
@@ -574,11 +592,11 @@ fn auto_tag(library: &mut Library, pictures: &[PictureId], words: &[&str]) {
         .map(|&picture| TaggerResult {
             picture,
             tags: tags.clone(),
-            ratings: Vec::new(),
+            ratings: ratings.to_vec(),
         })
         .collect();
     library
-        .edit(|edit| edit.record_results("wd", "1", &results, |_, _| 0.5))
+        .edit(|edit| edit.record_results(tagger, "1", &results, |_, _| 0.5))
         .unwrap();
 }
 
@@ -771,4 +789,160 @@ fn the_thread_changes_tags_and_says_what_there_is_to_know() {
     // It is looked at again after an undo.
     worker.ask(Request::Undo);
     wait(&worker, |news| news.tag.take()?.1);
+}
+
+#[test]
+fn a_tag_kept_stays_when_another_tagger_looks_again() {
+    let dir = TempDir::new("tag-keep");
+    let (mut library, pictures, _) = library(&dir, 1000);
+    let mut history = History::default();
+    tagged_by(
+        &mut library,
+        "wd",
+        &pictures,
+        &[("cat", 0.88), ("dog", 0.7)],
+        &[],
+    );
+    let cat = id(&library, "cat");
+    let by_tagger = library.tagging(pictures[0], cat).unwrap().unwrap();
+
+    let written = history
+        .apply(&mut library, &Change::Keep(cat), &pictures)
+        .unwrap();
+    assert_eq!(written.message, "Kept cat on 1000 pictures");
+    assert_eq!(written.pictures.len(), 1000);
+    let kept = library.tagging(pictures[999], cat).unwrap().unwrap();
+    assert_eq!((kept.source, kept.confidence), (Source::Hand, 1.0));
+
+    // Another tagger, which sees neither.
+    tagged_by(&mut library, "pixai", &pictures, &[("fox", 0.9)], &[]);
+    assert_eq!(names(&library, pictures[500]), ["cat", "fox"]);
+    // Nor does taking the automatic tags off take it.
+    library
+        .edit(|edit| edit.remove_automatic(Some(&pictures), true))
+        .unwrap();
+    assert_eq!(names(&library, pictures[500]), ["cat"]);
+
+    // One undo, and it is the tagger's again.
+    history.undo(&mut library).unwrap();
+    assert_eq!(
+        library.tagging(pictures[999], cat).unwrap().unwrap(),
+        by_tagger
+    );
+    // Only what a tagger gave can be kept.
+    history
+        .apply(&mut library, &add("hat"), &pictures[..1])
+        .unwrap();
+    let hat = id(&library, "hat");
+    let nothing = history
+        .apply(&mut library, &Change::Keep(hat), &pictures)
+        .unwrap();
+    assert_eq!(nothing.message, "Nothing to change");
+}
+
+#[test]
+fn asking_again_for_a_taggers_rating_keeps_it() {
+    let dir = TempDir::new("tag-keep-rating");
+    let (mut library, pictures, _) = library(&dir, 2);
+    let mut history = History::default();
+    let rating = [(Rating::Sensitive, 0.9)];
+    tagged_by(&mut library, "wd", &pictures, &[], &rating);
+    let by = |library: &Library, number: usize| {
+        let picture = library.picture(pictures[number]).unwrap().unwrap();
+        (picture.rating, picture.rating_by)
+    };
+    let change = Change::Rating(Rating::Sensitive);
+
+    let kept = history
+        .apply(&mut library, &change, &pictures[..1])
+        .unwrap();
+    assert_eq!(kept.message, "Kept the sensitive rating on 1 picture");
+    assert_eq!(
+        by(&library, 0),
+        (Some(Rating::Sensitive), Some(Source::Hand))
+    );
+    history.undo(&mut library).unwrap();
+    let tagger = Some(Source::Tagger("wd".to_owned()));
+    assert_eq!(by(&library, 0), (Some(Rating::Sensitive), tagger));
+
+    // One by hand and one by a tagger: both are kept, and then it comes off.
+    history.redo(&mut library).unwrap();
+    history.apply(&mut library, &change, &pictures).unwrap();
+    assert_eq!(
+        by(&library, 1),
+        (Some(Rating::Sensitive), Some(Source::Hand))
+    );
+    history.apply(&mut library, &change, &pictures).unwrap();
+    assert_eq!(by(&library, 0), (None, Some(Source::Hand)));
+
+    // Another rating than the tagger's is just set.
+    tagged_by(&mut library, "wd", &pictures, &[], &rating);
+    assert_eq!(by(&library, 0).0, None, "a hand took it off");
+}
+
+#[test]
+fn a_percentage_is_for_one_picture_and_a_taggers_tags() {
+    let dir = TempDir::new("tag-sure");
+    let (mut library, pictures, files) = library(&dir, 2);
+    let rating = [(Rating::General, 0.9)];
+    tagged_by(&mut library, "wd", &pictures, &[("cat", 0.88)], &rating);
+    History::default()
+        .apply(&mut library, &add("hat"), &pictures)
+        .unwrap();
+    let one = summarize(&library, files[..1].iter()).unwrap();
+    assert_eq!(one.sure.len(), 1, "none for the one added by hand");
+    assert_eq!(one.sure[&id(&library, "cat")], 88);
+    assert!(one.rating_given);
+    let both = summarize(&library, files.iter()).unwrap();
+    assert!(both.sure.is_empty() && !both.rating_given);
+}
+
+#[test]
+fn the_thread_removes_automatic_tags_and_finds_what_to_tag_for_a_thousand() {
+    let dir = TempDir::new("tag-untag");
+    let (mut made, pictures, mut files) = library(&dir, 1000);
+    let rating = [(Rating::General, 0.9)];
+    tagged_by(&mut made, "wd", &pictures, &[("cat", 0.9)], &rating);
+    History::default()
+        .apply(&mut made, &add("hat"), &pictures)
+        .unwrap();
+    files.push(dir.path().join("pictures/not-yet.png"));
+    let worker = Worker::start(dir.path().join("library.db"), &egui::Context::default());
+    let chosen = Files {
+        chosen: (0..files.len()).collect(),
+        all: Arc::from(files),
+    };
+
+    worker.ask(Request::ToTag(chosen.clone()));
+    let found = wait(&worker, |news| {
+        (!news.to_tag.is_empty()).then(|| std::mem::take(&mut news.to_tag))
+    });
+    assert_eq!(found, pictures);
+    assert!(worker.news().written.message.starts_with("1 file is not"));
+
+    worker.ask(Request::RemoveAutomatic(chosen));
+    let written = wait(&worker, |news| {
+        (!news.written.pictures.is_empty()).then(|| std::mem::take(&mut news.written))
+    });
+    assert_eq!(written.pictures, pictures);
+    assert!(written.queue);
+    assert!(
+        written
+            .message
+            .starts_with("Removed automatic tags from 1,000 pictures"),
+        "{}",
+        written.message
+    );
+    for &picture in [&pictures[0], &pictures[999]] {
+        assert_eq!(names(&made, picture), ["hat"]);
+        assert_eq!(made.picture(picture).unwrap().unwrap().rating, None);
+        assert!(made.automatic(picture).unwrap().unwrap().removed);
+    }
+    // Only those that had any are counted.
+    let ids = &pictures[..3];
+    assert_eq!(super::change::with_automatic(&made, ids).unwrap(), 0);
+    tagged_by(&mut made, "wd", &pictures[3..5], &[("cat", 0.9)], &[]);
+    made.edit(|edit| edit.ask_to_tag(&pictures[..2])).unwrap();
+    tagged_by(&mut made, "wd", &pictures[..2], &[("cat", 0.9)], &[]);
+    assert_eq!(super::change::with_automatic(&made, ids).unwrap(), 2);
 }
