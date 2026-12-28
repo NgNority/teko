@@ -556,6 +556,10 @@ impl Panel {
         };
         let edit = egui::TextEdit::singleline(&mut self.text)
             .hint_text("Add tags (T)")
+            .margin(Margin::symmetric(10, 4))
+            // As tall as the search box.
+            .min_size(vec2(0.0, 28.0))
+            .align(egui::Align2::LEFT_CENTER)
             .desired_width(f32::INFINITY);
         // Asked for in every frame, so kept until the word or the tags change.
         let suggested = &mut self.suggested;
@@ -697,7 +701,7 @@ fn heading(ui: &mut egui::Ui, category: Category) {
     };
     ui.horizontal(|ui| {
         ui.set_min_height(ui.spacing().interact_size.y);
-        ui.label(RichText::new(name).weak().small());
+        ui.label(RichText::new(name).weak().size(11.0));
     });
 }
 

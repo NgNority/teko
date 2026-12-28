@@ -142,6 +142,8 @@ impl SavedMenu {
         let edit = egui::TextEdit::singleline(&mut naming.name)
             .id(Id::unique("saved search name"))
             .hint_text("Name")
+            // A menu's style leaves the words on the box's edge.
+            .margin(egui::Margin::symmetric(8, 4))
             .desired_width(f32::INFINITY);
         let response = ui.add(edit);
         if std::mem::take(&mut naming.focus) {

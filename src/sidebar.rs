@@ -56,6 +56,8 @@ impl Sidebar {
             self.everything = (vocabulary, common);
         }
         panels.show(ui, Side::Sidebar, None, |ui| {
+            // The panel's own frame leaves less above than beside.
+            ui.add_space(6.0);
             if recent {
                 recent_searches(ui, search);
                 ui.separator();
@@ -155,7 +157,7 @@ fn heading(ui: &mut egui::Ui, category: Category) {
     };
     ui.horizontal(|ui| {
         ui.set_min_height(ui.spacing().interact_size.y);
-        ui.label(RichText::new(name).weak().small());
+        ui.label(RichText::new(name).weak().size(11.0));
     });
 }
 
