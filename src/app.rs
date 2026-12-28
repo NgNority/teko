@@ -25,7 +25,7 @@ use crate::searcher::Results;
 use crate::selection::Selection;
 use crate::settings::Settings;
 use crate::settings_window::SettingsWindow;
-use crate::sidebar::Sidebar;
+use crate::sidebar::{Manage, Sidebar};
 use crate::stats::{Clock, Timing};
 use crate::tag_files::TagFiles;
 use crate::tagging::{Panel, Targets};
@@ -276,12 +276,21 @@ impl BooruManager {
             && matches!(self.folder, Folder::Listed(..))
         {
             let found = self.found.as_ref().map(|found| &*found.tags);
-            sidebar.show(ui, search, found, self.settings.recent_searches);
+            if let Some(manage) = sidebar.show(ui, search, found, self.settings.recent_searches)
+                && let Some(panel) = &mut self.tagging
+            {
+                let tag = match manage {
+                    Manage::Tags => None,
+                    Manage::Tag(name) => Some(name),
+                };
+                panel.open_manager(ui.ctx(), tag);
+            }
         }
     }
 
-    /// The panel with the tags of what is selected or shown large.
-    fn details(&mut self, ui: &mut egui::Ui) {
+    /// Tells search what tagging has written, and draws the window for
+    /// managing tags, which takes every key while it is open.
+    fn manage(&mut self, ctx: &egui::Context) {
         let Some(panel) = &mut self.tagging else {
             return;
         };
@@ -303,7 +312,14 @@ impl BooruManager {
             .as_ref()
             .map(SearchBar::vocabulary)
             .unwrap_or_default();
-        panel.manage(ui.ctx(), &vocabulary);
+        panel.manage(ctx, &vocabulary);
+    }
+
+    /// The panel with the tags of what is selected or shown large.
+    fn details(&mut self, ui: &mut egui::Ui) {
+        let Some(panel) = &mut self.tagging else {
+            return;
+        };
         let Folder::Listed(all, _) = &self.folder else {
             return;
         };
@@ -318,7 +334,18 @@ impl BooruManager {
             selection: &self.selection,
         };
         let recorded = self.folders.as_ref().and_then(Folders::recorded);
-        let Some(index) = panel.show(ui, targets, &vocabulary, recorded) else {
+        let vocabulary = self
+            .search
+            .as_ref()
+            .map(SearchBar::vocabulary)
+            .unwrap_or_default();
+        let asked = panel.show(ui, targets, &vocabulary, recorded);
+        if let Some((tag, exclude)) = asked.search
+            && let Some(search) = &mut self.search
+        {
+            search.refine(ui.ctx(), &tag, exclude);
+        }
+        let Some(index) = asked.go else {
             return;
         };
         match &mut self.viewer {
@@ -506,14 +533,18 @@ impl eframe::App for BooruManager {
         let exporting = self.folders.as_ref().is_some_and(Folders::covered);
         let may_open = !exporting && self.bench.is_none();
         // Applied after the bar, which borrows what this needs.
-        let mut chosen = self
-            .settings_window
-            .show(ui.ctx(), &mut self.settings, may_open);
+        let managing = self.tagging.as_ref().is_some_and(Panel::managing);
+        let mut chosen =
+            self.settings_window
+                .show(ui.ctx(), &mut self.settings, may_open && !managing);
+        // So does the window for managing tags.
+        self.manage(ui.ctx());
         // The keys for tags come first of the rest, and none are anyone else's
         // while a tag is being typed.
         let mut typing = false;
         // Nor are any for what a window is over.
-        let covered = exporting || self.settings_window.is_open();
+        let managing = self.tagging.as_ref().is_some_and(Panel::managing);
+        let covered = exporting || self.settings_window.is_open() || managing;
         // The menu on a picture takes the keys that are not for what it has.
         if covered || self.viewer.is_some() {
             self.menu.close();
@@ -564,10 +595,9 @@ impl eframe::App for BooruManager {
                             let shown = ui.toggle_value(&mut self.settings.sidebar, "Sidebar");
                             chosen |= shown.changed();
                         }
-                        if let Some(panel) = &mut self.tagging {
+                        if self.tagging.is_some() {
                             let shown = ui.toggle_value(&mut self.settings.details, "Tags");
                             chosen |= shown.changed();
-                            panel.manage_button(ui);
                             ui.separator();
                         }
                         if let Some(viewer) = &mut self.viewer {

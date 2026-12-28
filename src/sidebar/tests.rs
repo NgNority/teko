@@ -6,7 +6,7 @@ use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2}
 
 use super::*;
 use crate::indexer::Listing;
-use crate::library::{ContentHash, Kind, Library, NewPicture, RelativePath, Source};
+use crate::library::{ContentHash, Edit, Kind, Library, NewPicture, RelativePath, Source};
 use crate::testing::TempDir;
 
 /// The search bar and the sidebar in a window, driven by events, as the app
@@ -18,6 +18,8 @@ struct Window {
     sidebar: Sidebar,
     /// Whether the sidebar lists the latest searches.
     recent: bool,
+    /// What was last asked of the window for managing tags.
+    manage: Option<Manage>,
     /// Each piece of text drawn in the last frame, and where.
     texts: Vec<(String, Rect)>,
     time: f64,
@@ -26,6 +28,11 @@ struct Window {
 
 impl Window {
     fn new(label: &str) -> Self {
+        Self::with(label, |_| Ok(()))
+    }
+
+    /// With `more` done to the library before the window reads it.
+    fn with(label: &str, more: impl FnOnce(&Edit) -> crate::library::Result<()>) -> Self {
         let dir = TempDir::new(label);
         let root = dir.path().join("pictures");
         let database = dir.path().join("library.db");
@@ -48,7 +55,8 @@ impl Window {
                     let tag = edit.tag_for(tag, Category::General)?;
                     edit.add_tag(picture, tag, &Source::Hand, 1.0)?;
                 }
-                edit.save_search("Alone", "solo order:name")
+                edit.save_search("Alone", "solo order:name")?;
+                more(edit)
             })
             .unwrap();
 
@@ -64,11 +72,14 @@ impl Window {
             bar,
             sidebar,
             recent: true,
+            manage: None,
             texts: Vec::new(),
             time: 0.0,
             dir,
         };
         window.until("solo");
+        // Saved searches are read on a thread of their own.
+        window.wait(|window| !window.bar.saved_menu().searches().is_empty());
         window
     }
 
@@ -82,9 +93,12 @@ impl Window {
         };
         self.bar.update();
         let (bar, sidebar, recent) = (&mut self.bar, &mut self.sidebar, self.recent);
+        let manage = &mut self.manage;
         let mut output = self.ctx.run_ui(input, |ui| {
             egui::Panel::top("search").show(ui, |ui| bar.show(ui, None));
-            sidebar.show(ui, bar, None, recent);
+            if let Some(asked) = sidebar.show(ui, bar, None, recent) {
+                *manage = Some(asked);
+            }
         });
         // There is no GPU to give the font texture to.
         output.textures_delta.clear();
@@ -135,11 +149,35 @@ impl Window {
     }
 
     fn click_at(&mut self, at: Pos2) {
+        self.press(at, PointerButton::Primary);
+    }
+
+    /// Where a tag is in the list of common ones, and not in the search box.
+    #[track_caller]
+    fn listed(&self, tag: &str) -> Pos2 {
+        let heading = self.place("Common tags").unwrap();
+        let found = self
+            .texts
+            .iter()
+            .find(|(drawn, rect)| drawn == tag && rect.top() > heading.y);
+        let found = found.unwrap_or_else(|| panic!("no {tag:?} in {:?}", self.texts));
+        found.1.center()
+    }
+
+    #[track_caller]
+    fn right_click(&mut self, tag: &str) {
+        let at = self.listed(tag);
+        self.press(at, PointerButton::Secondary);
+        // The menu is measured in its first frame, and seen from the next.
+        self.run(Vec::new());
+    }
+
+    fn press(&mut self, at: Pos2, which: PointerButton) {
         // Not soon enough after the last to be a double one.
         self.time += 1.0;
         let button = |pressed| Event::PointerButton {
             pos: at,
-            button: PointerButton::Primary,
+            button: which,
             pressed,
             modifiers: Modifiers::NONE,
         };
@@ -438,4 +476,72 @@ fn a_click_elsewhere_or_on_the_button_closes_the_list() {
     assert!(window.bar.saved_menu().is_open());
     window.bookmark();
     assert!(!window.bar.saved_menu().is_open());
+}
+
+#[test]
+fn the_manage_button_beside_the_common_tags_asks_for_the_window() {
+    let mut window = Window::new("sidebar-manage-button");
+    let heading = window.place("Common tags").unwrap();
+    let button = window.place("Manage").unwrap();
+    assert!((heading.y - button.y).abs() < 4.0 && heading.x < button.x);
+    window.click("Manage");
+    assert_eq!(window.manage, Some(Manage::Tags));
+}
+
+#[test]
+fn a_right_click_on_a_tag_offers_the_search_and_editing_it() {
+    let mut window = Window::new("sidebar-menu");
+    window.right_click("smile");
+    window.click("Add to the search");
+    assert_eq!(window.bar.text(), "smile");
+    // Gone from the next frame on.
+    window.run(Vec::new());
+    assert!(window.place("Leave out of the search").is_none());
+
+    window.right_click("smile");
+    window.click("Leave out of the search");
+    assert_eq!(window.bar.text(), "-smile");
+    assert_eq!(window.manage, None);
+
+    window.right_click("smile");
+    window.click("Edit this tag…");
+    assert_eq!(window.manage, Some(Manage::Tag("smile".to_owned())));
+}
+
+#[test]
+fn the_menu_is_of_the_tag_last_clicked_and_opens_anywhere_on_its_row() {
+    let mut window = Window::new("sidebar-menu-row");
+    let (solo, smile) = (window.listed("solo"), window.listed("smile"));
+    // The lower one first, as its menu opens below it.
+    let (upper, lower, upper_name) = if solo.y < smile.y {
+        (solo, smile, "solo")
+    } else {
+        (smile, solo, "smile")
+    };
+    window.press(lower, PointerButton::Secondary);
+    window.run(Vec::new());
+    // On the button that leaves the tag out, which is not pressed by this.
+    let button = window
+        .texts
+        .iter()
+        .find(|(text, rect)| text == "−" && (rect.center().y - upper.y).abs() < 6.0);
+    let button = button.unwrap().1.center();
+    window.press(button, PointerButton::Secondary);
+    window.run(Vec::new());
+    assert_eq!(window.bar.text(), "");
+    window.click("Add to the search");
+    assert_eq!(window.bar.text(), upper_name);
+}
+
+#[test]
+fn a_tag_listed_only_because_another_implies_it_is_the_one_edited() {
+    let mut window = Window::with("sidebar-menu-implied", |edit| {
+        let people = edit.tag_for("people", Category::General)?;
+        let solo = edit.tag_for("solo", Category::General)?;
+        edit.add_implication(solo, people)
+    });
+    window.until("people");
+    window.right_click("people");
+    window.click("Edit this tag…");
+    assert_eq!(window.manage, Some(Manage::Tag("people".to_owned())));
 }

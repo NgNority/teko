@@ -135,9 +135,14 @@ the app is closed.
 
 ### Managing tags
 
-"Manage tags" in the top bar opens a window with every tag and how many pictures
-a search for it finds, the most used first. Type to filter by name or alias, and
-click a tag to work on it.
+"Manage" beside "Common tags" in the sidebar opens a window with every tag and
+how many pictures a search for it finds, the most used first. Type to filter by
+name or alias, and click a tag to work on it. The cross, Esc or a click outside
+closes the window. In a text box, the first Esc only leaves the box.
+
+To go straight to one tag, right-click it, in the sidebar or in the panel at the
+right, and choose "Edit this tag…". That works in the panel while the sidebar is
+hidden.
 
 - **Category and name.** A rename keeps the old name as an alias, unless you
   untick that. Saved searches that use the old name then go on working.
@@ -151,8 +156,9 @@ click a tag to work on it.
   and leaves its name behind as an alias of that one.
 - **Delete** takes the tag off every picture.
 
-Each change shows in the search at once. "Undo" and "Redo", or their keys, take
-back changes made here and tagging done by hand, newest first.
+Each change shows in the search at once. The undo and redo arrows at the top of
+the window, or their keys, take back changes made here and tagging done by hand,
+newest first.
 
 ### GIFs in the grid
 
@@ -312,7 +318,9 @@ the settings, hides the list.
 Below them it lists the tags that the most pictures in the grid have,
 by category, with how many: of the whole library, or of what a search found.
 Click a tag, or its `+`, to add it to the search, and its `−` to leave out the
-pictures that have it. "Sidebar" in the top bar hides it.
+pictures that have it. A right click on a tag offers both, and "Edit this tag…",
+and so does a right click on a tag in the panel at the right. "Sidebar" in the
+top bar hides the sidebar.
 
 ### Saved searches
 

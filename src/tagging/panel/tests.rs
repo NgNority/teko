@@ -5,6 +5,8 @@ use eframe::egui::{Modifiers, PointerButton, Pos2, Rect, Shape, pos2};
 
 use crate::testing::TempDir;
 
+use crate::search::Word;
+
 use super::super::tests::library;
 use super::*;
 
@@ -19,6 +21,9 @@ struct App {
     time: f64,
     /// The words the last frame drew, and where.
     words: Vec<(String, Rect)>,
+    vocabulary: Arc<Vocabulary>,
+    /// What was last asked to be searched for.
+    search: Option<(String, bool)>,
     /// Kept until the test ends.
     _dir: TempDir,
 }
@@ -39,6 +44,8 @@ impl App {
             selection: Selection::default(),
             time: 0.0,
             words: Vec::new(),
+            vocabulary: Arc::default(),
+            search: None,
             _dir: dir,
         }
     }
@@ -52,7 +59,7 @@ impl App {
             events,
             ..Default::default()
         };
-        let vocabulary = Arc::new(Vocabulary::default());
+        let vocabulary = Arc::clone(&self.vocabulary);
         let targets = Targets {
             files: &self.files,
             viewing: None,
@@ -60,8 +67,12 @@ impl App {
         };
         let mut output = self.ctx.run_ui(input, |ui| {
             self.panel.written();
-            self.panel.keys(ui.ctx(), targets, true);
-            self.panel.show(ui, targets, &vocabulary, None);
+            self.panel.manage(ui.ctx(), &vocabulary);
+            if !self.panel.managing() {
+                self.panel.keys(ui.ctx(), targets, true);
+            }
+            let asked = self.panel.show(ui, targets, &vocabulary, None);
+            self.search = asked.search.or(self.search.take());
         });
         // There is no GPU to give the font texture to.
         output.textures_delta.clear();
@@ -113,6 +124,10 @@ impl App {
         !self.places(word).is_empty()
     }
 
+    fn starts(&self, words: &str) -> bool {
+        self.words.iter().any(|(text, _)| text.starts_with(words))
+    }
+
     fn click(&mut self, at: Pos2) {
         // Not soon enough after the last to be a double one.
         self.time += 1.0;
@@ -125,6 +140,31 @@ impl App {
     fn undo(&self, title: &str) -> Pos2 {
         let right = SCREEN.x - f32::from(MARGIN);
         pos2(right - 28.0 - 2.0 - 14.0, self.find(title).center().y)
+    }
+
+    fn right_click(&mut self, at: Pos2) {
+        self.time += 1.0;
+        self.run(vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            self.run(vec![Event::PointerButton {
+                pos: at,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        // The menu is measured in its first frame, and seen from the next.
+        self.run(Vec::new());
+    }
+
+    /// Gives the picture the tag, through the tag box, and leaves the box.
+    fn tag(&mut self, tag: &str) {
+        let box_ = self.find("Add tags (T)").center();
+        self.click(box_);
+        self.run(vec![Event::Text(tag.to_owned())]);
+        self.run(vec![key(Key::Enter)]);
+        self.click(pos2(100.0, 100.0));
+        self.until("added the tag", |app| app.shows(tag));
     }
 
     fn drag(&mut self, from: Pos2, to: Pos2) {
@@ -262,4 +302,129 @@ fn everything_fits_at_the_narrowest_width() {
     let middle = (narrow + SCREEN.x) / 2.0;
     assert!(app.find("General").right() < middle);
     assert!(app.find("Questionable").right() < middle);
+}
+
+/// Where the cross of the window for managing tags is.
+const CROSS: Pos2 = pos2(
+    (SCREEN.x + 760.0) / 2.0 - 24.0,
+    (SCREEN.y - 500.0) / 2.0 + 22.0,
+);
+
+/// One picture with the tag `hat`, shown in the panel.
+fn with_a_tag(label: &str) -> App {
+    let mut app = App::new(label, 1);
+    app.selection.only(0);
+    app.until("showed the file", |app| app.shows("No tags yet."));
+    app.tag("hat");
+    app
+}
+
+#[test]
+fn a_right_click_on_a_tag_of_the_panel_offers_the_search_and_editing_it() {
+    let mut app = with_a_tag("panel-menu");
+    let row = app.find("hat").center();
+    app.right_click(row);
+    app.click(app.find("Add to the search").center());
+    assert_eq!(app.search.take(), Some(("hat".to_owned(), false)));
+    // Gone from the next frame on.
+    app.run(Vec::new());
+    assert!(!app.shows("Add to the search"));
+
+    app.right_click(row);
+    app.click(app.find("Leave out of the search").center());
+    assert_eq!(app.search.take(), Some(("hat".to_owned(), true)));
+
+    app.right_click(row);
+    app.click(app.find("Edit this tag…").center());
+    assert!(app.panel.managing());
+    app.until("opened the tag", |app| app.starts("On 1 picture."));
+    assert!(app.shows("Manage tags"));
+    assert_eq!(app.search, None);
+}
+
+#[test]
+fn the_window_closes_at_escape_its_cross_and_a_click_outside() {
+    let mut app = with_a_tag("panel-close");
+    let ctx = app.ctx.clone();
+    let open = |app: &mut App| {
+        app.panel.open_manager(&ctx, Some("hat".to_owned()));
+        app.until("opened the tag", |app| app.starts("On 1 picture."));
+    };
+
+    open(&mut app);
+    app.run(vec![key(Key::Escape)]);
+    assert!(!app.panel.managing());
+
+    open(&mut app);
+    app.click(CROSS);
+    assert!(!app.panel.managing());
+
+    open(&mut app);
+    app.click(pos2(20.0, 400.0));
+    assert!(!app.panel.managing());
+
+    // From a text box, the first Esc only leaves the box.
+    open(&mut app);
+    app.click(app.find("Filter tags").center());
+    app.run(vec![key(Key::Escape)]);
+    assert!(app.panel.managing());
+    app.run(vec![key(Key::Escape)]);
+    assert!(!app.panel.managing());
+}
+
+#[test]
+fn keys_do_not_reach_what_is_behind_the_window_but_undo_still_works() {
+    let mut app = with_a_tag("panel-keys");
+    let ctx = app.ctx.clone();
+    app.panel.open_manager(&ctx, Some("hat".to_owned()));
+    app.until("opened the tag", |app| app.starts("On 1 picture."));
+
+    // H would make the picture a favorite.
+    app.run(vec![key(Key::H)]);
+    let left = app.ctx.input(|input| !input.events.is_empty());
+    assert!(!left, "a key was left for the grid");
+
+    app.run(vec![Event::Key {
+        key: Key::Z,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    }]);
+    app.until("took the tag back", |app| app.starts("On 0 pictures."));
+    app.run(vec![key(Key::Escape)]);
+    app.until("showed the panel again", |app| app.shows("No tags yet."));
+    assert!(app.shows("♡"));
+}
+
+#[test]
+fn the_list_scrolls_to_the_tag_to_edit() {
+    let mut app = with_a_tag("panel-reveal");
+    let words = (0..200).map(|number| Word {
+        name: format!("tag_{number:03}"),
+        category: Category::General,
+        count: 1,
+        aliases: Vec::new(),
+    });
+    let hat = Word {
+        name: "hat".to_owned(),
+        category: Category::General,
+        count: 1,
+        aliases: Vec::new(),
+    };
+    app.vocabulary = Arc::new(Vocabulary {
+        tags: words.chain([hat]).collect(),
+    });
+    let ctx = app.ctx.clone();
+    app.panel.open_manager(&ctx, Some("hat".to_owned()));
+    app.until("opened the tag", |app| app.starts("On 1 picture."));
+    // In the list, which is left of the middle, as well as beside it.
+    assert!(
+        app.places("hat")
+            .iter()
+            .any(|rect| rect.left() < SCREEN.x / 2.0 - 140.0),
+        "{:?}",
+        app.places("hat")
+    );
+    assert!(!app.shows("tag_000"));
 }

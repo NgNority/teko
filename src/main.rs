@@ -5,6 +5,7 @@ mod animation;
 mod app;
 mod bench;
 mod cache;
+mod dialog;
 mod folders;
 mod full;
 mod grid;
@@ -35,6 +36,7 @@ mod sidebar;
 mod stats;
 mod suggest;
 mod tag_files;
+mod tag_menu;
 mod tagging;
 #[cfg(test)]
 mod testing;

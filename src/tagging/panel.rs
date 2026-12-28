@@ -14,6 +14,7 @@ use crate::library::{Category, Rating, TagId};
 use crate::search::Vocabulary;
 use crate::selection::Selection;
 use crate::suggest::{self, colour};
+use crate::tag_menu::{self, Choice};
 
 use super::change::{CATEGORIES, Change, Summary};
 use super::manager::Manager;
@@ -85,7 +86,7 @@ impl Targets<'_> {
             .unwrap_or(self.files.len())
     }
 
-    fn key(&self) -> Asked {
+    fn key(&self) -> Shown {
         (
             Arc::as_ptr(self.files).cast::<PathBuf>() as usize,
             self.viewing,
@@ -94,8 +95,17 @@ impl Targets<'_> {
     }
 }
 
+/// What the panel asks of the rest of the app.
+#[derive(Default)]
+pub struct Asked {
+    /// A file to move to.
+    pub go: Option<usize>,
+    /// A tag to add to the search, or with `true` to leave out of it.
+    pub search: Option<(String, bool)>,
+}
+
 /// Which files were last asked about.
-type Asked = (usize, Option<usize>, u64);
+type Shown = (usize, Option<usize>, u64);
 
 /// A line of the list of tags.
 enum Row {
@@ -105,7 +115,7 @@ enum Row {
 
 pub struct Panel {
     worker: Worker,
-    asked: Option<Asked>,
+    asked: Option<Shown>,
     /// Of the latest question to the worker.
     number: u64,
     summary: Option<Arc<Summary>>,
@@ -171,17 +181,19 @@ impl Panel {
         (!written.pictures.is_empty() || written.tags).then_some(written)
     }
 
-    /// The button that opens the window for managing tags.
-    pub fn manage_button(&mut self, ui: &mut egui::Ui) {
-        ui.toggle_value(&mut self.manager.open, "Manage tags");
+    /// Opens the window for managing tags, with the tag named `tag` chosen if
+    /// one is given.
+    pub fn open_manager(&mut self, ctx: &egui::Context, tag: Option<String>) {
+        self.manager.open(ctx, &self.worker, tag);
     }
 
     /// Whether that window is open.
     pub fn managing(&self) -> bool {
-        self.manager.open
+        self.manager.is_open()
     }
 
-    /// Draws that window, if it is open. Call whether or not the panel is
+    /// Draws that window, if it is open. It takes every key while it is, so
+    /// call this before anything else reads them, whether or not the panel is
     /// shown.
     pub fn manage(&mut self, ctx: &egui::Context, vocabulary: &Arc<Vocabulary>) {
         self.manager
@@ -189,14 +201,12 @@ impl Panel {
     }
 
     /// Acts on the keys, taking the ones it uses out of the input. Call before
-    /// anything else reads them. `shown` says whether the panel is, or the menu
-    /// on a picture: only undo and redo work without them. Returns whether a tag is being typed, so that nothing
-    /// else should act on keys.
+    /// anything else reads them, and only while no window is over the panel.
+    /// `shown` says whether the panel is, or the menu on a picture: only undo
+    /// and redo work without them. Returns whether a tag is being typed, so
+    /// that nothing else should act on keys.
     pub fn keys(&mut self, ctx: &egui::Context, targets: Targets, shown: bool) -> bool {
-        if self.manager.confirming(ctx) {
-            return true;
-        }
-        if self.manager.typing || (shown && self.typing) {
+        if shown && self.typing {
             // Outside the list of suggestions, Esc has already taken the box's
             // focus away. It should do no more.
             if !self.suggesting {
@@ -208,9 +218,14 @@ impl Panel {
             return false;
         }
         let count = if shown { targets.count() } else { 0 };
+        let mut history = Vec::new();
         let mut used = Vec::new();
         ctx.input_mut(|input| {
             input.events.retain(|event| {
+                if let Some(request) = history_key(event) {
+                    history.push(request);
+                    return false;
+                }
                 let Event::Key {
                     key,
                     pressed: true,
@@ -222,7 +237,6 @@ impl Panel {
                 };
                 let command = modifiers.command || modifiers.ctrl;
                 let ours = match key {
-                    Key::Z | Key::Y => command && !modifiers.alt,
                     _ if STARS.contains(&key) => command && !modifiers.alt && count > 0,
                     _ if command || modifiers.alt || modifiers.shift => false,
                     TYPE => count > 0,
@@ -231,16 +245,16 @@ impl Panel {
                     _ => count > 0 && RATINGS.iter().any(|&(rating, ..)| rating == key),
                 };
                 if ours {
-                    used.push((key, modifiers.shift));
+                    used.push(key);
                 }
                 !ours
             });
         });
-        for (key, shift) in used {
+        for request in history {
+            self.worker.ask(request);
+        }
+        for key in used {
             match key {
-                Key::Z if shift => self.worker.ask(Request::Redo),
-                Key::Z => self.worker.ask(Request::Undo),
-                Key::Y => self.worker.ask(Request::Redo),
                 TYPE => {
                     self.focus = true;
                     // Or the t would be typed into the box it opens.
@@ -279,14 +293,14 @@ impl Panel {
     }
 
     /// Draws the panel. `vocabulary` holds the tags to suggest, and `recorded` is how many files the library has read,
-    /// or `None` while it is still busy. Returns a file to move to.
+    /// or `None` while it is still busy.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         targets: Targets,
         vocabulary: &Arc<Vocabulary>,
         recorded: Option<usize>,
-    ) -> Option<usize> {
+    ) -> Asked {
         // What was not in the library may be now.
         if let Some(recorded) = recorded
             && recorded != self.recorded
@@ -296,7 +310,7 @@ impl Panel {
         }
         self.ask_about(targets);
 
-        let mut go = None;
+        let mut asked = Asked::default();
         let (undoes, redoes) = {
             let mut news = self.worker.news();
             if let Some((number, summary)) = &news.summary
@@ -312,7 +326,7 @@ impl Panel {
                 && found.from.as_ref() == targets.files.get(targets.place())
             {
                 match found.next {
-                    Some(next) => go = targets.files.iter().position(|file| *file == next),
+                    Some(next) => asked.go = targets.files.iter().position(|file| *file == next),
                     None => "There are no other untagged pictures.".clone_into(&mut self.message),
                 }
             }
@@ -333,9 +347,11 @@ impl Panel {
                 egui::ScrollArea::vertical()
                     .id_salt("details")
                     .auto_shrink(false)
-                    .show(ui, |ui| self.details(ui, targets, vocabulary));
+                    .show(ui, |ui| {
+                        asked.search = self.details(ui, targets, vocabulary);
+                    });
             });
-        go
+        asked
     }
 
     fn ask_about(&mut self, targets: Targets) {
@@ -419,12 +435,18 @@ impl Panel {
             });
     }
 
-    fn details(&mut self, ui: &mut egui::Ui, targets: Targets, vocabulary: &Arc<Vocabulary>) {
+    /// Returns a tag to add to the search, or to leave out of it.
+    fn details(
+        &mut self,
+        ui: &mut egui::Ui,
+        targets: Targets,
+        vocabulary: &Arc<Vocabulary>,
+    ) -> Option<(String, bool)> {
         if targets.count() == 0 {
             self.typing = false;
             self.focus = false;
             ui.label("Select pictures to tag them.");
-            return;
+            return None;
         }
         let summary = self.summary.clone().unwrap_or_default();
         if summary.unknown > 0 {
@@ -438,7 +460,7 @@ impl Panel {
         ui.separator();
         section(ui, "Tags");
         self.tag_box(ui, targets, vocabulary);
-        self.tags(ui, targets, &summary);
+        self.tags(ui, targets, &summary)
     }
 
     /// The four ratings, two to a row.
@@ -603,12 +625,19 @@ impl Panel {
         }
     }
 
-    fn tags(&mut self, ui: &mut egui::Ui, targets: Targets, summary: &Summary) {
+    /// The tags of the pictures. Returns one to add to the search, or to leave
+    /// out of it.
+    fn tags(
+        &mut self,
+        ui: &mut egui::Ui,
+        targets: Targets,
+        summary: &Summary,
+    ) -> Option<(String, bool)> {
         if summary.tags.is_empty() {
             if summary.pictures > 0 {
                 ui.weak("No tags yet.");
             }
-            return;
+            return None;
         }
         let mut rows = Vec::with_capacity(summary.tags.len() + CATEGORIES.len());
         let mut category = None;
@@ -620,6 +649,7 @@ impl Panel {
             rows.push(Row::Tag(index));
         }
         let mut change = None;
+        let mut chosen = None;
         let height = ui.spacing().interact_size.y;
         let room = ui.available_height().max(TAGS_HEIGHT);
         ui.spacing_mut().scroll.floating_allocated_width = SCROLL_BAR;
@@ -636,15 +666,28 @@ impl Panel {
                         Row::Tag(index) => {
                             let (tag, count) = &summary.tags[index];
                             let colour = colour(tag.category, ui.visuals().dark_mode);
-                            change =
-                                tag_row(ui, tag.id, &tag.name, colour, *count, summary.pictures)
-                                    .or(change.take());
+                            let (pressed, row) =
+                                tag_row(ui, tag.id, &tag.name, colour, *count, summary.pictures);
+                            change = pressed.or(change.take());
+                            let menu = Id::unique(("panel tag menu", &tag.name));
+                            if let Some(choice) = tag_menu::show(&row, menu) {
+                                chosen = Some((choice, tag.name.clone()));
+                            }
                         }
                     }
                 }
             });
         if let Some(change) = change {
             self.apply(change, targets);
+        }
+        let (choice, name) = chosen?;
+        match choice {
+            Choice::Add => Some((name, false)),
+            Choice::LeaveOut => Some((name, true)),
+            Choice::Edit => {
+                self.open_manager(ui.ctx(), Some(name));
+                None
+            }
         }
     }
 }
@@ -663,8 +706,8 @@ fn heading(ui: &mut egui::Ui, category: Category) {
     });
 }
 
-/// One tag, and what to do if one of its buttons is pressed. `count` of the
-/// `pictures` shown have it.
+/// One tag: what to do if one of its buttons is pressed, and its whole row.
+/// `count` of the `pictures` shown have it.
 fn tag_row(
     ui: &mut egui::Ui,
     tag: TagId,
@@ -672,11 +715,11 @@ fn tag_row(
     colour: Color32,
     count: usize,
     pictures: usize,
-) -> Option<Change> {
+) -> (Option<Change>, egui::Response) {
     let mut change = None;
     let height = ui.spacing().interact_size.y;
     let size = vec2(ui.available_width(), height);
-    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+    let row = ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let remove = IconButton {
             icon: Icon::Close,
@@ -707,7 +750,7 @@ fn tag_row(
             ui.add(egui::Label::new(RichText::new(name).color(colour)).truncate());
         });
     });
-    change
+    (change, row.response)
 }
 
 /// What was just done. A long one is cut short, and shown whole on pointing at
@@ -747,9 +790,32 @@ fn title(ui: &mut egui::Ui, targets: Targets) {
     }
 }
 
+/// What a key asks of the history of changes: Cmd or Ctrl+Z takes the last one
+/// back, and with Shift, or with Y, it is done again.
+pub(super) fn history_key(event: &Event) -> Option<Request> {
+    let Event::Key {
+        key,
+        pressed: true,
+        modifiers,
+        ..
+    } = *event
+    else {
+        return None;
+    };
+    if !(modifiers.command || modifiers.ctrl) || modifiers.alt {
+        return None;
+    }
+    match key {
+        Key::Z if modifiers.shift => Some(Request::Redo),
+        Key::Z => Some(Request::Undo),
+        Key::Y => Some(Request::Redo),
+        _ => None,
+    }
+}
+
 /// Undo or redo, as an icon. `what` it would take back or do again is told on
 /// pointing at it. Returns whether it was pressed.
-fn history_button(
+pub(super) fn history_button(
     ui: &mut egui::Ui,
     icon: Icon,
     name: &'static str,

@@ -2,11 +2,10 @@
 //! use at once.
 
 use eframe::egui::{
-    self, Align, Color32, Event, Id, Key, Layout, Modifiers, Rect, RichText, Slider, Ui, UiBuilder,
-    pos2, vec2,
+    self, Align, Key, Layout, Modifiers, Rect, RichText, Slider, Ui, UiBuilder, pos2, vec2,
 };
 
-use crate::icons::{Icon, IconButton};
+use crate::dialog::{self, Dialog, heading};
 use crate::preview::FPS;
 use crate::settings::{MOVING, Settings};
 
@@ -24,8 +23,6 @@ const SWITCH: f32 = 60.0;
 const WORDS: f32 = 200.0;
 /// The width that the list of keys takes two columns in.
 const TWO_COLUMNS: f32 = 440.0;
-/// How dark what is behind goes.
-const DIM: u8 = 140;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Section {
@@ -55,15 +52,7 @@ impl SettingsWindow {
 
     pub fn open(&mut self, ctx: &egui::Context) {
         self.open = true;
-        // No menu or list of suggestions stays open behind it, and no field
-        // goes on being typed in.
-        egui::Popup::close_all(ctx);
-        ctx.memory_mut(|memory| {
-            if let Some(focused) = memory.focused() {
-                memory.surrender_focus(focused);
-            }
-        });
-        ctx.request_repaint();
+        dialog::take_over(ctx);
     }
 
     /// Opens the window at Cmd or Ctrl+`,` if `may_open`, and draws it while it
@@ -81,41 +70,30 @@ impl SettingsWindow {
         }
 
         let mut changed = false;
-        let mut close = false;
-        let screen = ctx.content_rect().size();
-        let size = vec2(SIZE.x.min(screen.x * 0.94), SIZE.y.min(screen.y * 0.9));
-        let style = ctx.global_style();
-        let frame = egui::Frame::popup(&style)
-            .inner_margin(0.0)
-            .corner_radius(12);
-        let modal = egui::Modal::new(Id::unique("settings"))
-            .frame(frame)
-            .backdrop_color(Color32::from_black_alpha(DIM))
-            .show(ctx, |ui| {
-                ui.set_min_size(size);
-                ui.set_max_size(size);
-                let whole = Rect::from_min_size(ui.cursor().min, size);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                close = title(ui);
-                ui.spacing_mut().item_spacing.y = ctx.global_style().spacing.item_spacing.y;
-
-                let top = ui.cursor().top();
-                let line = ui.visuals().widgets.noninteractive.bg_stroke;
-                ui.painter().hline(whole.x_range(), top, line);
-                let width = if size.x < 600.0 {
+        let window = Dialog {
+            id: "settings",
+            title: "Settings",
+            close: "Close settings (Esc)",
+            size: SIZE,
+        };
+        let close = window.show(
+            ctx,
+            |_| {},
+            |ui, body| {
+                let width = if body.width() < 600.0 {
                     NARROW_SECTIONS
                 } else {
                     SECTIONS
                 };
-                let divide = whole.left() + width;
-                ui.painter().vline(divide, top..=whole.bottom(), line);
+                let line = ui.visuals().widgets.noninteractive.bg_stroke;
+                let divide = body.left() + width;
+                ui.painter().vline(divide, body.y_range(), line);
 
-                let left =
-                    Rect::from_min_max(pos2(whole.left(), top), pos2(divide, whole.bottom()));
+                let left = Rect::from_min_max(body.min, pos2(divide, body.bottom()));
                 ui.scope_builder(UiBuilder::new().max_rect(left.shrink(10.0)), |ui| {
                     self.sections(ui);
                 });
-                let right = Rect::from_min_max(pos2(divide + 1.0, top + 1.0), whole.max);
+                let right = Rect::from_min_max(pos2(divide + 1.0, body.top() + 1.0), body.max);
                 ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt(self.section as u8)
@@ -132,26 +110,13 @@ impl SettingsWindow {
                                 });
                         });
                 });
-            });
-
-        // Esc closes a list or a box that has the keys before it closes this.
-        close |= modal.should_close();
+            },
+        );
         if close {
             self.open = false;
             ctx.request_repaint();
         }
-        ctx.input_mut(|input| {
-            input.events.retain(|event| {
-                !matches!(
-                    event,
-                    Event::Key { pressed: true, .. }
-                        | Event::Text(_)
-                        | Event::Paste(_)
-                        | Event::Copy
-                        | Event::Cut
-                )
-            });
-        });
+        dialog::swallow_keys(ctx);
         // Also on closing, in case a slider was still held.
         changed || close
     }
@@ -188,36 +153,6 @@ impl SettingsWindow {
             }
         }
     }
-}
-
-/// The top of the window. Returns whether to close.
-fn title(ui: &mut Ui) -> bool {
-    let mut close = false;
-    ui.add_space(8.0);
-    let row = vec2(ui.available_width(), 28.0);
-    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-        ui.add_space(8.0);
-        let button = IconButton {
-            icon: Icon::Close,
-            name: "Close settings (Esc)",
-            size: vec2(32.0, 28.0),
-            icon_size: 14.0,
-            selected: false,
-            frame: false,
-        };
-        close = button.show(ui).clicked();
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            ui.add_space(18.0);
-            heading(ui, "Settings");
-        });
-    });
-    ui.add_space(8.0);
-    close
-}
-
-fn heading(ui: &mut Ui, text: &str) {
-    let text = RichText::new(text).size(15.0);
-    ui.label(text.color(ui.visuals().strong_text_color()));
 }
 
 fn general(ui: &mut Ui, settings: &mut Settings) -> bool {

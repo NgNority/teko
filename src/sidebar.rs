@@ -3,12 +3,13 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Align, Layout, RichText, vec2};
+use eframe::egui::{self, Align, Id, Layout, RichText, vec2};
 
 use crate::library::Category;
 use crate::search::{Counted, Vocabulary, most_common};
 use crate::search_bar::SearchBar;
 use crate::suggest::colour;
+use crate::tag_menu::{self, Choice};
 
 const WIDTH: f32 = 220.0;
 const WIDTHS: std::ops::RangeInclusive<f32> = 170.0..=420.0;
@@ -21,6 +22,15 @@ enum Row<'a> {
     Tag(&'a Counted),
 }
 
+/// What the window for managing tags is asked to open with.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Manage {
+    /// Whatever it last had chosen.
+    Tags,
+    /// The tag of this name.
+    Tag(String),
+}
+
 #[derive(Default)]
 pub struct Sidebar {
     /// The tags of the whole library when the list was last made from them.
@@ -30,14 +40,14 @@ pub struct Sidebar {
 impl Sidebar {
     /// Draws the panel, with the latest searches at the top if `recent`.
     /// `found` holds the common tags of what a search found, or is `None` while
-    /// all the files are shown.
+    /// all the files are shown. Returns what to manage, if that was asked for.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         search: &mut SearchBar,
         found: Option<&[Counted]>,
         recent: bool,
-    ) {
+    ) -> Option<Manage> {
         let vocabulary = search.vocabulary();
         // A new one means the library changed.
         if !Arc::ptr_eq(&vocabulary, &self.everything.0) {
@@ -49,14 +59,16 @@ impl Sidebar {
             .resizable(true)
             .default_size(WIDTH)
             .size_range(WIDTHS);
-        panel.show(ui, |ui| {
+        let shown = panel.show(ui, |ui| {
             if recent {
                 recent_searches(ui, search);
                 ui.separator();
             }
-            tags(ui, search, found.unwrap_or(&self.everything.1));
+            let manage = tags(ui, search, found.unwrap_or(&self.everything.1));
             ui.take_available_space();
+            manage
         });
+        shown.inner
     }
 }
 
@@ -100,11 +112,19 @@ fn recent_searches(ui: &mut egui::Ui, search: &mut SearchBar) {
 }
 
 /// The common tags, category by category.
-fn tags(ui: &mut egui::Ui, search: &mut SearchBar, common: &[Counted]) {
-    ui.strong("Common tags");
+fn tags(ui: &mut egui::Ui, search: &mut SearchBar, common: &[Counted]) -> Option<Manage> {
+    let mut manage = None;
+    ui.horizontal(|ui| {
+        ui.strong("Common tags");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("Manage").on_hover_text("Manage tags").clicked() {
+                manage = Some(Manage::Tags);
+            }
+        });
+    });
     if common.is_empty() {
         ui.weak("No tags.");
-        return;
+        return manage;
     }
     let mut rows = Vec::with_capacity(common.len() + 5);
     let mut category = None;
@@ -123,10 +143,11 @@ fn tags(ui: &mut egui::Ui, search: &mut SearchBar, common: &[Counted]) {
             for row in &rows[visible] {
                 match *row {
                     Row::Heading(category) => heading(ui, category),
-                    Row::Tag(tag) => tag_row(ui, search, tag),
+                    Row::Tag(tag) => manage = tag_row(ui, search, tag).or(manage.take()),
                 }
             }
         });
+    manage
 }
 
 fn heading(ui: &mut egui::Ui, category: Category) {
@@ -144,9 +165,10 @@ fn heading(ui: &mut egui::Ui, category: Category) {
 }
 
 /// One tag: buttons to add it to the search and to leave it out, its name,
-/// which also adds it, and how many pictures have it.
-fn tag_row(ui: &mut egui::Ui, search: &mut SearchBar, tag: &Counted) {
-    ui.horizontal(|ui| {
+/// which also adds it, and how many pictures have it. A right click offers
+/// more, and returns the tag if it is to be edited.
+fn tag_row(ui: &mut egui::Ui, search: &mut SearchBar, tag: &Counted) -> Option<Manage> {
+    let row = ui.horizontal(|ui| {
         let add = ui.small_button("+").on_hover_text("Add to the search");
         let exclude = ui
             .small_button("−")
@@ -169,6 +191,13 @@ fn tag_row(ui: &mut egui::Ui, search: &mut SearchBar, tag: &Counted) {
             search.refine(ui.ctx(), &tag.name, false);
         }
     });
+    let menu = Id::unique(("sidebar tag menu", &tag.name));
+    match tag_menu::show(&row.response, menu)? {
+        Choice::Add => search.refine(ui.ctx(), &tag.name, false),
+        Choice::LeaveOut => search.refine(ui.ctx(), &tag.name, true),
+        Choice::Edit => return Some(Manage::Tag(tag.name.clone())),
+    }
+    None
 }
 
 #[cfg(test)]

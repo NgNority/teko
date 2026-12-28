@@ -3,21 +3,26 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Id, Key, Modifiers, RectAlign, RichText};
+use eframe::egui::{
+    self, Id, Key, Margin, Modifiers, Rect, RectAlign, RichText, UiBuilder, pos2, vec2,
+};
 
+use crate::dialog::{self, Dialog};
+use crate::icons::Icon;
 use crate::library::{Category, Tag, TagId};
 use crate::search::{Vocabulary, Word};
 use crate::suggest::colour;
 
 use super::change::CATEGORIES;
-use super::panel::suggestions;
+use super::panel::{history_button, history_key, suggestions};
 use super::rules::{Details, Look, TagChange};
 use super::worker::{Request, Worker};
 
-const SIZE: [f32; 2] = [640.0, 560.0];
-/// Where it first opens: clear of the bars above the grid.
-const PLACE: [f32; 2] = [40.0, 72.0];
+/// The size of the window, where the app's window has room for it.
+const SIZE: egui::Vec2 = vec2(760.0, 500.0);
+/// The width of the list of tags, and the share of a narrow window it gets.
 const LIST_WIDTH: f32 = 250.0;
+const LIST_SHARE: f32 = 0.4;
 /// The most height of a list of suggestions.
 const SUGGESTED_HEIGHT: f32 = 240.0;
 
@@ -66,8 +71,10 @@ struct Rows {
 
 #[derive(Default)]
 pub struct Manager {
-    pub open: bool,
+    open: bool,
     filter: String,
+    /// A tag that the list is still to scroll to.
+    reveal: Option<String>,
     rows: Rows,
     chosen: Option<Look>,
     /// What was last asked about, with the tags as they were then.
@@ -77,31 +84,71 @@ pub struct Manager {
     details: Option<Arc<Details>>,
     form: Form,
     /// Whether a text box of the window had the keyboard in the last frame.
-    pub typing: bool,
-    /// A suggestion was picked with the arrows, so Enter takes it.
+    typing: bool,
+    suggestions: Suggesting,
+}
+
+/// Where the list of suggestions under a text box is at.
+#[derive(Default)]
+struct Suggesting {
+    /// It is open, and Esc is its to close.
+    open: bool,
+    /// One was picked with the arrows, so Enter takes it.
     picking: bool,
 }
 
 impl Manager {
-    /// While a change waits to be confirmed, Esc takes the question back and
-    /// Enter does nothing, whatever is behind it. Returns whether one does.
-    /// Call before anything else reads the keys.
-    pub fn confirming(&mut self, ctx: &egui::Context) -> bool {
-        if !self.open || self.form.confirm.is_none() {
-            return false;
-        }
-        let escape = ctx.input_mut(|input| {
-            input.consume_key(Modifiers::NONE, Key::Enter);
-            input.consume_key(Modifiers::NONE, Key::Escape)
-        });
-        if escape {
-            self.form.confirm = None;
-        }
-        true
+    pub fn is_open(&self) -> bool {
+        self.open
     }
 
-    /// Draws the window, if it is open. `message` is the last thing done, or
-    /// why it could not be.
+    /// Opens the window, with the tag named `tag` chosen if one is given, and
+    /// else the one that was.
+    pub fn open(&mut self, ctx: &egui::Context, worker: &Worker, tag: Option<String>) {
+        if let Some(name) = tag {
+            // So that the list can show it.
+            self.filter.clear();
+            self.reveal = Some(name.clone());
+            self.chosen = Some(Look::Named(name));
+            // Left by a change made before, and not to override this.
+            worker.news().show = None;
+        }
+        self.open = true;
+        dialog::take_over(ctx);
+    }
+
+    /// The keys that are not for a text box or a list of suggestions.
+    fn keys(&mut self, ctx: &egui::Context, worker: &Worker) {
+        // While a change waits to be confirmed, Esc takes the question back and
+        // Enter does nothing.
+        if self.form.confirm.is_some() {
+            let escape = ctx.input_mut(|input| {
+                input.consume_key(Modifiers::NONE, Key::Enter);
+                input.consume_key(Modifiers::NONE, Key::Escape)
+            });
+            if escape {
+                self.form.confirm = None;
+            }
+        } else if self.typing {
+            // Outside a list of suggestions, Esc has already taken the box's
+            // focus away. It should do no more.
+            if !self.suggestions.open {
+                ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+            }
+        } else if ctx.memory(|memory| memory.focused().is_none()) {
+            let asked: Vec<Request> = ctx.input(|input| {
+                let events = input.events.iter();
+                events.filter_map(history_key).collect()
+            });
+            for request in asked {
+                worker.ask(request);
+            }
+        }
+    }
+
+    /// Draws the window, if it is open, and takes every key while it is, so
+    /// call this before anything else reads them. `message` is the last thing
+    /// done, or why it could not be.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -111,10 +158,12 @@ impl Manager {
     ) {
         if !self.open {
             self.typing = false;
+            self.suggestions.open = false;
             // Read again when next shown.
             self.asked = None;
             return;
         }
+        self.keys(ctx, worker);
         let (undoes, redoes) = {
             let mut news = worker.news();
             if let Some(tag) = news.show.take() {
@@ -153,62 +202,67 @@ impl Manager {
             }
         }
 
-        let mut open = true;
+        let window = Dialog {
+            id: "manage tags",
+            title: "Manage tags",
+            close: "Close manage tags (Esc)",
+            size: SIZE,
+        };
         let mut typing = false;
-        egui::Window::new("Manage tags")
-            .open(&mut open)
-            .default_size(SIZE)
-            .default_pos(PLACE)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+        self.suggestions.open = false;
+        let close = window.show(
+            ctx,
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if history_button(ui, Icon::Redo, "Redo", redoes, "Cmd/Ctrl+Shift+Z") {
+                    worker.ask(Request::Redo);
+                }
+                if history_button(ui, Icon::Undo, "Undo", undoes, "Cmd/Ctrl+Z") {
+                    worker.ask(Request::Undo);
+                }
+            },
+            |ui, body| {
+                let width = LIST_WIDTH.min(body.width() * LIST_SHARE);
+                let line = ui.visuals().widgets.noninteractive.bg_stroke;
+                let divide = body.left() + width;
+                ui.painter().vline(divide, body.y_range(), line);
+
+                let left = Rect::from_min_max(body.min, pos2(divide, body.bottom()));
+                ui.scope_builder(UiBuilder::new().max_rect(left.shrink(10.0)), |ui| {
                     let filter = egui::TextEdit::singleline(&mut self.filter)
                         .hint_text("Filter tags")
-                        .desired_width(LIST_WIDTH - 8.0);
+                        .desired_width(f32::INFINITY);
                     typing |= ui.add(filter).has_focus();
-                    let undo = ui.add_enabled(undoes.is_some(), egui::Button::new("Undo"));
-                    if let Some(what) = &undoes
-                        && undo.on_hover_text(format!("{what} (Cmd/Ctrl+Z)")).clicked()
-                    {
-                        worker.ask(Request::Undo);
-                    }
-                    let redo = ui.add_enabled(redoes.is_some(), egui::Button::new("Redo"));
-                    if let Some(what) = &redoes
-                        && redo
-                            .on_hover_text(format!("{what} (Cmd/Ctrl+Shift+Z)"))
-                            .clicked()
-                    {
-                        worker.ask(Request::Redo);
-                    }
+                    self.list(ui, vocabulary);
                 });
-                if !message.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(message.as_str()).weak()).wrap());
-                }
-                ui.separator();
-                let height = ui.available_height();
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(LIST_WIDTH, height),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_min_size(egui::vec2(LIST_WIDTH, height));
-                            self.list(ui, vocabulary);
-                        },
-                    );
-                    ui.separator();
-                    ui.vertical(|ui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("tag details")
-                            .auto_shrink(false)
-                            .max_height(height)
-                            .show(ui, |ui| {
-                                typing |= self.details(ui, worker, vocabulary);
-                            });
-                    });
+                let right = Rect::from_min_max(pos2(divide + 1.0, body.top() + 1.0), body.max);
+                ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
+                    ui.shrink_clip_rect(right);
+                    if !message.is_empty() {
+                        footer(ui, message);
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("tag details")
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            egui::Frame::new()
+                                .inner_margin(Margin::symmetric(18, 12))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    typing |= self.details(ui, worker, vocabulary);
+                                });
+                        });
                 });
-            });
-        self.open = open;
-        self.typing = open && typing;
+            },
+        );
+        if close {
+            self.open = false;
+            self.reveal = None;
+            self.form.confirm = None;
+            ctx.request_repaint();
+        }
+        self.typing = self.open && typing;
+        dialog::swallow_keys(ctx);
     }
 
     /// Every tag that fits the filter, the most used first.
@@ -234,24 +288,39 @@ impl Manager {
         let chosen = self.details.as_ref().map(|details| &details.tag.name);
         let mut picked = None;
         let height = ui.spacing().interact_size.y;
-        egui::ScrollArea::vertical()
+        let mut area = egui::ScrollArea::vertical()
             .id_salt("tag list")
-            .auto_shrink(false)
-            .show_rows(ui, height, rows.shown.len(), |ui, visible| {
-                for &place in &rows.shown[visible] {
-                    let word = &vocabulary.tags[place];
-                    let text = RichText::new(label(word, &rows.filter))
-                        .color(colour(word.category, ui.visuals().dark_mode));
-                    let button = egui::Button::selectable(chosen == Some(&word.name), text)
-                        .right_text(word.count.to_string())
-                        .truncate()
-                        .min_size(egui::vec2(ui.available_width(), height));
-                    if ui.add(button).clicked() {
-                        picked = Some(word.name.clone());
-                    }
+            .auto_shrink(false);
+        // Not while the window is only being measured.
+        if !ui.is_sizing_pass()
+            && let Some(name) = &self.reveal
+            && let Some(row) = rows
+                .shown
+                .iter()
+                .position(|&place| vocabulary.tags[place].name == *name)
+        {
+            // In the middle of what is seen.
+            let step = height + ui.spacing().item_spacing.y;
+            let above = (ui.available_height() - height) / 2.0;
+            area = area.vertical_scroll_offset((row as f32 * step - above).max(0.0));
+            self.reveal = None;
+        }
+        area.show_rows(ui, height, rows.shown.len(), |ui, visible| {
+            for &place in &rows.shown[visible] {
+                let word = &vocabulary.tags[place];
+                let text = RichText::new(label(word, &rows.filter))
+                    .color(colour(word.category, ui.visuals().dark_mode));
+                let button = egui::Button::selectable(chosen == Some(&word.name), text)
+                    .right_text(word.count.to_string())
+                    .truncate()
+                    .min_size(egui::vec2(ui.available_width(), height));
+                if ui.add(button).clicked() {
+                    picked = Some(word.name.clone());
                 }
-            });
+            }
+        });
         if let Some(name) = picked {
+            self.reveal = None;
             self.chosen = Some(Look::Named(name));
         }
     }
@@ -313,8 +382,12 @@ impl Manager {
             button: "Rename",
             suggest: None,
         };
-        if let Some(to) = entry.show(ui, &mut self.form.rename, &mut self.picking, &mut typing)
-            && to.trim() != tag.name
+        if let Some(to) = entry.show(
+            ui,
+            &mut self.form.rename,
+            &mut self.suggestions,
+            &mut typing,
+        ) && to.trim() != tag.name
         {
             change = Some(TagChange::Rename {
                 tag: tag.id,
@@ -347,7 +420,8 @@ impl Manager {
             button: "Add alias",
             suggest: None,
         };
-        if let Some(name) = entry.show(ui, &mut self.form.alias, &mut self.picking, &mut typing) {
+        if let Some(name) = entry.show(ui, &mut self.form.alias, &mut self.suggestions, &mut typing)
+        {
             change = Some(TagChange::AddAlias { tag: tag.id, name });
             self.form.alias.clear();
         }
@@ -369,9 +443,12 @@ impl Manager {
             button: "Add",
             suggest: Some(vocabulary),
         };
-        if let Some(implies) =
-            entry.show(ui, &mut self.form.implies, &mut self.picking, &mut typing)
-        {
+        if let Some(implies) = entry.show(
+            ui,
+            &mut self.form.implies,
+            &mut self.suggestions,
+            &mut typing,
+        ) {
             change = Some(TagChange::Imply {
                 tag: tag.id,
                 implies,
@@ -399,7 +476,8 @@ impl Manager {
             button: "Merge…",
             suggest: Some(vocabulary),
         };
-        if let Some(into) = entry.show(ui, &mut self.form.merge, &mut self.picking, &mut typing) {
+        if let Some(into) = entry.show(ui, &mut self.form.merge, &mut self.suggestions, &mut typing)
+        {
             self.form.confirm = Some(Confirm::Merge(into.trim().to_owned()));
         }
 
@@ -445,6 +523,17 @@ impl Manager {
         }
         typing
     }
+}
+
+/// What was just done, or why it could not be, along the bottom of the window.
+fn footer(ui: &mut egui::Ui, message: &str) {
+    let frame = egui::Frame::new().inner_margin(Margin::symmetric(18, 8));
+    egui::Panel::bottom("manage tags message")
+        .resizable(false)
+        .frame(frame)
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(message).weak()).wrap());
+        });
 }
 
 fn pictures(count: usize) -> String {
@@ -529,7 +618,7 @@ impl Entry<'_> {
         self,
         ui: &mut egui::Ui,
         text: &mut String,
-        picking: &mut bool,
+        suggesting: &mut Suggesting,
         typing: &mut bool,
     ) -> Option<String> {
         let id = Id::unique(self.id);
@@ -545,13 +634,13 @@ impl Entry<'_> {
                     None => ui.add(edit),
                     Some(vocabulary) => {
                         if ui.memory(|memory| memory.has_focus(id)) {
-                            *picking |= ui.input(|input| {
+                            suggesting.picking |= ui.input(|input| {
                                 input.key_pressed(Key::ArrowUp) || input.key_pressed(Key::ArrowDown)
                             });
                         }
                         // Enter takes a suggestion only once the arrows have
                         // picked one: a new name may be the start of another.
-                        let take = if *picking {
+                        let take = if suggesting.picking {
                             vec![Key::Tab, Key::Enter]
                         } else {
                             vec![Key::Tab]
@@ -562,9 +651,10 @@ impl Entry<'_> {
                             .max_height(SUGGESTED_HEIGHT)
                             .accept_keys(take)
                             .show(ui, edit, |query| suggestions(vocabulary, query.word, dark));
+                        suggesting.open |= output.is_open;
                         let response = output.text_edit.response.response;
                         if response.changed() || output.accepted.is_some() {
-                            *picking = false;
+                            suggesting.picking = false;
                         }
                         response
                     }
