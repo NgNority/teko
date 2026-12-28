@@ -15,6 +15,7 @@
 //!
 //! A `Library` is one connection. A thread that needs one opens its own.
 
+mod automatic;
 mod backup;
 mod edit;
 mod path;
@@ -30,10 +31,17 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
+// Some are for the tagger runs still to be built.
+#[allow(unused_imports)]
+pub use automatic::{
+    Applying, Automatic, Recorded, SCORE_FLOOR, TagScore, TaggedBy, TaggerResult, UNSURE_MARGIN,
+};
 pub use edit::Edit;
 pub use path::RelativePath;
 pub use portable::{ExportedFile, Merged, UNVERIFIED};
@@ -49,6 +57,9 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 /// and at first launch the app's threads all want it at once. Another of them
 /// would see it half made, or be turned away without waiting.
 static OPENING: Mutex<()> = Mutex::new(());
+/// How many edits are waiting for their turn to write. A long job made of many
+/// short ones lets them in between: see [`let_others_write`].
+static WAITING: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug)]
 pub enum Error {
@@ -180,13 +191,23 @@ impl Library {
     pub fn edit<T>(&mut self, change: impl FnOnce(&Edit) -> Result<T>) -> Result<T> {
         // Immediate takes the write lock at the start. Taking it part way
         // through can fail without waiting.
+        WAITING.fetch_add(1, Ordering::SeqCst);
         let transaction = self
             .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let edit = Edit::new(transaction);
+            .transaction_with_behavior(TransactionBehavior::Immediate);
+        WAITING.fetch_sub(1, Ordering::SeqCst);
+        let edit = Edit::new(transaction?);
         let value = change(&edit)?;
         edit.commit()?;
         Ok(value)
+    }
+}
+
+/// Waits until no edit is waiting to write. SQLite's waiting writers only look
+/// every so often, so one that writes again at once would keep them out.
+fn let_others_write() {
+    while WAITING.load(Ordering::SeqCst) > 0 {
+        thread::sleep(Duration::from_millis(1));
     }
 }
 

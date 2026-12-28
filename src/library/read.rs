@@ -8,8 +8,9 @@ use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 
 use super::path::from_value;
 use super::{
-    Alias, ContentHash, Edit, FileRecord, Folder, FolderId, Implication, Library, Picture,
-    PictureId, PictureTag, RelativePath, Result, SavedSearch, Tag, TagId, Tagging, tag_name,
+    Alias, Automatic, ContentHash, Edit, FileRecord, Folder, FolderId, Implication, Library,
+    Picture, PictureId, PictureTag, RelativePath, Result, SavedSearch, Tag, TagId, TaggedBy,
+    Tagging, tag_name,
 };
 
 mod sealed {
@@ -97,6 +98,54 @@ pub trait Records: sealed::Database {
         one(self.database(), &query, [hash], picture)
     }
 
+    /// What taggers and the user have had to say about a picture's automatic
+    /// tags. `None` if nothing.
+    fn automatic(&self, picture: PictureId) -> Result<Option<Automatic>> {
+        let query = "SELECT taggers.name, version, tagged, unsure, removed, again \
+                     FROM autotags LEFT JOIN taggers ON taggers.id = tagger_id \
+                     WHERE picture_id = ?1";
+        one(self.database(), query, [picture], |row| {
+            let by = match row.get::<_, Option<String>>(0)? {
+                Some(tagger) => Some(TaggedBy {
+                    tagger,
+                    version: row.get(1)?,
+                    when: row.get(2)?,
+                }),
+                None => None,
+            };
+            Ok(Automatic {
+                by,
+                unsure: row.get(3)?,
+                removed: row.get(4)?,
+                again: row.get(5)?,
+            })
+        })
+    }
+
+    /// The pictures that no tagger has looked at and that have a file, in
+    /// `folders` or with `None` anywhere. Not those the user wants left alone.
+    fn not_looked_at(&self, folders: Option<&[FolderId]>) -> Result<Vec<PictureId>> {
+        let query = format!(
+            "SELECT id FROM pictures WHERE NOT EXISTS (\
+                 SELECT 1 FROM autotags WHERE picture_id = pictures.id \
+                 AND (tagger_id IS NOT NULL OR removed)) \
+             AND {} ORDER BY id",
+            has_file("pictures.id", folders)
+        );
+        all(self.database(), &query, [], |row| row.get(0))
+    }
+
+    /// The pictures still marked to be tagged again that have a file, in
+    /// `folders` or with `None` anywhere. See [`Edit::tag_again`].
+    fn left_to_tag_again(&self, folders: Option<&[FolderId]>) -> Result<Vec<PictureId>> {
+        let query = format!(
+            "SELECT picture_id FROM autotags WHERE again AND NOT removed AND {} \
+             ORDER BY picture_id",
+            has_file("autotags.picture_id", folders)
+        );
+        all(self.database(), &query, [], |row| row.get(0))
+    }
+
     /// By name, without regard to case.
     fn saved_searches(&self) -> Result<Vec<SavedSearch>> {
         let query = "SELECT name, search FROM saved_searches ORDER BY name COLLATE NOCASE, name";
@@ -165,13 +214,14 @@ pub trait Records: sealed::Database {
 
     /// What every picture records about a tag, also that it was removed.
     fn taggings_with(&self, tag: TagId) -> Result<Vec<(PictureId, Tagging)>> {
-        let query = "SELECT picture_id, source, confidence, removed FROM picture_tags \
+        let query = "SELECT picture_id, source, confidence, removed, unsure FROM picture_tags \
                      WHERE tag_id = ?1 ORDER BY picture_id";
         all(self.database(), query, [tag], |row| {
             let tagging = Tagging {
                 source: row.get(1)?,
                 confidence: row.get(2)?,
                 removed: row.get(3)?,
+                unsure: row.get(4)?,
             };
             Ok((row.get(0)?, tagging))
         })
@@ -211,13 +261,14 @@ pub trait Records: sealed::Database {
 
     /// What is recorded about `tag` on `picture`, including that it was removed.
     fn tagging(&self, picture: PictureId, tag: TagId) -> Result<Option<Tagging>> {
-        let query = "SELECT source, confidence, removed FROM picture_tags \
+        let query = "SELECT source, confidence, removed, unsure FROM picture_tags \
                      WHERE picture_id = ?1 AND tag_id = ?2";
         one(self.database(), query, params![picture, tag], |row| {
             Ok(Tagging {
                 source: row.get(0)?,
                 confidence: row.get(1)?,
                 removed: row.get(2)?,
+                unsure: row.get(3)?,
             })
         })
     }
@@ -267,6 +318,20 @@ pub trait Records: sealed::Database {
             })
         })
     }
+}
+
+/// Whether the picture numbered `picture` has a file that is there, in
+/// `folders` or with `None` in any. `picture` is a column and names its table,
+/// or it would be taken for `files`' own.
+pub(super) fn has_file(picture: &str, folders: Option<&[FolderId]>) -> String {
+    let within = folders.map_or_else(String::new, |folders| {
+        let ids: Vec<String> = folders.iter().map(|folder| folder.0.to_string()).collect();
+        format!(" AND folder_id IN ({})", ids.join(", "))
+    });
+    format!(
+        "EXISTS (SELECT 1 FROM files \
+         WHERE files.picture_id = {picture} AND NOT missing{within})"
+    )
 }
 
 fn all<T>(

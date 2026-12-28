@@ -2,11 +2,13 @@
 //! exported copy, rewriting the folders of one, and merging one library into
 //! another. The rest is in [`crate::transfer`].
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
 use rusqlite::{Connection, ErrorCode, params};
 
+use super::automatic::{Kept, pack, unpack};
 use super::path::to_value;
 use super::{
     Category, Edit, Error, FolderId, Library, PictureId, RelativePath, Result, TagId, schema,
@@ -68,7 +70,10 @@ impl Library {
     /// [`Self::open_existing`].
     ///
     /// Tags are combined. Where both have a say about a picture, this library's
-    /// rating, stars and tags taken off by hand stay. Nothing is deleted.
+    /// rating, stars and tags taken off by hand stay, though a rating or a
+    /// removal by hand outranks an automatic one. A picture keeps the tags of
+    /// one tagger: this library's, if one has looked at it here. Nothing else
+    /// is deleted.
     pub fn merge<T>(
         &mut self,
         file: &Path,
@@ -145,22 +150,32 @@ impl Edit<'_> {
                 .execute(params![id, ours])?;
         }
 
-        // Stars of 0 say nothing, and nor does a rating nobody set.
-        db.execute(
+        self.settle_automatic()?;
+
+        // Stars of 0 say nothing, and nor does a rating nobody set. One from a
+        // tagger gives way to a hand or an import.
+        // Whether their rating is taken. Rows without one have NULL for who.
+        let take = "(rating_by IS NULL AND NOT (\
+                        ifnull(excluded.rating_by LIKE 'tagger:%', 0) \
+                        AND excluded.hash IN (SELECT hash FROM temp.settled))) \
+                    OR (ifnull(rating_by LIKE 'tagger:%', 0) \
+                        AND ifnull(excluded.rating_by IN ('hand', 'import'), 0))";
+        let pictures_in = format!(
             "INSERT INTO main.pictures (hash, size, width, height, kind, duration_ms, added, \
                                         rating, rating_by, stars, favorite) \
              SELECT hash, size, width, height, kind, duration_ms, added, \
                     rating, rating_by, stars, favorite FROM incoming.pictures WHERE true \
              ON CONFLICT (hash) DO UPDATE SET \
-                 rating = iif(rating_by IS NULL, excluded.rating, rating), \
-                 rating_by = coalesce(rating_by, excluded.rating_by), \
+                 rating = iif({take}, excluded.rating, rating), \
+                 rating_by = iif({take}, excluded.rating_by, rating_by), \
                  stars = iif(stars = 0, excluded.stars, stars), \
                  favorite = max(favorite, excluded.favorite), \
-                 added = min(added, excluded.added)",
-            [],
-        )?;
+                 added = min(added, excluded.added)"
+        );
+        db.execute(&pictures_in, [])?;
 
         self.merge_taggings()?;
+        self.merge_automatic()?;
 
         // One here keeps what it searches for.
         db.execute(
@@ -197,7 +212,7 @@ impl Edit<'_> {
             }
         }
 
-        db.execute_batch("DROP TABLE temp.tag_map")?;
+        db.execute_batch("DROP TABLE temp.tag_map; DROP TABLE temp.settled")?;
         let theirs = db
             .prepare(
                 "SELECT mine.id FROM incoming.pictures AS theirs \
@@ -212,9 +227,128 @@ impl Edit<'_> {
         })
     }
 
+    /// Before anything is merged: notes in `temp.settled` the pictures whose
+    /// automatic tags stay as they are here, and clears what the others are to
+    /// get from there.
+    fn settle_automatic(&self) -> Result<()> {
+        let db = self.connection();
+        db.execute_batch(
+            "DROP TABLE IF EXISTS temp.settled;
+             CREATE TEMP TABLE settled (hash BLOB PRIMARY KEY) WITHOUT ROWID;
+             INSERT INTO temp.settled
+                 SELECT hash FROM main.autotags JOIN main.pictures ON id = picture_id
+                 WHERE tagger_id IS NOT NULL OR removed;",
+        )?;
+        // Tags here that no record stands for, as after a file was edited, give
+        // way to what the other library knows.
+        let replaced: Vec<PictureId> = db
+            .prepare(
+                "SELECT mine.id FROM incoming.autotags AS a \
+                 JOIN incoming.pictures AS theirs ON theirs.id = a.picture_id \
+                 JOIN main.pictures AS mine ON mine.hash = theirs.hash \
+                 WHERE (a.tagger_id IS NOT NULL OR a.removed) \
+                     AND mine.hash NOT IN (SELECT hash FROM temp.settled)",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for picture in replaced {
+            self.run(
+                "DELETE FROM main.picture_tags WHERE picture_id = ?1 \
+                 AND source LIKE 'tagger:%' AND NOT removed",
+                [picture],
+            )?;
+            self.run(
+                "UPDATE main.pictures SET rating = NULL, rating_by = NULL \
+                 WHERE id = ?1 AND rating_by LIKE 'tagger:%'",
+                [picture],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// What taggers found, for the pictures not in `temp.settled`. Then the
+    /// counts that the merged tags change.
+    fn merge_automatic(&self) -> Result<()> {
+        let db = self.connection();
+        db.execute_batch(
+            "INSERT INTO main.taggers (name)
+                 SELECT name FROM incoming.taggers WHERE true
+                 ON CONFLICT (name) DO NOTHING;
+             INSERT INTO main.tagger_words (tagger_id, name, category)
+                 SELECT ours.id, w.name, w.category FROM incoming.tagger_words AS w
+                 JOIN incoming.taggers AS t ON t.id = w.tagger_id
+                 JOIN main.taggers AS ours ON ours.name = t.name
+                 WHERE true
+                 ON CONFLICT (tagger_id, name, category) DO NOTHING;
+             INSERT INTO main.autotags
+                     (picture_id, tagger_id, version, tagged, unsure, removed, again)
+                 SELECT mine.id, ours.id, a.version, a.tagged, a.unsure, a.removed, a.again
+                 FROM incoming.autotags AS a
+                 JOIN incoming.pictures AS theirs ON theirs.id = a.picture_id
+                 JOIN main.pictures AS mine ON mine.hash = theirs.hash
+                 LEFT JOIN incoming.taggers AS t ON t.id = a.tagger_id
+                 LEFT JOIN main.taggers AS ours ON ours.name = t.name
+                 WHERE mine.hash NOT IN (SELECT hash FROM temp.settled)
+                 ON CONFLICT (picture_id) DO UPDATE SET
+                     tagger_id = excluded.tagger_id, version = excluded.version,
+                     tagged = excluded.tagged, removed = excluded.removed,
+                     again = max(again, excluded.again);",
+        )?;
+
+        // Words are numbered differently here.
+        let words: HashMap<i64, i64> = db
+            .prepare(
+                "SELECT w.id, mine.id FROM incoming.tagger_words AS w \
+                 JOIN incoming.taggers AS t ON t.id = w.tagger_id \
+                 JOIN main.taggers AS ours ON ours.name = t.name \
+                 JOIN main.tagger_words AS mine ON mine.tagger_id = ours.id \
+                     AND mine.name = w.name AND mine.category = w.category",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut theirs = db.prepare(
+            "SELECT mine.id, s.scores FROM incoming.tagger_scores AS s \
+             JOIN incoming.pictures AS theirs ON theirs.id = s.picture_id \
+             JOIN main.pictures AS mine ON mine.hash = theirs.hash \
+             WHERE mine.hash NOT IN (SELECT hash FROM temp.settled)",
+        )?;
+        let mut rows = theirs.query([])?;
+        while let Some(row) = rows.next()? {
+            let picture: PictureId = row.get(0)?;
+            let mut scores: Vec<Kept> = unpack(&row.get::<_, Vec<u8>>(1)?)?
+                .into_iter()
+                .filter_map(|kept| {
+                    Some(Kept {
+                        word: *words.get(&kept.word)?,
+                        score: kept.score,
+                    })
+                })
+                .collect();
+            scores.sort_unstable_by_key(|kept| kept.word);
+            self.run(
+                "INSERT INTO main.tagger_scores (picture_id, scores) VALUES (?1, ?2) \
+                 ON CONFLICT (picture_id) DO UPDATE SET scores = ?2",
+                params![picture, pack(&scores)],
+            )?;
+        }
+
+        db.execute(
+            "UPDATE main.autotags SET unsure = (\
+                 SELECT count(*) FROM main.picture_tags AS t \
+                 WHERE t.picture_id = autotags.picture_id \
+                     AND t.unsure AND NOT t.removed AND t.source LIKE 'tagger:%') \
+             WHERE picture_id IN (\
+                 SELECT mine.id FROM incoming.pictures AS theirs \
+                 JOIN main.pictures AS mine ON mine.hash = theirs.hash)",
+            [],
+        )?;
+        Ok(())
+    }
+
     /// The part of [`Self::merge_attached`] that is large: every tag on every
     /// picture. What is here stays, unless the other has it from a higher
-    /// source. Needs `temp.tag_map`.
+    /// source, or took off by hand what a tagger gave here. Automatic tags do
+    /// not come to the pictures in `temp.settled`. Needs `temp.tag_map`.
     fn merge_taggings(&self) -> Result<()> {
         let db = self.connection();
         // Two of their tags can be one here: then the one that is on has to go
@@ -249,21 +383,35 @@ impl Edit<'_> {
         for (name, _) in &indexes {
             db.execute_batch(&format!("DROP INDEX main.{name}"))?;
         }
+        let settled: bool =
+            db.query_row("SELECT EXISTS (SELECT 1 FROM temp.settled)", [], |row| {
+                row.get(0)
+            })?;
+        let not_settled = if settled {
+            "NOT (t.source LIKE 'tagger:%' AND NOT t.removed \
+                 AND mine.hash IN (SELECT hash FROM temp.settled))"
+        } else {
+            "true"
+        };
         // `CROSS JOIN` keeps SQLite to going through this library's pictures
         // in order.
         let merge = format!(
-            "INSERT INTO main.picture_tags (picture_id, tag_id, source, confidence, removed) \
-             SELECT mine.id, tag_map.ours, t.source, t.confidence, t.removed \
+            "INSERT INTO main.picture_tags \
+                 (picture_id, tag_id, source, confidence, removed, unsure) \
+             SELECT mine.id, tag_map.ours, t.source, t.confidence, t.removed, t.unsure \
              FROM main.pictures AS mine \
              CROSS JOIN incoming.pictures AS theirs ON theirs.hash = mine.hash \
              CROSS JOIN incoming.picture_tags AS t ON t.picture_id = theirs.id \
              CROSS JOIN temp.tag_map ON tag_map.theirs = t.tag_id \
-             WHERE true {order} \
+             WHERE {not_settled} {order} \
              ON CONFLICT (picture_id, tag_id) DO UPDATE SET \
-                 source = excluded.source, confidence = excluded.confidence \
-             WHERE NOT removed AND NOT excluded.removed \
-                 AND CASE excluded.source WHEN 'hand' THEN 2 WHEN 'import' THEN 1 ELSE 0 END \
-                     > CASE source WHEN 'hand' THEN 2 WHEN 'import' THEN 1 ELSE 0 END"
+                 source = excluded.source, confidence = excluded.confidence, \
+                 removed = excluded.removed, unsure = excluded.unsure \
+             WHERE NOT removed AND CASE WHEN excluded.removed \
+                 THEN source LIKE 'tagger:%' \
+                 ELSE CASE excluded.source WHEN 'hand' THEN 2 WHEN 'import' THEN 1 ELSE 0 END \
+                     > CASE source WHEN 'hand' THEN 2 WHEN 'import' THEN 1 ELSE 0 END \
+                 END"
         );
         db.execute(&merge, [])?;
         for (_, sql) in &indexes {

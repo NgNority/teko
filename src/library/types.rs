@@ -275,6 +275,8 @@ pub struct Tagging {
     pub confidence: f32,
     /// Taken off by hand. The picture does not have the tag.
     pub removed: bool,
+    /// Given by a tagger that was only just sure enough.
+    pub unsure: bool,
 }
 
 /// A tag a picture has.

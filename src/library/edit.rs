@@ -212,6 +212,7 @@ impl<'a> Edit<'a> {
                 source: source.clone(),
                 confidence,
                 removed: false,
+                unsure: false,
             };
             self.write_tagging(picture, tag, &tagging)?;
         }
@@ -226,6 +227,7 @@ impl<'a> Edit<'a> {
             "UPDATE picture_tags SET removed = 1 WHERE picture_id = ?1 AND tag_id = ?2",
             params![picture, tag],
         )?;
+        self.count_unsure(picture)?;
         Ok(before)
     }
 
@@ -244,26 +246,27 @@ impl<'a> Edit<'a> {
                     "DELETE FROM picture_tags WHERE picture_id = ?1 AND tag_id = ?2",
                     params![picture, tag],
                 )?;
-                Ok(())
+                self.count_unsure(picture)
             }
         }
     }
 
     fn write_tagging(&self, picture: PictureId, tag: TagId, tagging: &Tagging) -> Result<()> {
         self.run(
-            "INSERT INTO picture_tags (picture_id, tag_id, source, confidence, removed) \
-             VALUES (?1, ?2, ?3, ?4, ?5) \
+            "INSERT INTO picture_tags (picture_id, tag_id, source, confidence, removed, unsure) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
              ON CONFLICT (picture_id, tag_id) \
-             DO UPDATE SET source = ?3, confidence = ?4, removed = ?5",
+             DO UPDATE SET source = ?3, confidence = ?4, removed = ?5, unsure = ?6",
             params![
                 picture,
                 tag,
                 tagging.source,
                 tagging.confidence,
-                tagging.removed
+                tagging.removed,
+                tagging.unsure
             ],
         )?;
-        Ok(())
+        self.count_unsure(picture)
     }
 
     /// Sets the rating, or with `None` takes it off. It does nothing if someone
@@ -305,22 +308,34 @@ impl<'a> Edit<'a> {
     /// its rating, stars and favourite, and when it was added. For a file that
     /// was edited, which to its owner is the same picture. Does nothing if
     /// anything has been said about `to`.
+    ///
+    /// No tagger has looked at `to` as far as the library then knows, because
+    /// the picture changed. If `from` was to be left alone by taggers, so is
+    /// `to`.
     pub fn carry_over(&self, from: PictureId, to: PictureId) -> Result<()> {
         let untouched = self
             .0
             .prepare_cached(
                 "SELECT 1 FROM pictures WHERE id = ?1 AND rating_by IS NULL \
                  AND stars = 0 AND NOT favorite \
-                 AND NOT EXISTS (SELECT 1 FROM picture_tags WHERE picture_id = ?1)",
+                 AND NOT EXISTS (SELECT 1 FROM picture_tags WHERE picture_id = ?1) \
+                 AND NOT EXISTS (SELECT 1 FROM autotags WHERE picture_id = ?1 AND removed)",
             )?
             .exists([to])?;
         if from == to || !untouched {
             return Ok(());
         }
         self.run(
-            "INSERT INTO picture_tags (picture_id, tag_id, source, confidence, removed) \
-             SELECT ?2, tag_id, source, confidence, removed FROM picture_tags \
+            "INSERT INTO picture_tags (picture_id, tag_id, source, confidence, removed, unsure) \
+             SELECT ?2, tag_id, source, confidence, removed, unsure FROM picture_tags \
              WHERE picture_id = ?1",
+            params![from, to],
+        )?;
+        self.run("DELETE FROM autotags WHERE picture_id = ?1", [to])?;
+        self.run("DELETE FROM tagger_scores WHERE picture_id = ?1", [to])?;
+        self.run(
+            "INSERT INTO autotags (picture_id, removed) \
+             SELECT ?2, 1 FROM autotags WHERE picture_id = ?1 AND removed",
             params![from, to],
         )?;
         self.run(
@@ -438,9 +453,22 @@ impl<'a> Edit<'a> {
         Ok(())
     }
 
+    /// Keeps the picture's count of automatic tags that only just passed in
+    /// step with its tags.
+    fn count_unsure(&self, picture: PictureId) -> Result<()> {
+        self.run(
+            "UPDATE autotags SET unsure = (\
+                 SELECT count(*) FROM picture_tags WHERE picture_id = ?1 \
+                 AND unsure AND NOT removed AND source LIKE 'tagger:%') \
+             WHERE picture_id = ?1",
+            [picture],
+        )?;
+        Ok(())
+    }
+
     /// Runs one statement, kept ready for the next time: adding a folder runs
     /// the same ones thousands of times.
-    fn run(&self, statement: &str, params: impl Params) -> Result<usize> {
+    pub(super) fn run(&self, statement: &str, params: impl Params) -> Result<usize> {
         Ok(self.0.prepare_cached(statement)?.execute(params)?)
     }
 

@@ -105,6 +105,51 @@ pub const MIGRATIONS: &[&str] = &[
     DROP TABLE tags;
     ALTER TABLE new_tags RENAME TO tags;
     ",
+    // 4
+    // What automatic taggers have found. See `automatic.rs`.
+    "
+    CREATE TABLE taggers (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE
+    );
+
+    -- A name a tagger gives, as it writes it, so that scores can hold a number.
+    CREATE TABLE tagger_words (
+        id INTEGER PRIMARY KEY,
+        tagger_id INTEGER NOT NULL REFERENCES taggers ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL
+            CHECK (category IN ('general', 'character', 'series', 'artist', 'meta')),
+        UNIQUE (tagger_id, name, category)
+    );
+
+    -- One small row for each picture a tagger or the user has had a say about,
+    -- apart from the scores, so that reading all of them stays quick.
+    CREATE TABLE autotags (
+        picture_id INTEGER PRIMARY KEY REFERENCES pictures ON DELETE CASCADE,
+        -- Who looked at it last. NULL if none has.
+        tagger_id INTEGER REFERENCES taggers,
+        version TEXT,
+        -- Seconds since 1970.
+        tagged INTEGER,
+        -- How many of its automatic tags only just passed.
+        unsure INTEGER NOT NULL DEFAULT 0,
+        -- The user took its automatic tags off, to be left alone.
+        removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1)),
+        -- To be tagged again. Its tags stay until then.
+        again INTEGER NOT NULL DEFAULT 0 CHECK (again IN (0, 1))
+    );
+
+    -- What `tagger_id` in `autotags` scored.
+    CREATE TABLE tagger_scores (
+        picture_id INTEGER PRIMARY KEY REFERENCES pictures ON DELETE CASCADE,
+        scores BLOB NOT NULL
+    );
+
+    -- A tagger's tag that only just passed.
+    ALTER TABLE picture_tags ADD COLUMN unsure INTEGER NOT NULL DEFAULT 0
+        CHECK (unsure IN (0, 1));
+    ",
 ];
 
 /// How many migrations the database has had: 0 for a new one. Refuses a file

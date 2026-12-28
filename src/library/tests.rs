@@ -514,7 +514,18 @@ fn a_deleted_tags_number_is_not_used_again_also_after_an_upgrade() {
     // As made before numbers were kept apart.
     let mut library = Library::open_with(&file, &MIGRATIONS[..2]).unwrap();
     let (_, picture) = with_one(&mut library, dir.path());
-    let sky = tag_by_hand(&mut library, picture, "sky");
+    let sky = library
+        .edit(|edit| edit.tag_for("sky", Category::General))
+        .unwrap();
+    // As that version wrote it: today's `add_tag` needs today's layout.
+    library
+        .db
+        .execute(
+            "INSERT INTO picture_tags (picture_id, tag_id, source, confidence) \
+             VALUES (?1, ?2, 'hand', 1.0)",
+            [picture.0, sky.0],
+        )
+        .unwrap();
     drop(library);
 
     let mut library = open(&dir);
