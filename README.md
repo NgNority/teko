@@ -287,7 +287,9 @@ it, and copy the backup to `library.db`.
 things into a place you choose:
 
 - **Tags only:** one SQLite file with your tags, aliases, implied tags, ratings,
-  stars, favorites and saved searches. You copy the pictures yourself.
+  stars, favorites and saved searches. You copy the pictures yourself. It also
+  says where your added folders are, which can include your user name, so that
+  they can be found again.
 - **Tags and pictures:** a folder with that file and a copy of every picture, to
   move on a drive. Names that another system would not take, such as ones with
   `:` or `?` on Windows, are changed in the copy.

@@ -188,6 +188,8 @@ fn fill(library: &Library, part: &Path, progress: &Progress) -> Result<Option<Ex
         });
     }
     copy.edit(|edit| edit.replace_folders(&exported))?;
+    // The file is to be given away, and must not hold where the folders were.
+    copy.compact()?;
     copy.close_as_one_file()?;
     let mut database = File::create_new(part.join("library.db"))?;
     io::copy(&mut File::open(&scratch.0)?, &mut database)?;

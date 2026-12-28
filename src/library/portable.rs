@@ -67,6 +67,14 @@ impl Library {
         Self::open_with(file, migrations)
     }
 
+    /// Rewrites the file with only what the library holds now. SQLite leaves
+    /// what was deleted or changed in the unused space, where anyone who has the
+    /// file can read it.
+    pub fn compact(&self) -> Result<()> {
+        self.db.execute_batch("VACUUM")?;
+        Ok(())
+    }
+
     /// Puts everything back in the one file, so that it can be copied on its
     /// own, and closes the library.
     pub fn close_as_one_file(self) -> Result<()> {

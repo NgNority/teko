@@ -256,6 +256,42 @@ fn tags_from_another_systems_folders_find_their_files_again() {
     }
 }
 
+/// Whether the bytes of `file` hold `text` anywhere, also where SQLite no
+/// longer looks.
+fn holds(file: &Path, text: &str) -> bool {
+    let bytes = fs::read(file).unwrap();
+    bytes
+        .windows(text.len())
+        .any(|part| part == text.as_bytes())
+}
+
+#[test]
+fn an_export_holds_no_folder_path_that_it_no_longer_needs() {
+    let first = Computer::new("private");
+    drop(tagged(&first));
+    // Part of every path on this computer, however it is written.
+    let ours = first.dir.path().file_name().unwrap().to_str().unwrap();
+    let out = first.path("out");
+    fs::create_dir_all(&out).unwrap();
+
+    // With the pictures, the folders in the file are its own.
+    let exported = export::with_pictures(&first.library(), &out, "today", &Progress::default())
+        .unwrap()
+        .unwrap();
+    assert!(!holds(&exported.path.join("library.db"), ours));
+
+    // Tags only keeps where the folders are, to find them again, but not where
+    // one was that has left the library.
+    let library = &mut first.library();
+    let folders = library.folders().unwrap();
+    let photos = first.path("Photos");
+    let removed = folders.iter().find(|folder| folder.path == photos).unwrap();
+    library.edit(|edit| edit.remove_folder(removed.id)).unwrap();
+    let exported = export::tags(library, &out, "today").unwrap();
+    assert!(holds(&exported.path, ours));
+    assert!(!holds(&exported.path, "Photos"));
+}
+
 #[test]
 fn an_export_with_pictures_needs_only_its_file() {
     let first = Computer::new("with-from");
