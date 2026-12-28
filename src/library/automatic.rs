@@ -7,7 +7,8 @@
 //! [`Source::Tagger`], so a hand or an import always outranks them.
 //!
 //! A picture has the tags of one tagger at a time. A tag taken off by hand
-//! stays off, and a deleted tag is not made again.
+//! stays off, and a deleted tag is not made again. A rating stays until another
+//! tagger that gives ratings looks, or automatic tags are removed.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
@@ -179,7 +180,8 @@ impl Edit<'_> {
     /// Writes what the tagger called `tagger` found in some pictures, in place
     /// of what any tagger said of them before. A tag is given where its score
     /// reaches `needed`, which is called with its name as the tagger writes it.
-    /// The best rating is set unless a hand or an import has set one.
+    /// The best rating is set unless a hand or an import has set one. A result
+    /// without ratings leaves the rating as it is.
     ///
     /// Pictures the user wants left alone are passed over: see
     /// [`Self::ask_to_tag`].
@@ -523,14 +525,10 @@ impl Edit<'_> {
                 best = Some((rating, score));
             }
         }
-        match best {
-            Some((rating, _)) => {
-                self.set_rating(picture, Some(rating), source)?;
-                Ok(())
-            }
-            // The one before was another look's.
-            None => self.unrate(picture),
+        if let Some((rating, _)) = best {
+            self.set_rating(picture, Some(rating), source)?;
         }
+        Ok(())
     }
 
     /// Takes off a rating that a tagger set.

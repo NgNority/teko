@@ -436,7 +436,8 @@ Once the chosen model is here, pictures that are added from then on are tagged
 by themselves, in the folders that have "Tag new pictures automatically" on,
 under Library. "Finish tagging" tags the pictures that no tagger has looked at
 yet. "Retag all" tags every picture in those folders again, with the chosen
-model: it replaces automatic tags and keeps your own.
+model: it replaces automatic tags and keeps your own. The general models give
+no ratings, so switching to one keeps the ratings an anime model gave.
 
 "Tag threshold" sets how sure a tagger must be of a tag. In the middle, "Normal",
 it is what the tagger's makers advise. Lower gives more tags, and more wrong

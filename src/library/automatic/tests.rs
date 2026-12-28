@@ -472,8 +472,25 @@ fn the_best_rating_is_set_where_nobody_has_set_one() {
         rating(&library, one),
         (Some(Rating::General), model.clone())
     );
-    // A look without a rating leaves none of the earlier one's.
+    // A tagger that gives no ratings leaves the one there is.
     record(&mut library, "words", &[rated(&[])]);
+    assert_eq!(
+        rating(&library, one),
+        (Some(Rating::General), model.clone())
+    );
+    // One that gives ratings replaces it.
+    record(
+        &mut library,
+        "other",
+        &[rated(&[(Rating::Questionable, 0.7)])],
+    );
+    let other = Some(Source::Tagger("other".to_owned()));
+    assert_eq!(rating(&library, one), (Some(Rating::Questionable), other));
+    // Removing automatic tags takes off a rating kept from an earlier look.
+    record(&mut library, "words", &[rated(&[])]);
+    library
+        .edit(|edit| edit.remove_automatic(Some(&[one]), false))
+        .unwrap();
     assert_eq!(rating(&library, one), (None, None));
 
     for source in [Source::Import, Source::Hand] {
@@ -594,7 +611,9 @@ fn an_edited_file_keeps_its_tags_and_counts_as_not_looked_at() {
     // The next look replaces what was carried over.
     record(&mut library, "model", &[found(after, &[("new", 0.9)])]);
     assert_eq!(names(&library, after), ["new"]);
-    assert_eq!(rating(&library, after), (None, None));
+    // This look gave no rating, so the carried one stays.
+    let model = Some(Source::Tagger("model".to_owned()));
+    assert_eq!(rating(&library, after), (Some(Rating::General), model));
 
     // The wish to be left alone goes with the picture.
     library
