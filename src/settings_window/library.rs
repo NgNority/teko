@@ -132,7 +132,15 @@ fn about(ui: &mut Ui, folder: &FolderStatus) {
     ui.spacing_mut().item_spacing.y = 3.0;
     let path = folder.path.display().to_string();
     let strong = ui.visuals().strong_text_color();
-    ui.add(egui::Label::new(RichText::new(&path).color(strong)).truncate())
+    let font = TextStyle::Body.resolve(ui.style());
+    let room = ui.available_width();
+    let shown = shortened(&path, |text| {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), strong);
+        galley.size().x <= room
+    });
+    ui.add(egui::Label::new(RichText::new(shown).color(strong)).truncate())
         .on_hover_text(path);
     if folder.found {
         let mut text = match folder.files {
@@ -149,6 +157,75 @@ fn about(ui: &mut Ui, folder: &FolderStatus) {
         let text = RichText::new(text).size(12.0);
         ui.add(egui::Label::new(text.color(ui.visuals().warn_fg_color)).wrap());
     }
+}
+
+/// `path`, or as much of it as `fits`. Whole folders are left out of the
+/// middle, so that the folder's own name is still shown and, where there is
+/// room, the drive and folders at each end. A name too long by itself loses its
+/// own middle.
+pub(super) fn shortened(path: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(path) {
+        return path.to_owned();
+    }
+    // Each with the separator after it.
+    let mut parts: Vec<&str> = path.split_inclusive(std::path::is_separator).collect();
+    // A share starts with two separators, which go with its server's name.
+    if let [first, second, server, ..] = parts[..]
+        && [first, second]
+            .iter()
+            .all(|part| part.chars().all(std::path::is_separator))
+    {
+        let together = &path[..first.len() + second.len() + server.len()];
+        parts.splice(..3, [together]);
+    }
+    let Some((&name, above)) = parts.split_last() else {
+        return path.to_owned();
+    };
+    // Those that start and end with so many of `parts`.
+    let cut = |start: usize, end: usize| {
+        let left_out = parts[parts.len() - end - 1];
+        format!(
+            "{}…{}{}",
+            parts[..start].concat(),
+            &left_out[left_out.trim_end_matches(std::path::is_separator).len()..],
+            parts[parts.len() - end..].concat()
+        )
+    };
+    if above.is_empty() || !fits(&cut(0, 1)) {
+        return middle_cut(name, fits);
+    }
+
+    let (mut start, mut end) = (0, 1);
+    let (mut more_start, mut more_end) = (true, true);
+    // By turns, the start first for the drive. At least one stays left out.
+    while more_start || more_end {
+        more_start = more_start && start + end + 1 < parts.len() && fits(&cut(start + 1, end));
+        start += usize::from(more_start);
+        more_end = more_end && start + end + 1 < parts.len() && fits(&cut(start, end + 1));
+        end += usize::from(more_end);
+    }
+    cut(start, end)
+}
+
+/// `name` with as few characters as will do left out of its middle.
+fn middle_cut(name: &str, fits: impl Fn(&str) -> bool) -> String {
+    let characters: Vec<char> = name.chars().collect();
+    let keeping = |kept: usize| {
+        let start = characters[..kept / 2].iter();
+        let end = characters[characters.len() - (kept - kept / 2)..].iter();
+        start.chain(&['…']).chain(end).collect::<String>()
+    };
+    // The most that fit, between none and all but one.
+    let (mut least, mut most) = (0, characters.len().saturating_sub(1));
+    while least < most {
+        let kept = (least + most).div_ceil(2);
+        if fits(&keeping(kept)) {
+            least = kept;
+        } else {
+            most = kept - 1;
+        }
+    }
+    keeping(least)
 }
 
 pub(super) fn import_export(ui: &mut Ui, view: &LibraryView<'_>) -> Option<Asked> {

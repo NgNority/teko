@@ -1,5 +1,8 @@
-use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape, pos2, vec2};
+use eframe::egui::{
+    self, Color32, Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape, TextStyle, pos2, vec2,
+};
 
+use super::library::shortened;
 use super::*;
 use crate::indexer::FolderStatus;
 use crate::library::FolderId;
@@ -404,6 +407,85 @@ fn it_opens_on_the_library_and_lists_its_folders() {
     assert!(app.shows("36 pictures"));
     assert!(app.shows("1 picture, 2 missing"));
     assert!(app.shows("Not found, or cannot be read. Its tags are kept."));
+}
+
+/// `shortened` to so many characters.
+fn to(width: usize, path: &str) -> String {
+    shortened(path, |text| text.chars().count() <= width)
+}
+
+#[test]
+fn a_long_path_loses_folders_from_its_middle() {
+    let path = "/home/someone/pictures/collected/2024/wallpapers";
+    assert_eq!(to(48, path), path);
+    assert_eq!(to(41, path), "/home/someone/…/collected/2024/wallpapers");
+    assert_eq!(to(30, path), "/home/…/2024/wallpapers");
+    assert_eq!(to(16, path), "/…/wallpapers");
+    // The name comes before the start.
+    assert_eq!(to(12, path), "…/wallpapers");
+}
+
+#[test]
+fn a_name_too_long_by_itself_loses_its_own_middle() {
+    let path = "/pictures/a_very_long_folder_name_2024";
+    assert_eq!(to(15, path), "a_very_…me_2024");
+    assert_eq!(to(15, "a_very_long_folder_name_2024"), "a_very_…me_2024");
+    assert_eq!(to(1, path), "…");
+    assert_eq!(to(0, path), "…");
+    assert_eq!(to(0, ""), "");
+    // Cut between characters, not between their bytes.
+    assert_eq!(to(5, "/絵/とても長いフォルダー"), "とて…ダー");
+}
+
+#[test]
+fn a_share_keeps_its_server() {
+    let path = "//server/share/pictures/collected/wallpapers";
+    assert_eq!(to(30, path), "//server/share/…/wallpapers");
+    assert_eq!(to(22, path), "//server/…/wallpapers");
+    assert_eq!(to(12, path), "…/wallpapers");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_path_keeps_its_drive_or_share() {
+    let path = r"C:\Users\someone\Pictures\collected\wallpapers";
+    assert_eq!(to(31, path), r"C:\Users\…\collected\wallpapers");
+    assert_eq!(to(18, path), r"C:\…\wallpapers");
+    let shared = r"\\server\share\pictures\collected\wallpapers";
+    assert_eq!(to(30, shared), r"\\server\share\…\wallpapers");
+}
+
+#[test]
+fn folders_with_a_long_shared_start_are_told_apart() {
+    let shared = format!("/{}", "a_long_folder_name/".repeat(8));
+    let mut app = App::new();
+    app.folders = vec![
+        folder(1, &format!("{shared}illustrations"), 36, 0, true),
+        folder(2, &format!("{shared}wallpapers"), 12, 0, true),
+    ];
+    // In the window at its full size, and in the smallest.
+    for screen in [SCREEN, vec2(480.0, 320.0)] {
+        app.run_on(screen, vec![key(Key::Comma, Modifiers::COMMAND)]);
+        for _ in 0..3 {
+            app.run_on(screen, Vec::new());
+        }
+        for name in ["illustrations", "wallpapers"] {
+            let (path, at) = app
+                .words
+                .iter()
+                .find(|(text, _)| text.ends_with(name))
+                .unwrap_or_else(|| panic!("{name} is not shown: {:?}", app.words));
+            assert!(path.contains('…'), "{path}");
+            // All of it is drawn: egui has not cut it again.
+            let font = TextStyle::Body.resolve(&app.ctx.global_style());
+            let whole = app
+                .ctx
+                .fonts_mut(|fonts| fonts.layout_no_wrap(path.clone(), font, Color32::PLACEHOLDER));
+            assert!((whole.size().x - at.width()).abs() < 1.0, "{path}");
+            assert!(at.right() < screen.x, "{path}");
+        }
+        app.run_on(screen, vec![key(Key::Escape, Modifiers::NONE)]);
+    }
 }
 
 #[test]
