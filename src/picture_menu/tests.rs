@@ -232,6 +232,7 @@ fn a_right_click_selects_an_unselected_picture_and_keeps_a_selection() {
         "Q",
         "E",
         "♡",
+        reveal::LABEL,
         "Export tags to text files…",
     ] {
         assert!(app.shows(word), "{word:?} is not shown: {:?}", app.words);
@@ -349,6 +350,22 @@ fn open_is_the_right_clicked_picture_and_export_is_for_the_window() {
         app.chosen,
         [Chosen::Open(0), Chosen::Open(1), Chosen::Export]
     );
+    assert!(!app.menu.is_open());
+    assert_eq!(app.selected(), [0, 1]);
+}
+
+#[test]
+fn show_in_folder_is_for_the_right_clicked_picture_and_above_export() {
+    let mut app = App::new("menu-reveal");
+    app.select_two();
+    app.right_click(app.picture(1));
+    let (above, below) = (
+        app.find(reveal::LABEL),
+        app.find("Export tags to text files…"),
+    );
+    assert!(above.y < below.y);
+    app.click(above);
+    assert_eq!(app.chosen, [Chosen::Reveal(1)]);
     assert!(!app.menu.is_open());
     assert_eq!(app.selected(), [0, 1]);
 }

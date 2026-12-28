@@ -85,6 +85,10 @@ on the whole selection.
   favorites, as in the tags panel, also while the panel is hidden. Pointing at a
   letter shows its full name. The menu stays open to show what you set, and one
   undo takes each change back.
+- **Show in Finder** on a Mac, **Show in File Explorer** on Windows or **Show
+  in folder** on Linux opens the folder of the picture you clicked, with it
+  selected. On Linux, a file manager that cannot select it only opens the
+  folder.
 - **Export tags to text files…** writes a text file for each selected picture,
   as described under [Tags in text files](#tags-in-text-files).
 

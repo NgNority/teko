@@ -217,6 +217,13 @@ impl Folders {
         }
     }
 
+    /// Adds something that could not be done, unless it is already shown.
+    pub fn notice(&mut self, text: String) {
+        if !self.notices.contains(&text) {
+            self.notices.push(text);
+        }
+    }
+
     /// Shows what could not be done, until it is dismissed.
     pub fn notices(&mut self, ui: &mut egui::Ui) {
         if self.notices.is_empty() {

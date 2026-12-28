@@ -19,6 +19,7 @@ use crate::memory;
 use crate::picture_menu::{Around, Chosen, PictureMenu};
 use crate::preview::is_gif;
 use crate::readout::Readout;
+use crate::reveal::Reveal;
 use crate::scan::Scan;
 use crate::search_bar::{Change, SearchBar};
 use crate::searcher::Results;
@@ -66,6 +67,8 @@ pub struct BooruManager {
     selection: Selection,
     /// The menu on a right-clicked picture.
     menu: PictureMenu,
+    /// Shows files in the system's file manager.
+    reveal: Reveal,
     /// The file shown large, in place of the grid.
     viewer: Option<Viewer>,
     clock: Clock,
@@ -137,6 +140,7 @@ impl BooruManager {
             grid,
             selection: Selection::default(),
             menu: PictureMenu::default(),
+            reveal: Reveal::default(),
             viewer: None,
             moving: 0,
             sleep: None,
@@ -430,6 +434,11 @@ impl BooruManager {
                 self.viewer = Some(Viewer::open(files, place, ctx));
                 ctx.request_repaint();
             }
+            Some(Chosen::Reveal(place)) => {
+                if let Some(file) = files.get(place) {
+                    self.reveal.show(file.clone(), ctx);
+                }
+            }
             Some(Chosen::Export) => {
                 if let Some(tag_files) = &mut self.tag_files {
                     let chosen = self.selection.chosen();
@@ -550,6 +559,11 @@ impl eframe::App for BooruManager {
                 self.folder = Folder::Failed(error.to_owned());
             } else if let Some((before, after)) = changed {
                 self.show_listing(ui.ctx(), before, after);
+            }
+        }
+        if let Some(folders) = &mut self.folders {
+            for problem in self.reveal.problems() {
+                folders.notice(problem);
             }
         }
         if let Some(change) = self.search.as_mut().and_then(SearchBar::update) {

@@ -23,6 +23,7 @@ mod player;
 mod preview;
 mod priority;
 mod readout;
+mod reveal;
 mod saved;
 mod saved_menu;
 mod scan;

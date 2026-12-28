@@ -10,6 +10,7 @@ use eframe::egui::{
 };
 
 use crate::grid::Grid;
+use crate::reveal;
 use crate::selection::Selection;
 use crate::tag_files::EXPORT_HOVER;
 use crate::tagging::{Change, Panel, RATINGS, Summary, Targets, rose};
@@ -26,6 +27,8 @@ const HEART: f32 = 34.0;
 pub enum Chosen {
     /// Show the file at this place large.
     Open(usize),
+    /// Show the file at this place in the system's file manager.
+    Reveal(usize),
     /// Write the text files of what is selected.
     Export,
 }
@@ -174,7 +177,8 @@ impl PictureMenu {
             .inner_margin(5.0)
             .corner_radius(8);
         let summary = opened.summary.clone();
-        let (mut open, mut change, mut exports) = (opened.enter, None, false);
+        let (mut open, mut change) = (opened.enter, None);
+        let (mut reveals, mut exports) = (false, false);
         let modal = egui::Modal::new(id)
             .area(area)
             .frame(frame)
@@ -186,6 +190,7 @@ impl PictureMenu {
                 ui.separator();
                 change = marks(ui, panel.is_some(), summary.as_deref());
                 ui.separator();
+                reveals = item(ui, true, Button::new(reveal::LABEL)).clicked();
                 let button = Button::new("Export tags to text files…");
                 exports = item(ui, export, button)
                     .on_hover_text(EXPORT_HOVER)
@@ -202,6 +207,10 @@ impl PictureMenu {
         if open {
             self.close();
             return Some(Chosen::Open(place));
+        }
+        if reveals {
+            self.close();
+            return Some(Chosen::Reveal(place));
         }
         if exports {
             self.close();

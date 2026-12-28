@@ -27,15 +27,24 @@ jiff = "1"
 # Exports: two ways of writing a name are one file to a Mac.
 unicode-normalization = "0.1.26"
 
-# Both are only used to ask the system how much memory the app is using.
+# Asking the file manager to show a file. The accessibility support that comes
+# with eframe already builds it.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+
+# `libc`, and `windows-sys` but for showing files, are used to ask the system
+# how much memory the app is using.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.192"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
+    "Win32_System_Com",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
 ] }
 
 [[example]]
