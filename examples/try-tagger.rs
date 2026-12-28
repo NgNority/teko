@@ -6,6 +6,9 @@
 //! cargo run --release --features try-tagger,webgpu --example try-tagger -- \
 //!     pixai pixai/model_fp16.onnx pictures --on webgpu
 //! ```
+//!
+//! On Windows use `directml` in place of `webgpu`, which does not link there
+//! with Microsoft's build tools 14.44.
 
 #[path = "../src/memory.rs"]
 mod memory;

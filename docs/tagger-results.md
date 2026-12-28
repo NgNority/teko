@@ -3,7 +3,7 @@
 Measured on 28 December 2026 for [issue 65](https://github.com/NgNority/booru-manager-v2/issues/65),
 with [`examples/try-tagger.rs`](../examples/try-tagger.rs).
 
-**Only the Mac has been measured. Windows is still to do.**
+Both computers are measured: the Mac first, then the Windows PC the same day.
 
 ## Answer
 
@@ -11,45 +11,56 @@ with [`examples/try-tagger.rs`](../examples/try-tagger.rs).
 | --- | --- |
 | Anime | Offer PixAI v1.0 and the WD EVA02 canary. **Start with the canary.** |
 | General | Offer RAM++ and JoyTag. **Start with RAM++.** |
-| Running | **WebGPU** for all four, with the processor alone where there is no graphics card. |
+| Running | **WebGPU** on the Mac, **DirectML** on Windows, and the processor alone where there is no graphics card. |
 
 - **Anime.** The issue said to start with PixAI v1.0 unless it takes over 2.9 s a
   picture on the Mac, which is more than 8 hours for 10,000 pictures. It takes
   3.25 to 3.33 s in three runs, or 9 hours. The canary takes 0.63 s, or
-  1 hour 45 minutes. PixAI knows
-  more (artist styles, series, 30,877 tags against 16,473), so it stays in the
-  drop-down as the most accurate one.
+  1 hour 45 minutes. PixAI knows more (artist styles, series, 30,877 tags
+  against 16,473), so it stays in the drop-down as the most accurate one. The
+  rule is about the Mac: on the Windows PC PixAI takes only 0.22 s.
 - **General.** For photos RAM++ is more specific (`tabby`, `pagoda`, `espresso`,
   `dahlia`), where JoyTag gives broader booru tags and called a flower `food`.
   JoyTag is still worth having: booru tags, the smallest download and the
   fastest.
-- **Running.** CoreML failed for JoyTag and PixAI, and took 7 to 11 minutes to
-  load the others. Where it worked it was slower, except the canary on the
+- **Running, Mac.** CoreML failed for JoyTag and PixAI, and took 7 to 11 minutes
+  to load the others. Where it worked it was slower, except the canary on the
   graphics card alone: 0.33 s against 0.63 s, which is 1.9 times as fast and
   short of the "twice as fast" the issue asked for.
+- **Running, Windows.** The issue preferred WebGPU on all three systems. On
+  Windows the ready-made WebGPU build does not link: it needs Microsoft's build
+  tools 14.50 or newer, and the PC has 14.44. So the two were never compared.
+  DirectML runs all four taggers without trouble, and the app uses it since
+  [#92](https://github.com/NgNority/booru-manager-v2/pull/92).
+- **Linux** has not been timed. It uses WebGPU.
 
-### What the Mac settles, and what waits for Windows
+## Test machines
 
-| Settled by the Mac | Waits for Windows |
-| --- | --- |
-| Which anime tagger to start with (the rule is about the Mac) | Every speed and memory figure on Windows |
-| Which general tagger to start with (judged on the tags) | Whether WebGPU is reliable there |
-| WebGPU works for all four on the Mac | Whether DirectML is twice as fast, which would change how Windows runs them |
-| The grid stays smooth beside a tagger on the Mac | The same beside the grid on an RTX 4070 |
-| | Whether PixAI loads on DirectML (the two community pages disagree) |
+Both used release builds and `ort` 2.0.0-rc.15 (ONNX Runtime 1.31).
 
-## Test machine
+**Mac**
 
 - MacBook Pro, Apple M1 Pro, 16 GB, macOS 27.3.1, built-in 120 Hz screen,
-  unlocked and on
-- Release build, Rust 1.101.0, `ort` 2.0.0-rc.15 (ONNX Runtime 1.31)
-- The grid was the app as of commit `a2124bb`
+  unlocked and on. Rust 1.101.0.
+- The grid was the app as of commit `a2124bb`.
 - The Mac was busy with other work: the load average ran from 4 to over 200 on 8
   cores, so read the timings as rough.
 - 13 pictures: 6 personal ones and 7 freely licensed photos (from scikit-image
-  and scikit-learn). All are small, so larger files will take longer to decode.
+  and scikit-learn).
+
+**Windows**
+
+- Ryzen 7 5700X3D, RTX 4070 (driver 621.47), 32 GB, Windows 11, 3440x1440
+  screen at 165 Hz. MSVC 14.44.
+- The grid was the app as of pull request #92.
+- The 7 free photos only. The PC is in everyday use; processor runs that
+  overlapped a build were repeated.
+
+All pictures were small, so larger files will take longer to decode.
 
 ## Speed and memory
+
+### Mac
 
 Seconds are for one picture, after the first. "Load" is the time to open the
 model, "first" the first picture (which also sets up the graphics card), and
@@ -91,14 +102,50 @@ A second session compared two PixAI files and timed two more on the processor:
 - On WebGPU, at most 1.5% of the time went to steps that ran on the processor,
   all of them small bookkeeping.
 
-### Without a graphics card
+#### Without a graphics card
 
 The processor alone takes 0.6 s (JoyTag), 1.5 s (RAM++) and 2.7 s (canary) a
 picture on the Mac. PixAI takes 18 s, which is two days for 10,000 pictures.
 It needs the `fp16_mha` file there: it peaks at 3 GB, where the fp32 file (and
 on Linux the plain fp16 one) takes 10 GB.
 
+### Windows
+
+Columns as above. "Graphics memory" is how much the card's memory in use rose
+while the tagger ran, which the process figure does not include.
+
+| Tagger | File | Way | Load | First | Median | p95 | Process peak | Graphics memory |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| JoyTag | fp32 | DirectML | 1.07 | 1.34 | 0.025 | 0.028 | 490 MB | 583 MB |
+| RAM++ | fp32 | DirectML | 4.55 | 0.07 | 0.037 | 0.039 | 2,602 MB | 2,857 MB |
+| RAM++ | int8 | DirectML | 2.92 | 0.08 | 0.050 | 0.053 | 1,653 MB | 1,966 MB |
+| Canary | fp16 | DirectML | 1.90 | 0.07 | 0.055 | 0.058 | 1,003 MB | 814 MB |
+| PixAI | fp16 | DirectML | 3.11 | 1.23 | 0.263 | 0.278 | 1,177 MB | 3,667 MB |
+| PixAI | fp16_mha | DirectML | 3.10 | 0.89 | 0.222 | 0.227 | 1,171 MB | 2,625 MB |
+| PixAI | fp32 | DirectML | 4.61 | 1.29 | 0.710 | 0.725 | 2,229 MB | 7,262 MB |
+| JoyTag | fp32 | processor | 0.57 | 0.47 | 0.46 | 0.48 | 577 MB | |
+| RAM++ | fp32 | processor | 3.59 | 0.98 | 0.93 | 0.94 | 2,695 MB | |
+| RAM++ | int8 | processor | 1.60 | 0.57 | 0.57 | 0.58 | 1,723 MB | |
+| Canary | fp16 | processor | 1.97 | 2.31 | 2.26 | 2.28 | 2,050 MB | |
+| Canary | fp32 | processor | 1.78 | 2.19 | 2.08 | 2.20 | 1,703 MB | |
+| PixAI | fp16_mha | processor | 5.92 | 14.1 | 14.1 | 14.1 | 3,103 MB | |
+| PixAI | fp32 | processor | 3.76 | 13.5 | 12.2 | 14.6 | 10,034 MB | |
+
+- On the graphics card, 10,000 pictures take about 10 minutes with the canary
+  and 40 with PixAI.
+- All three PixAI files load on DirectML, though one community page says some do
+  not.
+- On DirectML, part of the model step time ran on the processor, in many small
+  bookkeeping steps: none for the canary and RAM++, 7% for JoyTag, 13 to 15% for
+  PixAI.
+- No crash, hang or driver reset: 5 minutes of the canary (5,102 pictures),
+  5 minutes of PixAI `fp16` (1,126) and 10 quick starts.
+- The `DirectML.dll` in use was the one the build puts beside the program
+  (1.15.4), not the one in Windows.
+
 ## Beside the grid
+
+### Mac
 
 The grid's own `--bench` with 1,500 pictures and 100 GIFs, while a tagger ran in
 a second process. Frame times are in milliseconds, and memory is the app's
@@ -133,6 +180,25 @@ With `fp16_mha` about one frame in ten was late, against three in a hundred
 with `fp16`, and its p95 sits on the target itself. So the app should use
 `fp16` on a graphics card despite the extra memory.
 
+### Windows
+
+The same `--bench` with 10,000 pictures and 100 GIFs, with the tagger on
+DirectML.
+
+| Tagging at the same time | Runs | Average fps | p95 | p99 | Worst | Late GIF frames |
+| --- | --- | --- | --- | --- | --- | --- |
+| Nothing | 5 | 164.9 | 6.2 | 6.3 to 6.5 | 6.6 to 14.9 | 0% |
+| Canary | 4 | 164.9 | 6.4 | 6.5 | 6.9 to 7.4 | 0% |
+| Canary, one bad run | 1 | 85.1 | 31.7 | 50.4 | 57.7 | up to 6.1% |
+| PixAI fp16 | 2 | 164.9 | 6.4 | 6.5 | 6.9 to 7.2 | 0% |
+| PixAI fp16_mha | 2 | 164.9 | 6.4 | 6.5 | 6.9 to 7.3 | 0% |
+
+**Tagging costs the grid nothing that shows:** it stays at the screen's 165 Hz.
+The one bad run did not happen again in four more. The test window was mostly
+not in front during it, so something else on the PC may have caused it, but that
+is not known. No run used a pause between pictures, and how fast tagging went
+during these runs was not measured. The app used about 260 MB.
+
 ## Tags
 
 - All four give sensible tags for photos, and the anime taggers for
@@ -142,7 +208,11 @@ with `fp16`, and its p95 sits on the target itself. So the app should use
   photos. The half-size files differ from the full ones in a few tags near a
   threshold (canary 2 of 104, PixAI 6 of 86 on WebGPU against fp32 on the
   processor). PixAI's two half-size files differ in 2 of 188 on WebGPU.
-- RAM++ int8 differs from fp32 in 7 of 77 tags.
+- RAM++ int8 differs from fp32 in 7 of 77 tags on the Mac.
+- On Windows, DirectML agrees with the processor: JoyTag differs in 0 of 88
+  tags, RAM++ fp32 in 0 of 75 and int8 in 4 of 74, canary fp16 (against fp32)
+  in 1 of 103, and either half-size PixAI file (against fp32) in 3 of 174. The
+  two half-size PixAI files differ in none.
 
 ## The taggers
 
@@ -164,10 +234,13 @@ planes (`[1, 3, side, side]`, 32-bit floats).
 | `model_fp16_mha.onnx` | 992,412,978 | `fa21cf32be78bc5f6dd3f40f4e78caff59c44a14cef74793950f6fd893d6d766` |
 | `selected_tags.csv` | 804,671 | `a9455cbf0a910d4a3890739f2f70bd986278f4594285ef1049121a03896e2a6d` |
 
-- **Which file:** `model_fp16.onnx` with a graphics card, `model_fp16_mha.onnx`
-  without one. A computer downloads only the one it needs. Windows may change
-  this: the second file is reported to be faster on DirectML.
-
+- **Which file**
+  - Mac, graphics card: `model_fp16.onnx`. The other halves the memory but makes
+    the grid stutter.
+  - Windows, graphics card: `model_fp16_mha.onnx` is the better one. It is 15%
+    faster, takes 1 GB less graphics memory, gives the same tags and leaves the
+    grid as smooth. The app still downloads `model_fp16.onnx` there.
+  - No graphics card: `model_fp16_mha.onnx`, on every system.
 - **Picture:** longer side to 1008 (bilinear, smoothed), centred on black.
   Red, green, blue. Mean and std 0.5.
 - **Model:** input `input`, output `prediction`, which is already a score from
@@ -231,18 +304,19 @@ planes (`[1, 3, side, side]`, 32-bit floats).
 - **Model:** input `input`, output `output`, which needs a sigmoid.
 - **Threshold:** 0.4.
 
-## What the app will need to do
+## What running them takes
 
 - **Ask for the processor by name.** `ort` lets ONNX Runtime choose where to run
   unless told otherwise, and on a Mac it then chooses CoreML. Adding the
   processor's provider does not stop it;
   `with_auto_device(AutoDevicePolicy::PreferCPU)` does.
-- **Ship ONNX Runtime's WebGPU library** (`libwebgpu_dawn`) with the app, where
-  the app will find it. The trial program on the Mac found it only when pointed
-  to it.
+- **Ship the graphics library** with the app, where the app will find it:
+  `libwebgpu_dawn` for WebGPU, `DirectML.dll` on Windows.
+- **DirectML** wants ONNX Runtime's memory pattern off.
 - **Turn telemetry off** (`ort::init().with_telemetry(false)`). It is on unless
   asked.
-- Keep to one WebGPU session at a time, as the issue warns. Not tried here.
+- Keep to one session on the graphics card at a time, as the issue warns. Not
+  tried here.
 - There is no ready-made ONNX Runtime for Intel Macs.
 - Do not use CoreML as it stands: it compiles the model on every load and leaves
   gigabytes behind if it crashes. Caching its files was not tried.
@@ -254,6 +328,7 @@ cargo run --release --features try-tagger,webgpu --example try-tagger -- \
     canary canary/wd_fp16_b1.onnx <folder of pictures> --on webgpu --rounds 3
 ```
 
-The model's list of tags goes in the same folder as the model. Run it with no
-arguments for the other options. Add `coreml` or `directml` to `--features` for
-those ways of running.
+On Windows use `directml` in place of `webgpu`, both in `--features` and after
+`--on`. The model's list of tags goes in the same folder as the model. Run it
+with no arguments for the other options. Add `coreml` to `--features` to try
+that.
