@@ -5,8 +5,11 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::thread;
 
 use super::Context;
 use super::bits::Bits;
@@ -14,9 +17,13 @@ use super::filter::{Filter, Pattern, glob, hundredths};
 use super::query::{self, Node, Problem};
 use super::sort::{By, Order};
 use crate::library::{
-    Category, FileRecord, FolderId, Kind, Picture, PictureId, Rating, Records, RelativePath,
-    Result, TagId,
+    Category, FileRecord, FolderId, Kind, Library, Picture, PictureId, Rating, Records,
+    RelativePath, Result, TagId,
 };
+use crate::priority;
+
+/// The most threads that read the library at once to build the index.
+const READERS: usize = 4;
 
 const CATEGORIES: usize = 5;
 /// The categories by their numbers.
@@ -100,6 +107,14 @@ struct Item {
     files: Vec<File>,
 }
 
+/// The tags of one run of pictures, as [`Reading::part`] arranges them.
+struct Part {
+    /// The place, tags and counts of each picture that has any.
+    items: Vec<(u32, Vec<u32>, [u32; CATEGORIES])>,
+    /// For each tag, the places in the run that were given it, in order.
+    tags: Vec<Vec<u32>>,
+}
+
 struct File {
     folder: FolderId,
     path: RelativePath,
@@ -143,6 +158,129 @@ impl Dirs {
     }
 }
 
+/// Gives each file that is there to its picture.
+fn attach(
+    places: &HashMap<PictureId, u32>,
+    folders: &HashMap<FolderId, PathBuf>,
+    dirs: &mut Dirs,
+    items: &mut [Item],
+    files: Vec<FileRecord>,
+) {
+    // Files of one folder tend to come together, so the last is kept.
+    let mut last: Option<(FolderId, PathBuf, u32)> = None;
+    for file in files {
+        let Some(&place) = places.get(&file.picture) else {
+            continue;
+        };
+        let Some(folder) = folders.get(&file.folder) else {
+            continue;
+        };
+        if file.missing {
+            continue;
+        }
+        let relative = Path::new(file.path.as_os_str());
+        let parent = relative.parent().unwrap_or(Path::new(""));
+        let dir = match &last {
+            Some((id, path, dir)) if *id == file.folder && path == parent => *dir,
+            _ => {
+                // Nothing above the added folder is searched: it differs
+                // from one computer to another, and holds words that would
+                // match everything.
+                let added = folder.file_name().unwrap_or_default();
+                let inside = Path::new(added).join(parent);
+                let inside = lowercase(inside.as_os_str()).replace('\\', "/");
+                let mut name = format!("/{inside}");
+                if !name.ends_with('/') {
+                    name.push('/');
+                }
+                let dir = dirs.number(name);
+                last = Some((file.folder, parent.to_owned(), dir));
+                dir
+            }
+        };
+        let name = lowercase(relative.file_name().unwrap_or_default()).into();
+        items[place as usize].files.push(File {
+            folder: file.folder,
+            path: file.path,
+            dir,
+            name,
+            modified: file.modified,
+        });
+    }
+}
+
+/// How many tags of each category a picture with the tags `on`, which are in
+/// order, has: its own and those they imply.
+fn counts(tags: &[Tag], on: &[u32]) -> [u32; CATEGORIES] {
+    let mut counts = [0; CATEGORIES];
+    let mut implied: Vec<u32> = Vec::new();
+    for &tag in on {
+        let tag = &tags[tag as usize];
+        counts[tag.category] += 1;
+        implied.extend(&tag.implies);
+    }
+    implied.sort_unstable();
+    implied.dedup();
+    for tag in implied {
+        if on.binary_search(&tag).is_err() {
+            counts[tags[tag as usize].category] += 1;
+        }
+    }
+    counts
+}
+
+/// What reading a run of pictures' tags needs of the index.
+#[derive(Clone, Copy)]
+struct Reading<'a> {
+    places: &'a HashMap<PictureId, u32>,
+    numbers: &'a HashMap<TagId, u32>,
+    tags: &'a [Tag],
+}
+
+impl Reading<'_> {
+    /// Reads the tags of one run of pictures and arranges them, which is most
+    /// of the work of building the index. Changes nothing, so that several
+    /// runs can be read at once.
+    fn part(self, records: &impl Records, run: RangeInclusive<i64>) -> Result<Part> {
+        let mut part = Part {
+            items: Vec::new(),
+            tags: vec![Vec::new(); self.tags.len()],
+        };
+        let mut last: Option<(PictureId, Option<u32>)> = None;
+        let mut on = Vec::new();
+        let mut finish = |place: Option<u32>, on: &mut Vec<u32>| {
+            if let Some(place) = place
+                && !on.is_empty()
+            {
+                on.sort_unstable();
+                part.items.push((place, on.clone(), counts(self.tags, on)));
+                // Rows come by picture, and places were given in the same
+                // order, so each tag's list is built already sorted.
+                for &tag in on.iter() {
+                    part.tags[tag as usize].push(place);
+                }
+            }
+            on.clear();
+        };
+        records.for_each_picture_tag(run, |picture, tag| {
+            let place = match last {
+                Some((id, place)) if id == picture => place,
+                before => {
+                    finish(before.and_then(|(_, place)| place), &mut on);
+                    self.places.get(&picture).copied()
+                }
+            };
+            last = Some((picture, place));
+            // Either can be missing if it was added while this was reading.
+            if let Some(&number) = self.numbers.get(&tag) {
+                on.push(number);
+            }
+        })?;
+        finish(last.and_then(|(_, place)| place), &mut on);
+        Ok(part)
+    }
+}
+
 #[derive(Default)]
 pub struct Index {
     items: Vec<Item>,
@@ -162,39 +300,114 @@ pub struct Index {
 }
 
 impl Index {
-    pub fn build(records: &impl Records) -> Result<Self> {
+    /// Reads the whole library, on several threads at once where there are
+    /// the cores for it.
+    pub fn build(library: &Library) -> Result<Self> {
+        let cores = thread::available_parallelism().map_or(1, usize::from);
+        Self::build_with(library, cores.min(READERS))
+    }
+
+    /// [`Self::build`], reading the taggings on `threads` threads.
+    pub(super) fn build_with(library: &Library, threads: usize) -> Result<Self> {
         let mut index = Self::default();
-        index.read_tags(records)?;
-        for picture in records.pictures()? {
+        index.read_tags(library)?;
+        for picture in library.pictures()? {
             index.place(picture);
         }
 
-        // Rows come by picture, and places were given in the same order, so each
-        // tag's list is built already sorted.
-        let mut last: Option<(PictureId, Option<u32>)> = None;
-        records.for_each_picture_tag(|picture, tag| {
-            let place = match last {
-                Some((id, place)) if id == picture => place,
-                _ => index.places.get(&picture).copied(),
-            };
-            last = Some((picture, place));
-            // Either can be missing if it was added while this was reading.
-            if let (Some(place), Some(&number)) = (place, index.numbers.get(&tag)) {
-                index.items[place as usize].tags.push(number);
-                index.tags[number as usize].pictures.push(place);
-            }
-        })?;
-        for item in &mut index.items {
-            item.tags.sort_unstable();
-        }
-        index.count_all();
-        index.read_files(records)?;
+        // Each thread takes a run of places. Places were given by picture
+        // number, so that is a run of numbers, and the last run takes any
+        // picture added since.
+        let count = index.items.len();
+        let threads = threads.clamp(1, count.max(1));
+        let first = |part: usize| match part {
+            0 => i64::MIN,
+            _ => index.items[part * count / threads].picture.id.0,
+        };
+        let runs: Vec<RangeInclusive<i64>> = (0..threads)
+            .map(|part| match part + 1 {
+                next if next < threads => first(part)..=first(next) - 1,
+                _ => first(part)..=i64::MAX,
+            })
+            .collect();
+        let Self {
+            places,
+            numbers,
+            tags,
+            items,
+            folders,
+            dirs,
+            ..
+        } = &mut index;
+        // What a thread needs to read a run. The files go elsewhere, so they
+        // can be given to their pictures meanwhile.
+        let reading = Reading {
+            places,
+            numbers,
+            tags,
+        };
+        let mut files = || -> Result<()> {
+            *folders = read_folders(library)?;
+            attach(places, folders, dirs, items, library.files()?);
+            Ok(())
+        };
+        let parts = if threads == 1 {
+            files()?;
+            vec![reading.part(library, runs[0].clone())?]
+        } else {
+            let readers = (0..threads)
+                .map(|_| library.reader())
+                .collect::<Result<Vec<_>>>()?;
+            thread::scope(|scope| {
+                let parts: Vec<_> = readers
+                    .into_iter()
+                    .zip(runs)
+                    .map(|(reader, run)| {
+                        scope.spawn(move || {
+                            priority::user_is_waiting();
+                            reading.part(&reader, run)
+                        })
+                    })
+                    .collect();
+                // This connection has nothing else to do meanwhile.
+                files()?;
+                parts
+                    .into_iter()
+                    .map(|part| part.join().unwrap_or_else(|panic| resume_unwind(panic)))
+                    .collect::<Result<Vec<_>>>()
+            })?
+        };
+        index.take_parts(parts);
+        index.find_shown();
         Ok(index)
+    }
+
+    /// Puts together what [`Reading::part`] read of each run, in order.
+    fn take_parts(&mut self, parts: Vec<Part>) {
+        for (number, tag) in self.tags.iter_mut().enumerate() {
+            let count = parts.iter().map(|part| part.tags[number].len()).sum();
+            tag.pictures.reserve_exact(count);
+            for part in &parts {
+                tag.pictures.extend_from_slice(&part.tags[number]);
+            }
+        }
+        for part in parts {
+            for (place, tags, counts) in part.items {
+                let item = &mut self.items[place as usize];
+                item.tags = tags;
+                item.counts = counts;
+            }
+        }
     }
 
     /// How many pictures a search can find.
     pub fn len(&self) -> usize {
         self.shown.count()
+    }
+
+    /// Every picture read into the index, also those that cannot be found.
+    pub fn pictures(&self) -> impl Iterator<Item = PictureId> {
+        self.items.iter().map(|item| item.picture.id)
     }
 
     /// Where a picture's files are, the one that `order:name` sorts by first.
@@ -488,6 +701,12 @@ impl Index {
             item.files.clear();
         }
         self.attach(files);
+        self.find_shown();
+        Ok(())
+    }
+
+    /// Notes which pictures have a file, and so can be found.
+    fn find_shown(&mut self) {
         self.shown = Bits::none(self.items.len());
         for (place, item) in self.items.iter().enumerate() {
             if !item.files.is_empty() {
@@ -495,52 +714,17 @@ impl Index {
             }
         }
         self.name_ranks = OnceLock::new();
-        Ok(())
     }
 
-    /// Gives each file that is there to its picture.
+    /// [`attach`], for this index.
     fn attach(&mut self, files: Vec<FileRecord>) {
-        // Files of one folder tend to come together, so the last is kept.
-        let mut last: Option<(FolderId, PathBuf, u32)> = None;
-        for file in files {
-            let Some(&place) = self.places.get(&file.picture) else {
-                continue;
-            };
-            let Some(folder) = self.folders.get(&file.folder) else {
-                continue;
-            };
-            if file.missing {
-                continue;
-            }
-            let relative = Path::new(file.path.as_os_str());
-            let parent = relative.parent().unwrap_or(Path::new(""));
-            let dir = match &last {
-                Some((id, path, dir)) if *id == file.folder && path == parent => *dir,
-                _ => {
-                    // Nothing above the added folder is searched: it differs
-                    // from one computer to another, and holds words that
-                    // would match everything.
-                    let added = folder.file_name().unwrap_or_default();
-                    let inside = Path::new(added).join(parent);
-                    let inside = lowercase(inside.as_os_str()).replace('\\', "/");
-                    let mut name = format!("/{inside}");
-                    if !name.ends_with('/') {
-                        name.push('/');
-                    }
-                    let dir = self.dirs.number(name);
-                    last = Some((file.folder, parent.to_owned(), dir));
-                    dir
-                }
-            };
-            let name = lowercase(relative.file_name().unwrap_or_default()).into();
-            self.items[place as usize].files.push(File {
-                folder: file.folder,
-                path: file.path,
-                dir,
-                name,
-                modified: file.modified,
-            });
-        }
+        attach(
+            &self.places,
+            &self.folders,
+            &mut self.dirs,
+            &mut self.items,
+            files,
+        );
     }
 
     fn count_all(&mut self) {
@@ -552,21 +736,7 @@ impl Index {
     /// Counts a picture's tags, with those its tags imply.
     fn count(&mut self, place: u32) {
         let item = &mut self.items[place as usize];
-        let mut counts = [0; CATEGORIES];
-        let mut implied: Vec<u32> = Vec::new();
-        for &tag in &item.tags {
-            let tag = &self.tags[tag as usize];
-            counts[tag.category] += 1;
-            implied.extend(&tag.implies);
-        }
-        implied.sort_unstable();
-        implied.dedup();
-        for tag in implied {
-            if item.tags.binary_search(&tag).is_err() {
-                counts[self.tags[tag as usize].category] += 1;
-            }
-        }
-        item.counts = counts;
+        item.counts = counts(&self.tags, &item.tags);
     }
 
     /// The pictures that match `text`, in the order it asks for. On any mistake,

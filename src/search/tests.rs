@@ -1035,3 +1035,72 @@ fn a_tag_is_added_to_a_search_or_left_out() {
     assert_eq!(add("saber_(fate)", ":)"), "saber_(fate) :)");
     assert_eq!(add("saber_(fate) or a", "b"), "(saber_(fate) or a) b");
 }
+
+#[test]
+fn the_index_is_the_same_however_many_threads_read_it() {
+    let make = |path, tags| Make {
+        path,
+        tags,
+        ..Make::default()
+    };
+    let mut fixture = Fixture::new(
+        "threads",
+        &[
+            make("a.jpg", "cat_ears blue_sky solo"),
+            make("b.jpg", ""),
+            make("c.jpg", "cat_ears"),
+            make("d.jpg", "dog_ears solo character:miku"),
+            make("e.jpg", "blue_sky"),
+            make("f.jpg", ""),
+            make("g.jpg", "solo cat_ears dog_ears"),
+        ],
+    );
+    let (cat, dog) = (fixture.tag("cat_ears"), fixture.tag("dog_ears"));
+    fixture
+        .library
+        .edit(|edit| {
+            let ears = edit.tag_for("animal_ears", Category::General)?;
+            edit.add_implication(cat, ears)?;
+            edit.add_implication(dog, ears)
+        })
+        .unwrap();
+
+    let searches = [
+        "",
+        "cat_ears",
+        "animal_ears",
+        "solo -dog_ears",
+        "tagcount:0",
+        "tagcount:4",
+        "gentags:>2",
+        "chartags:1",
+        "order:tagcount",
+    ];
+    let one = Index::build_with(&fixture.library, 1).unwrap();
+    assert_eq!(
+        fixture.find(&one, "animal_ears"),
+        ["a.jpg", "c.jpg", "d.jpg", "g.jpg"]
+    );
+    // More threads than there are pictures, too.
+    for threads in [2, 3, 7, 20] {
+        let several = Index::build_with(&fixture.library, threads).unwrap();
+        assert_eq!(several.vocabulary().tags, one.vocabulary().tags);
+        for text in searches {
+            assert_eq!(
+                fixture.run(&several, text),
+                fixture.run(&one, text),
+                "{text:?} with {threads} threads"
+            );
+            let found = several.search(text, &context()).unwrap();
+            assert_eq!(
+                several.common_tags(found.iter().copied()),
+                one.common_tags(found.iter().copied())
+            );
+        }
+    }
+
+    // A library with nothing in it.
+    let empty = Fixture::new("threads-empty", &[]);
+    let index = Index::build_with(&empty.library, 4).unwrap();
+    assert_eq!(index.len(), 0);
+}

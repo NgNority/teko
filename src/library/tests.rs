@@ -169,7 +169,9 @@ fn everything_survives_closing_and_reopening() {
     );
     let mut pairs = Vec::new();
     library
-        .for_each_picture_tag(|picture, tag| pairs.push((picture, tag)))
+        .for_each_picture_tag(i64::MIN..=i64::MAX, |picture, tag| {
+            pairs.push((picture, tag))
+        })
         .unwrap();
     assert_eq!(pairs, [(picture, tag)]);
 }

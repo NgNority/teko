@@ -139,7 +139,9 @@ fn search_speed() {
     println!("built the index in {:.0?}", started.elapsed());
     assert_eq!(index.len(), PICTURES);
     let mut taggings = 0;
-    library.for_each_picture_tag(|_, _| taggings += 1).unwrap();
+    library
+        .for_each_picture_tag(i64::MIN..=i64::MAX, |_, _| taggings += 1)
+        .unwrap();
     println!(
         "{:.1} tags on each picture",
         f64::from(taggings) / PICTURES as f64

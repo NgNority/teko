@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 pub use edit::Edit;
 pub use path::RelativePath;
@@ -160,6 +160,19 @@ impl Library {
         }
         library.db.pragma_update(None, "foreign_keys", true)?;
         Ok(library)
+    }
+
+    /// Another connection to this library, only for reading, so that several
+    /// threads can read it at once. What each sees can differ if the library is
+    /// being written to.
+    pub fn reader(&self) -> Result<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let db = Connection::open_with_flags(&self.file, flags)?;
+        db.busy_timeout(BUSY_TIMEOUT)?;
+        Ok(Self {
+            db,
+            file: self.file.clone(),
+        })
     }
 
     /// Makes several changes as one. If `change` fails, or the app stops before

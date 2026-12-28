@@ -7,6 +7,7 @@ on the code of commit `51731f2`, on a Mac.
 
 **Nearly every target is met. Two miss, both just after the app opens**, and
 they have their own issue, [39](https://github.com/NgNority/booru-manager-v2/issues/39).
+Both have been fixed since: see [Since then](#since-then-opening-and-the-first-search).
 
 | Target, with 100,000 pictures | Measured | Result |
 | --- | --- | --- |
@@ -136,6 +137,32 @@ found all 1,000 renamed files. The system's file dialogs were not part of this.
   all 100,000 selected that is 20,000 tags, mostly rare ones, which may be hard
   to use.
 - **Real pictures and tags** differ from made-up ones, in file size above all.
+
+## Since then: opening and the first search
+
+Measured on 28 December 2026 on the same Mac and the same kind of library, the
+old and new app taking turns so that both met the same load.
+
+**What caused the slow launches.** Building the search index was mostly one
+thread reading the taggings, and it spent much of that time waiting for a free
+core: in one measurement 1.8 s passed while it ran for 0.6 s. Disk reads did
+not explain it. The slow first search was real work, finding where each of the
+100,000 pictures is in the grid.
+
+**What changed.** The taggings are read on up to four threads, macOS is told
+that the user is waiting for them, and where each picture is gets worked out
+before searches are said to be ready.
+
+| Median (worst) | Before | After |
+| --- | --- | --- |
+| Ready to search, 25 launches | 1.1 s (3.0 s) | 0.54 s (1.1 s) |
+| The first search, the same launches | 107 ms (108 ms) | 33 ms (34 ms) |
+| Ready to search, 10 launches with 16 other busy programs | 2.6 s (3.1 s) | 0.73 s (0.91 s) |
+| The first search, the same launches | 108 ms (141 ms) | 30 ms (53 ms) |
+
+With the database rewritten before each of 6 launches, so that it had to come
+from the disk, one launch of each took 2.1 s. That is not the same as a first
+launch after a restart, which was not measured. Peak memory rose by about 20 MB.
 
 ## Repeating it
 

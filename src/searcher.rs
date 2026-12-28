@@ -5,6 +5,8 @@
 //! [`Changes`], and the search on screen and the tags suggested follow.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -12,6 +14,7 @@ use std::thread;
 
 use crate::indexer::Listing;
 use crate::library::{Library, PictureId};
+use crate::priority;
 use crate::search::{Context, Counted, Index, Problem, Vocabulary, order_terms};
 
 /// With more pictures than this changed at once, and they are a good part of
@@ -217,6 +220,7 @@ impl Drop for Searcher {
 }
 
 fn run(file: PathBuf, shared: &Shared, commands: &Receiver<Command>, wake: &dyn Fn()) {
+    priority::user_is_waiting();
     let mut worker = Worker::new(file);
     while let Ok(first) = commands.recv() {
         // All that is waiting, so that only the newest search is run.
@@ -244,6 +248,8 @@ fn run(file: PathBuf, shared: &Shared, commands: &Receiver<Command>, wake: &dyn 
                 wake();
             }
         }
+        // After what was asked for has been answered.
+        worker.prepare();
     }
 }
 
@@ -266,10 +272,12 @@ struct Worker {
     file: PathBuf,
     index: Option<(Library, Index)>,
     listing: Option<Arc<Listing>>,
-    /// Where each file is in the listing. Made when first needed.
-    places: Option<HashMap<PathBuf, u32>>,
-    /// Where each picture found so far is in the listing.
+    /// Where each file is in the listing.
+    places: Option<Places>,
+    /// Where each picture is in the listing, as far as that is worked out.
     found: HashMap<PictureId, Option<u32>>,
+    /// Whether that is every picture.
+    ready: bool,
     query: Option<Query>,
     /// What the search on screen last showed: its number, and the files.
     shown: Option<(u64, Arc<Listing>, Vec<Shown>)>,
@@ -283,6 +291,7 @@ impl Worker {
             listing: None,
             places: None,
             found: HashMap::new(),
+            ready: false,
             query: None,
             shown: None,
         }
@@ -296,7 +305,7 @@ impl Worker {
                 Command::Listing(listing) => {
                     self.listing = Some(listing);
                     self.places = None;
-                    self.found.clear();
+                    self.forget();
                     news.listing = true;
                 }
                 Command::Pictures(pictures) => news.pictures.extend(pictures),
@@ -329,8 +338,22 @@ impl Worker {
         let changed = match &mut self.index {
             None => {
                 let library = Library::open(&self.file)?;
-                let index = Index::build(&library)?;
-                self.index = Some((library, index));
+                // The first search needs to know where each file is, which is
+                // worked out at the same time, so that neither waits for it.
+                let (index, places) = thread::scope(|scope| {
+                    let places = scope.spawn(|| {
+                        priority::user_is_waiting();
+                        places(&listing)
+                    });
+                    let index = Index::build(&library);
+                    let places = places.join().unwrap_or_else(|panic| resume_unwind(panic));
+                    (index, places)
+                });
+                self.index = Some((library, index?));
+                self.places = Some(places);
+                // Before anything is said to be ready, so that the first
+                // search is as quick as those after it.
+                self.prepare();
                 true
             }
             Some((library, index)) => {
@@ -348,14 +371,20 @@ impl Worker {
                     // As after importing a library: reading it all again is
                     // much quicker than one picture at a time.
                     *index = Index::build(library)?;
+                    news.files = true;
                 } else if !news.pictures.is_empty() {
                     index.refresh(library, &news.pictures)?;
                 }
                 news.tags || news.files || !news.pictures.is_empty()
             }
         };
-        if changed {
-            self.found.clear();
+        if news.files {
+            self.forget();
+        } else {
+            // Only these can have other files than before.
+            for picture in &news.pictures {
+                self.ready &= self.found.remove(picture).is_none();
+            }
         }
         if news.managed {
             self.shown = None;
@@ -372,6 +401,28 @@ impl Worker {
         Ok((vocabulary, found))
     }
 
+    /// Forgets where every picture is in the listing.
+    fn forget(&mut self) {
+        self.found.clear();
+        self.ready = false;
+    }
+
+    /// Works out where every picture is in the listing, so that the next
+    /// search does not have to. Done when there is nothing else to do.
+    fn prepare(&mut self) {
+        let (Some((_, index)), Some(listing), false) = (&self.index, &self.listing, self.ready)
+        else {
+            return;
+        };
+        let places = self.places.get_or_insert_with(|| places(listing));
+        for picture in index.pictures() {
+            self.found
+                .entry(picture)
+                .or_insert_with(|| place(index, places, picture));
+        }
+        self.ready = true;
+    }
+
     fn search(&mut self, query: Query, listing: Arc<Listing>) -> Found {
         let number = query.number;
         let Some((_, index)) = &self.index else {
@@ -384,11 +435,10 @@ impl Worker {
                 let mut shown: Vec<Shown> = pictures
                     .into_iter()
                     .filter_map(|picture| {
-                        let place = *self.found.entry(picture).or_insert_with(|| {
-                            index
-                                .files(picture)
-                                .find_map(|file| places.get(&file).copied())
-                        });
+                        let place = *self
+                            .found
+                            .entry(picture)
+                            .or_insert_with(|| place(index, places, picture));
                         Some((place?, picture))
                     })
                     .collect();
@@ -424,11 +474,23 @@ impl Worker {
     }
 }
 
-fn places(listing: &Listing) -> HashMap<PathBuf, u32> {
+/// Where each file is in a listing, by its path as written. That is many times
+/// quicker than comparing paths part by part, and the listing and the index
+/// write them the same way.
+type Places = HashMap<OsString, u32>;
+
+fn places(listing: &Listing) -> Places {
     let files = listing.files.iter().enumerate();
     files
-        .map(|(place, file)| (file.clone(), place as u32))
+        .map(|(place, file)| (file.clone().into_os_string(), place as u32))
         .collect()
+}
+
+/// Where a picture is in the listing, if it is.
+fn place(index: &Index, places: &Places, picture: PictureId) -> Option<u32> {
+    index
+        .files(picture)
+        .find_map(|file| places.get(file.as_os_str()).copied())
 }
 
 /// What was shown, as far as its files are still there, followed by what is
@@ -437,7 +499,7 @@ fn places(listing: &Listing) -> HashMap<PathBuf, u32> {
 fn keep(
     before: &Listing,
     shown: &[Shown],
-    places: &HashMap<PathBuf, u32>,
+    places: &Places,
     found: Vec<Shown>,
 ) -> (Vec<Shown>, bool) {
     // A file edited in place is another picture now.
@@ -446,7 +508,7 @@ fn keep(
         .iter()
         .filter_map(|&(place, picture)| {
             let file: &Path = &before.files[place as usize];
-            let place = places.get(file).copied()?;
+            let place = places.get(file.as_os_str()).copied()?;
             Some((place, now.get(&place).copied().unwrap_or(picture)))
         })
         .collect();

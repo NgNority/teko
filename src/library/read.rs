@@ -1,5 +1,6 @@
 //! Reading what the library holds.
 
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -227,14 +228,20 @@ pub trait Records: sealed::Database {
         Ok(one(self.database(), query, [tag], |_| Ok(()))?.is_some())
     }
 
-    /// Calls `each` with every tag every picture has, ordered by picture. For
-    /// building an index without holding them all twice.
-    fn for_each_picture_tag(&self, mut each: impl FnMut(PictureId, TagId)) -> Result<()> {
+    /// Calls `each` with every tag that the pictures numbered `pictures` have,
+    /// ordered by picture. For building an index without holding them all
+    /// twice.
+    fn for_each_picture_tag(
+        &self,
+        pictures: RangeInclusive<i64>,
+        mut each: impl FnMut(PictureId, TagId),
+    ) -> Result<()> {
         let mut statement = self.database().prepare_cached(
-            "SELECT picture_id, tag_id FROM picture_tags WHERE NOT removed \
+            "SELECT picture_id, tag_id FROM picture_tags \
+             WHERE picture_id BETWEEN ?1 AND ?2 AND NOT removed \
              ORDER BY picture_id, tag_id",
         )?;
-        let mut rows = statement.query([])?;
+        let mut rows = statement.query([pictures.start(), pictures.end()])?;
         while let Some(row) = rows.next()? {
             each(row.get(0)?, row.get(1)?);
         }

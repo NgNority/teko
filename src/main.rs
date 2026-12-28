@@ -18,6 +18,7 @@ mod memory;
 mod playback;
 mod player;
 mod preview;
+mod priority;
 mod readout;
 mod saved;
 mod scan;
