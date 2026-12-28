@@ -35,12 +35,32 @@ mod runtime {
         channels_last: bool,
     }
 
+    /// On Windows the graphics card is reached through DirectML, which wants
+    /// the card that is the fastest and no memory pattern.
+    #[cfg(windows)]
+    fn on_graphics(builder: SessionBuilder) -> Result<SessionBuilder, String> {
+        use ort::ep::directml::PerformancePreference;
+
+        let card = ort::ep::DirectML::default()
+            .with_performance_preference(PerformancePreference::HighPerformance);
+        builder
+            .with_memory_pattern(false)
+            .map_err(|error| error.to_string())?
+            .with_execution_providers([card.build().error_on_failure()])
+            .map_err(|error| error.to_string())
+    }
+
+    #[cfg(not(windows))]
+    fn on_graphics(builder: SessionBuilder) -> Result<SessionBuilder, String> {
+        builder
+            .with_execution_providers([ort::ep::WebGPU::default().build().error_on_failure()])
+            .map_err(|error| error.to_string())
+    }
+
     /// Where to run.
     fn on(builder: SessionBuilder, device: Device) -> Result<SessionBuilder, String> {
         match device {
-            Device::Graphics => builder
-                .with_execution_providers([ort::ep::WebGPU::default().build().error_on_failure()])
-                .map_err(|error| error.to_string()),
+            Device::Graphics => on_graphics(builder),
             // Unless told otherwise, `ort` lets ONNX Runtime choose by itself,
             // and on a Mac it then chooses CoreML. Some cores are left for the
             // app.

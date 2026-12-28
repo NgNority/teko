@@ -146,8 +146,10 @@ fn size(folder: &Path) -> u64 {
     let Ok(entries) = fs::read_dir(folder) else {
         return 0;
     };
+    // Each file is asked for its size: on Windows, what listing the folder says
+    // of one that is still being written can be behind.
     entries
-        .filter_map(|entry| entry.ok()?.metadata().ok())
+        .filter_map(|entry| fs::symlink_metadata(entry.ok()?.path()).ok())
         .filter(|metadata| metadata.is_file())
         .map(|metadata| metadata.len())
         .sum()

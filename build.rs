@@ -16,7 +16,8 @@ fn main() {
         _ => return,
     };
     println!("cargo::rustc-cfg=onnxruntime");
-    // WebGPU is in a library of its own, which is put beside the program.
+    // WebGPU (DirectML on Windows) is in a library of its own, which is put
+    // beside the program.
     if let Some(origin) = origin {
         println!("cargo::rustc-link-arg=-Wl,-rpath,{origin}");
     }

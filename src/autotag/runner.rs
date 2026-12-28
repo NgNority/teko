@@ -29,7 +29,7 @@ const KEPT: usize = 2000;
 /// What a tagger runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Device {
-    /// The graphics card, through WebGPU.
+    /// The graphics card, through DirectML on Windows and WebGPU elsewhere.
     Graphics,
     Processor,
 }

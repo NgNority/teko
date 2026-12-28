@@ -445,19 +445,20 @@ a crash in a graphics driver cannot take the app down, and the tagger's memory
 is given back after a minute with nothing to do.
 
 A tagger is an ONNX model, its list of tags and the settings that say how the
-model takes its pictures. It runs on the graphics card through WebGPU, or on the
-processor where that fails.
+model takes its pictures. It runs on the graphics card, through DirectML on
+Windows and WebGPU elsewhere, or on the processor where that fails.
 
 It runs on Apple silicon Macs, and on 64-bit x86 Windows and Linux. Intel Macs
 and ARM computers with Windows or Linux can run the app but not a tagger. On
 Linux the app needs glibc 2.38 or newer, such as Ubuntu 24.04.
 
 ONNX Runtime, which runs the models, makes the program 30 to 40 MB larger. It
-brings a library for WebGPU that has to stay in the same folder as the program,
-9 MB on a Mac and 12 MB on Linux (`libwebgpu_dawn.dylib`, `libwebgpu_dawn.so`,
-or on Windows `webgpu_dawn.dll` and the files beside it). `cargo build` puts it
-there, after downloading both from `cdn.pyke.io` the first time. On a Mac and on
-Linux what it puts there is a link, so a copy of the app needs the file itself.
+brings a library that has to stay in the same folder as the program:
+`DirectML.dll` on Windows, about 18 MB, and elsewhere one for WebGPU,
+`libwebgpu_dawn.dylib` (9 MB) on a Mac and `libwebgpu_dawn.so` (12 MB) on Linux.
+`cargo build` puts it there, after downloading both from `cdn.pyke.io` the first
+time. What it puts there may be a link, so a copy of the app needs the file
+itself.
 
 ### Your own tagger
 

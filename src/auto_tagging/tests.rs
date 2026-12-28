@@ -578,10 +578,14 @@ fn what_is_asked_for_is_tagged_during_a_pause_also_after_being_removed() {
     tagging.library_changed();
 
     tagging.ask(vec![pictures[4], pictures[5]]);
+    // The library is read after the progress was taken, and may be ahead of
+    // it: wait for the progress to count both too.
     until(&mut tagging, "tagged those asked for", |tagging| {
-        setup.tagged(&pictures[4..]) == 2 && tagging.progress().is_some_and(|p| p.chosen == 0)
+        let counted = tagging.progress();
+        counted.is_some_and(|p| (p.done, p.chosen) == (2, 0)) && setup.tagged(&pictures[4..]) == 2
     });
     thread::sleep(Duration::from_millis(100));
+    tagging.update();
     assert_eq!(setup.given(), 2, "the rest stay paused");
     let progress = tagging.progress().unwrap();
     assert_eq!(progress.text(true), "tagging paused, 2 of 6");
