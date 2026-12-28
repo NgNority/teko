@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::net::TcpListener;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -164,6 +165,64 @@ fn what_is_downloaded_is_not_downloaded_again() {
     let mut setup = Setup::new("setup-again", &[0]);
     setup.taggers.download(&BUILT_IN[0], || ());
     assert!(setup.taggers.downloading().is_empty());
+}
+
+/// What a download of `id` that did not finish leaves.
+fn half_downloaded(store: &Path, id: &str) {
+    let folder = store.join(format!("{id}.partial"));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("model.onnx.part"), [0; 30]).unwrap();
+}
+
+#[test]
+fn an_unfinished_download_is_listed_until_it_is_deleted() {
+    let mut setup = Setup::new("setup-unfinished", &[0]);
+    half_downloaded(setup.dir.path(), BUILT_IN[1].id);
+    setup.taggers.refresh();
+    assert_eq!(setup.taggers.unfinished(), [(&BUILT_IN[1], 30)]);
+    setup.taggers.delete(&BUILT_IN[1], &setup.auto);
+    assert!(setup.taggers.unfinished().is_empty());
+    setup.until("deleted", |setup| setup.taggers.deleting().is_empty());
+    assert!(!setup.dir.path().join("pixai-v1.partial").exists());
+    assert!(setup.taggers.unfinished().is_empty());
+}
+
+/// A server that is not there.
+fn offline(setup: &mut Setup) {
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", closed.local_addr().unwrap());
+    let store = Store::at(setup.dir.path().to_owned(), address);
+    setup.taggers = TaggerSetup::new(Some(store));
+}
+
+#[test]
+fn a_download_that_fails_is_listed_as_unfinished_and_a_cancelled_one_is_not() {
+    let mut setup = Setup::new("setup-fails", &[]);
+    offline(&mut setup);
+    let tagger = &BUILT_IN[0];
+    half_downloaded(setup.dir.path(), tagger.id);
+    // As the app wrote it, or the part would be taken for another version's.
+    let note = setup.dir.path().join("wd-canary.partial/version");
+    fs::write(note, tagger.version).unwrap();
+    let part = setup
+        .dir
+        .path()
+        .join("wd-canary.partial")
+        .join(format!("{}.part", tagger.model.name));
+    fs::write(part, [0; 30]).unwrap();
+    setup.taggers.refresh();
+    assert_eq!(setup.taggers.unfinished().len(), 1);
+
+    setup.taggers.download(tagger, || ());
+    // Not listed while it is on its way.
+    assert!(setup.taggers.unfinished().is_empty());
+    setup.until("failed", |setup| !setup.taggers.failures().is_empty());
+    assert_eq!(setup.taggers.unfinished().len(), 1);
+
+    setup.taggers.download(tagger, || ());
+    setup.taggers.cancel(tagger);
+    setup.until("removed", |setup| setup.taggers.cancelled.is_empty());
+    assert!(setup.taggers.unfinished().is_empty());
 }
 
 /// The settings of a tagger of the user's own, with its files in `folder`.

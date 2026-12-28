@@ -26,7 +26,7 @@ const CLIENT: &str = "booru-manager";
 /// Left free on the disk beyond what the files need.
 const SPARE: u64 = 100_000_000;
 /// The version a half-finished download was of.
-const VERSION: &str = "version";
+pub(super) const VERSION: &str = "version";
 /// How much is read at a time.
 const BUFFER: usize = 256 * 1024;
 /// Tries after the first while the server has not yet answered at all, so that
@@ -43,7 +43,7 @@ const QUIT: u8 = 2;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// The server could not be reached, or stopped answering.
-    NoConnection { server: String, detail: String },
+    NoConnection { server: String },
     /// Not enough room. `short` is how much more is needed, if that is known.
     DiskFull { short: Option<u64> },
     /// The server no longer has the file.
@@ -55,7 +55,7 @@ pub enum Failure {
     /// It is being downloaded.
     Busy,
     /// Reading or writing on this computer failed.
-    File(String),
+    File(io::ErrorKind),
 }
 
 impl Failure {
@@ -64,7 +64,11 @@ impl Failure {
             io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
                 Self::DiskFull { short: None }
             }
-            _ => Self::File(error.to_string()),
+            kind => {
+                // The system's own words go to the log, not to the user.
+                eprintln!("tagger files: {error}");
+                Self::File(kind)
+            }
         }
     }
 
@@ -82,10 +86,10 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const KEPT: &str = "What has been downloaded is kept.";
         match self {
-            Self::NoConnection { server, detail } => write!(
+            Self::NoConnection { server } => write!(
                 f,
-                "No connection to {server} ({detail}). Check your internet connection \
-                 and try again. {KEPT}"
+                "No connection to {server}. Check your internet connection and try \
+                 again. {KEPT}"
             ),
             Self::DiskFull { short: Some(short) } => write!(
                 f,
@@ -108,8 +112,16 @@ impl fmt::Display for Failure {
                 "{file} did not arrive as it should, so it was thrown away. Try again."
             ),
             Self::Busy => write!(f, "It is being downloaded."),
-            Self::File(error) => {
-                write!(f, "Could not save or delete the tagger's files: {error}")
+            Self::File(kind) => {
+                f.write_str("Could not save or delete the tagger's files. ")?;
+                f.write_str(match kind {
+                    io::ErrorKind::PermissionDenied => {
+                        "The system did not allow it. Another program, such as a virus \
+                         scanner, may have one of them open. Try again in a moment."
+                    }
+                    io::ErrorKind::ReadOnlyFilesystem => "The disk can only be read.",
+                    _ => "Check that the disk is working, then try again.",
+                })
             }
         }
     }
@@ -165,16 +177,21 @@ struct Shared {
     done: AtomicU64,
     total: u64,
     state: Mutex<State>,
+    /// When something last arrived from the server. `None` until it has been
+    /// asked for anything.
+    heard: Mutex<Option<Instant>>,
     /// Called when there is something new to show.
     notify: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
-        // Only ever replaced whole, so a panic elsewhere does not spoil it.
-        self.state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        lock(&self.state)
+    }
+
+    /// Notes that the server has just been heard from, or is about to be asked.
+    fn hear(&self) {
+        *lock(&self.heard) = Some(Instant::now());
     }
 
     fn set(&self, state: State) {
@@ -203,6 +220,11 @@ impl Shared {
     }
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Only ever replaced whole, so a panic elsewhere does not spoil it.
+    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
 /// Why the work ended early.
 enum Stopped {
     /// Cancelled, or the app is closing.
@@ -227,6 +249,10 @@ impl From<io::Error> for Stopped {
 pub struct Download {
     pub tagger: &'static Tagger,
     shared: Arc<Shared>,
+    /// The server's name, to say which one is silent.
+    server: String,
+    /// How long without a byte before the download is said to have stalled.
+    quiet: Duration,
 }
 
 impl Download {
@@ -244,6 +270,7 @@ impl Download {
             done: AtomicU64::new(0),
             total: tagger.download_bytes(graphics),
             state: Mutex::new(State::Downloading),
+            heard: Mutex::new(None),
             notify: Box::new(notify),
         });
         let job = Job {
@@ -259,7 +286,12 @@ impl Download {
         if let Err(error) = spawned {
             shared.set(State::Failed(Failure::file(error)));
         }
-        Self { tagger, shared }
+        Self {
+            tagger,
+            shared,
+            server: store.host().to_owned(),
+            quiet: store.quiet,
+        }
     }
 
     pub fn progress(&self) -> Progress {
@@ -273,6 +305,25 @@ impl Download {
             done: self.shared.done.load(Ordering::Relaxed),
             total: self.shared.total,
         }
+    }
+
+    /// What to tell the user while nothing is arriving, though the download is
+    /// still being tried. This changes without `notify` being called, so ask
+    /// again from time to time.
+    pub fn stalled(&self) -> Option<String> {
+        let silent = lock(&self.shared.heard).is_some_and(|heard| heard.elapsed() >= self.quiet);
+        (silent && self.progress().state == State::Downloading).then(|| {
+            format!(
+                "Nothing is arriving from {}. Check your internet connection. Still trying…",
+                self.server
+            )
+        })
+    }
+
+    /// Whether the work has stopped. Unlike [`Download::progress`], not true of
+    /// a cancelled download until what had arrived of it is gone.
+    pub fn ended(&self) -> bool {
+        self.shared.state().over()
     }
 
     /// Stops the download and removes what has arrived of it.
@@ -371,6 +422,7 @@ impl Job {
         }
 
         let agent = self.agent();
+        self.shared.hear();
         let mut before = 0;
         for file in self.tagger.files(self.graphics) {
             let done = partial.join(file.name);
@@ -496,12 +548,12 @@ impl Job {
         if here > 0 {
             request = request.header("Range", format!("bytes={here}-"));
         }
-        let host = server
-            .split_once("://")
-            .map_or(server.as_str(), |(_, host)| host);
-        let lost = |detail: String| Failure::NoConnection {
-            server: host.to_owned(),
-            detail,
+        let host = self.store.host();
+        let lost = |detail: String| {
+            eprintln!("download from {host}: {detail}");
+            Failure::NoConnection {
+                server: host.to_owned(),
+            }
         };
         let refused = |status| Failure::Refused {
             server: host.to_owned(),
@@ -565,6 +617,7 @@ impl Job {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(lost(error.to_string()).into()),
             };
+            self.shared.hear();
             here += read as u64;
             if here > file.bytes {
                 drop(out);
@@ -609,6 +662,7 @@ impl Job {
         }
         // On the disk before the folder is called complete.
         fs::File::options().write(true).open(part)?.sync_all()?;
+        self.shared.hear();
         self.shared.set(State::Downloading);
         Ok(())
     }

@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::download::VERSION;
 use super::{BUILT_IN, Failure, Tagger, space};
 
 /// The settings file in a tagger's folder.
@@ -21,6 +22,9 @@ const WAITS: &[Duration] = &[
 ];
 /// A connection that says nothing for this long is taken as lost.
 const SILENCE: Duration = Duration::from_secs(30);
+/// A download with nothing arriving for this long is said to have stalled,
+/// though it is still being tried.
+const QUIET: Duration = Duration::from_secs(8);
 
 /// Where taggers are kept and where they come from.
 #[derive(Clone, Debug)]
@@ -30,6 +34,7 @@ pub struct Store {
     pub(super) free_space: fn(&Path) -> io::Result<u64>,
     pub(super) waits: &'static [Duration],
     pub(super) silence: Duration,
+    pub(super) quiet: Duration,
 }
 
 /// A tagger that is on this computer.
@@ -49,7 +54,23 @@ impl Store {
             free_space: space::free,
             waits: WAITS,
             silence: SILENCE,
+            quiet: QUIET,
         }
+    }
+
+    /// Takes its taggers from `server`, for tests.
+    #[cfg(test)]
+    pub fn at(folder: PathBuf, server: String) -> Self {
+        Self {
+            server,
+            ..Self::new(folder)
+        }
+    }
+
+    /// The server without the `https://`.
+    pub(super) fn host(&self) -> &str {
+        let server = self.server.as_str();
+        server.split_once("://").map_or(server, |(_, host)| host)
     }
 
     /// Where this one keeps its taggers.
@@ -88,11 +109,17 @@ impl Store {
             .collect()
     }
 
-    /// The room taken by a download of `tagger` that did not finish. Downloading
-    /// it again carries on from there, and [`Store::delete`] frees it.
-    #[cfg(test)]
+    /// The room taken by a download of `tagger` that has not finished, or 0 if
+    /// none of its files has begun to arrive. Downloading it again carries on
+    /// from there, and [`Store::delete`] frees it.
     pub fn unfinished(&self, tagger: &Tagger) -> u64 {
-        size(&self.partial(tagger))
+        if self.path(tagger).is_some() {
+            return 0;
+        }
+        let partial = self.partial(tagger);
+        // The note of which version it is of is not part of the download.
+        let note = fs::metadata(partial.join(VERSION)).map_or(0, |note| note.len());
+        size(&partial).saturating_sub(note)
     }
 
     /// Removes `tagger` and anything left of a download of it. Not while it is

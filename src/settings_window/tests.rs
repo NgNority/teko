@@ -36,6 +36,8 @@ struct App {
     /// The taggers that the window is shown.
     downloaded: Vec<Downloaded>,
     downloading: Vec<(&'static Tagger, u8)>,
+    stalled: Vec<(&'static Tagger, String)>,
+    unfinished: Vec<(&'static Tagger, u64)>,
     failures: Vec<(&'static Tagger, String)>,
     untagged: Option<usize>,
     run: Option<Progress>,
@@ -66,6 +68,8 @@ impl App {
             named: Vec::new(),
             downloaded: Vec::new(),
             downloading: Vec::new(),
+            stalled: Vec::new(),
+            unfinished: Vec::new(),
             failures: Vec::new(),
             untagged: Some(0),
             run: None,
@@ -114,6 +118,8 @@ impl App {
             slow: self.slow,
             downloaded: &self.downloaded,
             downloading: self.downloading.clone(),
+            stalled: self.stalled.clone(),
+            unfinished: &self.unfinished,
             deleting: &[],
             own: &self.own,
             choosing: false,
@@ -840,6 +846,39 @@ fn downloaded_models_are_listed_and_deleted() {
     app.asked.clear();
     app.click(app.find_nth("Delete", 1).center());
     assert_eq!(app.asked, [Asked::DeleteTagger(&BUILT_IN[3])]);
+}
+
+#[test]
+fn unfinished_downloads_are_listed_with_the_room_they_take_and_deleted() {
+    let mut app = App::new();
+    app.open_at("Downloaded models");
+    app.unfinished = vec![(&BUILT_IN[1], 312_000_000)];
+    app.settle();
+    for words in [
+        "1 unfinished download, 0.3 GB on this computer.",
+        "PixAI Tagger 1.0 (0.3 GB)",
+        "Anime and illustrations, download not finished",
+    ] {
+        assert!(app.shows(words), "{words}");
+    }
+    app.downloaded = vec![downloaded(0, 655_000_000)];
+    app.settle();
+    assert!(app.shows("1 model and 1 unfinished download, 1 GB on this computer."));
+    app.asked.clear();
+    app.click(app.find_nth("Delete", 1).center());
+    assert_eq!(app.asked, [Asked::DeleteTagger(&BUILT_IN[1])]);
+}
+
+#[test]
+fn a_stalled_download_is_said_under_its_model() {
+    let mut app = tagging();
+    let words = "Nothing is arriving from example.org.";
+    app.downloading = vec![(&BUILT_IN[0], 12)];
+    app.settle();
+    assert!(!app.shows(words));
+    app.stalled = vec![(&BUILT_IN[0], words.to_owned())];
+    app.settle();
+    assert!(app.shows(words));
 }
 
 #[test]

@@ -408,6 +408,8 @@ impl BooruManager {
                 slow: graphics_card_if_known() == Some(false) || auto.on_processor(),
                 downloaded: taggers.downloaded(),
                 downloading: taggers.downloading(),
+                stalled: taggers.stalled(),
+                unfinished: taggers.unfinished(),
                 deleting: taggers.deleting(),
                 own: taggers.own(),
                 choosing: self.adding.choosing(),

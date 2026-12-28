@@ -446,6 +446,63 @@ fn says_there_is_no_connection_and_keeps_what_arrived() {
 }
 
 #[test]
+fn says_that_nothing_is_arriving_while_it_is_still_trying() {
+    let folder = TempDir::new("download-stalled");
+    let (server, tagger) = (server(), tagger());
+    server.fault(MODEL, &[Fault::Stall(300_000)]);
+    let mut store = store(&folder, &server);
+    store.silence = Duration::from_secs(2);
+    store.quiet = Duration::from_millis(100);
+    let first = Download::start(&store, tagger, true, || {});
+
+    until(|| first.progress().done == 300_000);
+    until(|| first.stalled().is_some());
+    let words = first.stalled().unwrap();
+    assert!(
+        words.starts_with("Nothing is arriving from 127.0.0.1"),
+        "{words}"
+    );
+    assert_eq!(first.progress().state, State::Downloading);
+    // It carries on by itself, and then has nothing to say.
+    assert_eq!(finish(&first), State::Done);
+    assert_eq!(first.stalled(), None);
+}
+
+#[test]
+fn says_what_went_wrong_in_plain_words() {
+    let lost = Failure::NoConnection {
+        server: "example.org".to_owned(),
+    };
+    assert_eq!(
+        lost.to_string(),
+        "No connection to example.org. Check your internet connection and try again. \
+         What has been downloaded is kept."
+    );
+    for code in [
+        std::io::ErrorKind::PermissionDenied,
+        std::io::ErrorKind::ReadOnlyFilesystem,
+        std::io::ErrorKind::Other,
+    ] {
+        let words = Failure::file(code.into()).to_string();
+        assert!(words.starts_with("Could not save or delete the tagger's files. "));
+        assert!(!words.contains("error"), "{words}");
+    }
+}
+
+#[test]
+fn a_download_that_never_began_takes_no_room() {
+    let folder = TempDir::new("download-never");
+    let (server, tagger) = (server(), tagger());
+    server.fault(MODEL, &[Fault::Status(404)]);
+    let store = store(&folder, &server);
+
+    let State::Failed(_) = download(&store, tagger) else {
+        panic!("did not fail");
+    };
+    assert_eq!(store.unfinished(tagger), 0);
+}
+
+#[test]
 fn leaves_out_a_model_that_an_earlier_version_of_the_app_chose() {
     let folder = TempDir::new("download-old-model");
     let (server, tagger) = (server(), tagger());

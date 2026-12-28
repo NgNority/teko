@@ -19,6 +19,11 @@ pub struct TaggerSetup {
     /// What is downloaded, but for what is being deleted.
     downloaded: Vec<Downloaded>,
     downloads: Vec<Download>,
+    /// Cancelled ones that may still be removing what had arrived.
+    cancelled: Vec<Download>,
+    /// Downloads that did not finish and are not going on, with the room each
+    /// takes.
+    unfinished: Vec<(&'static Tagger, u64)>,
     /// The user's own taggers.
     own: Vec<Own>,
     /// Why the one of those that is chosen cannot be used, and what of that
@@ -41,6 +46,8 @@ impl TaggerSetup {
             store,
             downloaded: Vec::new(),
             downloads: Vec::new(),
+            cancelled: Vec::new(),
+            unfinished: Vec::new(),
             own: Vec::new(),
             own_problem: None,
             dismissed: None,
@@ -81,6 +88,16 @@ impl TaggerSetup {
         let deleting = &self.deleting;
         self.downloaded
             .retain(|each| !deleting.contains(&each.tagger));
+        let on_their_way = || self.downloads.iter().chain(&self.cancelled);
+        self.unfinished = BUILT_IN
+            .iter()
+            .filter(|tagger| !deleting.contains(tagger))
+            .filter(|&tagger| on_their_way().all(|download| download.tagger != tagger))
+            .filter_map(|tagger| {
+                let bytes = self.store.as_ref()?.unfinished(tagger);
+                (bytes > 0).then_some((tagger, bytes))
+            })
+            .collect();
     }
 
     pub fn downloaded(&self) -> &[Downloaded] {
@@ -153,6 +170,17 @@ impl TaggerSetup {
             .collect()
     }
 
+    /// What to say of those on their way that nothing is arriving for.
+    pub fn stalled(&self) -> Vec<(&'static Tagger, String)> {
+        let each = self.downloads.iter();
+        each.filter_map(|download| Some((download.tagger, download.stalled()?)))
+            .collect()
+    }
+
+    pub fn unfinished(&self) -> &[(&'static Tagger, u64)] {
+        &self.unfinished
+    }
+
     pub fn deleting(&self) -> &[&'static Tagger] {
         &self.deleting
     }
@@ -218,19 +246,20 @@ impl TaggerSetup {
             return;
         }
         self.failures.retain(|(failed, _)| *failed != tagger);
+        self.unfinished.retain(|(each, _)| *each != tagger);
         self.downloads
             .push(Download::start(store, tagger, graphics_card(), notify));
     }
 
     /// Stops a download and removes what has arrived of it.
     pub fn cancel(&mut self, tagger: &Tagger) {
-        self.downloads.retain(|download| {
-            let this = download.tagger == tagger;
-            if this {
-                download.cancel();
-            }
-            !this
-        });
+        let cancelled = self
+            .downloads
+            .extract_if(.., |download| download.tagger == tagger);
+        for download in cancelled {
+            download.cancel();
+            self.cancelled.push(download);
+        }
     }
 
     pub fn delete(&mut self, tagger: &'static Tagger, auto: &AutoTagging) {
@@ -254,11 +283,17 @@ impl TaggerSetup {
         let failures = &mut self.failures;
         self.downloads.retain(|download| {
             let state = download.progress().state;
-            look |= state == State::Done;
+            // One that failed may have left files to be listed.
+            look |= state.over();
             if let State::Failed(failure) = &state {
                 failures.push((download.tagger, failure.to_string()));
             }
             !state.over()
+        });
+        self.cancelled.retain(|download| {
+            let ended = download.ended();
+            look |= ended;
+            !ended
         });
         for (tagger, failed) in auto.take_deleted() {
             self.deleting.retain(|&each| each != tagger);

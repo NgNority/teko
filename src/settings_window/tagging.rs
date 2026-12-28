@@ -2,6 +2,8 @@
 //! what has been downloaded. Like the sections about the library, they only say
 //! what was asked for, but for the choices that are settings.
 
+use std::time::Duration;
+
 use eframe::egui::{
     self, Button, Color32, Label, RadioButton, RichText, Sense, Slider, Stroke, Ui, vec2,
 };
@@ -45,6 +47,11 @@ pub struct TaggingView<'a> {
     pub downloaded: &'a [Downloaded],
     /// Those on their way, in percent.
     pub downloading: Vec<(&'static Tagger, u8)>,
+    /// What to say of those of them that nothing is arriving for.
+    pub stalled: Vec<(&'static Tagger, String)>,
+    /// Downloads that did not finish and are not going on, with the room each
+    /// takes.
+    pub unfinished: &'a [(&'static Tagger, u64)],
     pub deleting: &'a [&'static Tagger],
     /// The user's own taggers.
     pub own: &'a [Own],
@@ -178,7 +185,9 @@ fn choice(
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         let controls = MODELS + 8.0 + STATUS.x;
-        let failure = view.failures.iter().find(|(tagger, _)| *tagger == model);
+        // Why it failed, or why it is not getting on.
+        let mut reasons = view.failures.iter().chain(&view.stalled);
+        let trouble = reasons.find(|(tagger, _)| *tagger == model);
         // What was picked at either side.
         let (mut this_kind, mut picked) = (false, None);
         super::beside(
@@ -231,7 +240,7 @@ fn choice(
             settings.choose(tagger);
             outcome.changed = true;
         }
-        if let Some((_, why)) = failure {
+        if let Some((_, why)) = trouble {
             ui.add_space(4.0);
             let text = RichText::new(why).size(12.0);
             ui.add(Label::new(text.color(ui.visuals().warn_fg_color)).wrap());
@@ -357,6 +366,8 @@ fn own(ui: &mut Ui, settings: &mut Settings, view: &TaggingView<'_>, outcome: &m
 fn status(ui: &mut Ui, view: &TaggingView<'_>, model: &'static Tagger) -> Option<Asked> {
     let downloading = view.downloading.iter().find(|(tagger, _)| *tagger == model);
     if let Some((_, percent)) = downloading {
+        // A download that stalls has no news to tell, so this looks by itself.
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
         let text = RichText::new(format!("{percent}%"))
             .size(11.0)
             .color(Color32::WHITE);
@@ -576,7 +587,7 @@ fn row_with_button<R>(
     inner
 }
 
-/// Every downloaded model, to be deleted.
+/// Every downloaded model and unfinished download, to be deleted.
 pub(super) fn downloaded(
     ui: &mut Ui,
     settings: &Settings,
@@ -589,61 +600,30 @@ pub(super) fn downloaded(
         let text = RichText::new(why).color(ui.visuals().warn_fg_color);
         ui.add(Label::new(text).wrap());
     }
-    if view.downloaded.is_empty() {
+    if view.downloaded.is_empty() && view.unfinished.is_empty() {
         small(
             ui,
             "Nothing is downloaded yet. Choose a model under Automatic tagging.",
         );
         return None;
     }
-    let models = match view.downloaded.len() {
-        1 => "1 model".to_owned(),
-        count => format!("{count} models"),
-    };
-    let bytes = view.downloaded.iter().map(|each| each.bytes).sum();
-    small(
-        ui,
-        &format!("{models}, {} on this computer.", gigabytes(bytes)),
-    );
+    small(ui, &total(view));
     ui.add_space(8.0);
     let mut asked = None;
     for each in view.downloaded {
-        let line = ui.visuals().widgets.noninteractive.bg_stroke;
-        let frame = egui::Frame::new()
-            .stroke(line)
-            .corner_radius(8)
-            .inner_margin(egui::Margin::symmetric(14, 10));
-        frame.show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let width = button_width(ui, "Delete");
-            let tagger = each.tagger;
-            let used = match tagger.kind {
-                Kind::Anime => "Anime and illustrations",
-                Kind::General => "General",
-            };
-            let in_use = if settings.tagger_id() == Some(tagger.id) {
-                ", in use"
-            } else {
-                ""
-            };
-            super::beside(
-                ui,
-                width,
-                CHOICE,
-                |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    let strong = ui.visuals().strong_text_color();
-                    let name = format!("{} ({})", tagger.name, gigabytes(each.bytes));
-                    ui.add(Label::new(RichText::new(name).color(strong)).wrap());
-                    ui.label(RichText::new(format!("{used}{in_use}")).size(12.0));
-                },
-                |ui| {
-                    if ui.button("Delete").clicked() {
-                        asked = Some(Asked::DeleteTagger(tagger));
-                    }
-                },
-            );
-        });
+        let in_use = if settings.tagger_id() == Some(each.tagger.id) {
+            ", in use"
+        } else {
+            ""
+        };
+        if model(ui, each.tagger, each.bytes, in_use) {
+            asked = Some(Asked::DeleteTagger(each.tagger));
+        }
+    }
+    for &(tagger, bytes) in view.unfinished {
+        if model(ui, tagger, bytes, ", download not finished") {
+            asked = Some(Asked::DeleteTagger(tagger));
+        }
     }
     ui.add_space(8.0);
     small(
@@ -651,4 +631,58 @@ pub(super) fn downloaded(
         "Deleting a model keeps the tags it gave. You can download it again at any time.",
     );
     asked
+}
+
+/// The line above the list: how much there is, and the room it all takes.
+fn total(view: &TaggingView<'_>) -> String {
+    let count = |count: usize, one: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        count => Some(format!("{count} {one}s")),
+    };
+    let kinds = [
+        count(view.downloaded.len(), "model"),
+        count(view.unfinished.len(), "unfinished download"),
+    ];
+    let kinds: Vec<String> = kinds.into_iter().flatten().collect();
+    let finished = view.downloaded.iter().map(|each| each.bytes);
+    let unfinished = view.unfinished.iter().map(|&(_, bytes)| bytes);
+    let bytes = finished.chain(unfinished).sum();
+    format!(
+        "{}, {} on this computer.",
+        kinds.join(" and "),
+        gigabytes(bytes)
+    )
+}
+
+/// The box for one model in the list. Returns whether "Delete" was pressed.
+fn model(ui: &mut Ui, tagger: &Tagger, bytes: u64, state: &str) -> bool {
+    let line = ui.visuals().widgets.noninteractive.bg_stroke;
+    let frame = egui::Frame::new()
+        .stroke(line)
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(14, 10));
+    let mut delete = false;
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let width = button_width(ui, "Delete");
+        let used = match tagger.kind {
+            Kind::Anime => "Anime and illustrations",
+            Kind::General => "General",
+        };
+        super::beside(
+            ui,
+            width,
+            CHOICE,
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                let strong = ui.visuals().strong_text_color();
+                let name = format!("{} ({})", tagger.name, gigabytes(bytes));
+                ui.add(Label::new(RichText::new(name).color(strong)).wrap());
+                ui.add(Label::new(RichText::new(format!("{used}{state}")).size(12.0)).wrap());
+            },
+            |ui| delete = ui.button("Delete").clicked(),
+        );
+    });
+    delete
 }
