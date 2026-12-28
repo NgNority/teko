@@ -485,3 +485,32 @@ fn a_click_on_a_percentage_or_on_by_tagger_keeps_what_a_tagger_gave() {
     app.until("showed both", |app| app.shows("2 pictures"));
     app.until("read both", |app| marks(app).is_empty());
 }
+
+#[test]
+fn a_deleted_tag_is_listed_and_restored_from_the_window() {
+    let mut app = with_a_tag("panel-restore");
+    let ctx = app.ctx.clone();
+    app.panel.open_manager(&ctx, Some("hat".to_owned()));
+    app.until("opened the tag", |app| app.starts("On 1 picture."));
+    app.until("counted the deleted tags", |app| app.shows("0"));
+
+    app.click(app.find("Delete tag…").center());
+    app.until("asked first", |app| {
+        app.shows("You can restore it from Deleted tags.")
+    });
+    app.click(app.find("Delete").center());
+    app.until("deleted it", |app| app.shows("Deleted hat from 1 picture"));
+    app.click(app.find("Deleted tags").center());
+    app.until("listed it", |app| app.shows("Restore"));
+    assert!(app.shows("hat"));
+    assert!(app.shows("1 picture"));
+
+    app.click(app.find("Restore").center());
+    app.until("restored it", |app| {
+        app.shows("Restored hat to 1 picture") && app.shows("No deleted tags.")
+    });
+    app.run(vec![key(Key::Escape)]);
+    app.until("showed it on the picture", |app| {
+        app.shows("hat") && !app.shows("No tags yet.")
+    });
+}

@@ -183,6 +183,48 @@ pub const MIGRATIONS: &[&str] = &[
         name TEXT PRIMARY KEY
     ) WITHOUT ROWID;
     ",
+    // 7
+    // What deleted tags were, to list them and put them back. See
+    // `deleted.rs`.
+    "
+    CREATE TABLE deleted_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        -- The number the tag had. NULL if it was deleted in another library.
+        tag_id INTEGER,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL
+            CHECK (category IN ('general', 'character', 'series', 'artist', 'meta'))
+    );
+    CREATE INDEX deleted_records_by_name ON deleted_records (name);
+
+    CREATE TABLE deleted_aliases (
+        record_id INTEGER NOT NULL REFERENCES deleted_records ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        PRIMARY KEY (record_id, name)
+    ) WITHOUT ROWID;
+    CREATE INDEX deleted_aliases_by_name ON deleted_aliases (name);
+
+    CREATE TABLE deleted_implications (
+        record_id INTEGER NOT NULL REFERENCES deleted_records ON DELETE CASCADE,
+        -- The other end: its number, if that is known here, and its name.
+        other_id INTEGER,
+        other TEXT NOT NULL,
+        -- Whether the deleted tag implied the other.
+        implies INTEGER NOT NULL CHECK (implies IN (0, 1)),
+        PRIMARY KEY (record_id, other, implies)
+    ) WITHOUT ROWID;
+
+    CREATE TABLE deleted_taggings (
+        record_id INTEGER NOT NULL REFERENCES deleted_records ON DELETE CASCADE,
+        picture_id INTEGER NOT NULL REFERENCES pictures ON DELETE CASCADE,
+        source TEXT NOT NULL,
+        confidence REAL NOT NULL CHECK (confidence BETWEEN 0 AND 1),
+        removed INTEGER NOT NULL CHECK (removed IN (0, 1)),
+        unsure INTEGER NOT NULL CHECK (unsure IN (0, 1)),
+        PRIMARY KEY (record_id, picture_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX deleted_taggings_by_picture ON deleted_taggings (picture_id);
+    ",
 ];
 
 /// How many migrations the database has had: 0 for a new one. Refuses a file

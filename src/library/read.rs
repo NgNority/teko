@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 
+use super::deleted::{self, DeletedRecord, DeletedTag};
 use super::path::from_value;
 use super::{
     Alias, Automatic, ContentHash, Edit, FileRecord, Folder, FolderId, Implication, Library,
@@ -262,6 +263,30 @@ pub trait Records: sealed::Database {
         };
         let query = "SELECT 1 FROM deleted_tags WHERE name = ?1";
         Ok(one(self.database(), query, [name], |_| Ok(()))?.is_some())
+    }
+
+    /// The deleted tags, the latest first.
+    fn deleted_tags(&self) -> Result<Vec<DeletedTag>> {
+        deleted::list(self.database())
+    }
+
+    /// The numbers of the records kept of deleted tags called `name`, the
+    /// oldest first.
+    fn deleted_records_named(&self, name: &str) -> Result<Vec<i64>> {
+        let query = "SELECT id FROM deleted_records WHERE name = ?1 ORDER BY id";
+        all(self.database(), query, [name], |row| row.get(0))
+    }
+
+    /// The number of the latest record of the deleted tag that was numbered
+    /// `tag`, or else of one called `name`.
+    fn deleted_record_of(&self, tag: Option<TagId>, name: &str) -> Result<Option<i64>> {
+        let query = "SELECT id FROM deleted_records WHERE tag_id = ?1 OR name = ?2 \
+                     ORDER BY tag_id IS ?1 DESC, id DESC LIMIT 1";
+        one(self.database(), query, params![tag, name], |row| row.get(0))
+    }
+
+    fn deleted_record(&self, id: i64) -> Result<Option<DeletedRecord>> {
+        deleted::record(self.database(), id)
     }
 
     /// The other names of a tag.

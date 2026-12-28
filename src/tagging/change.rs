@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::library::{
-    Category, Edit, Error, Folder, Library, Picture, PictureId, Rating, Records, RelativePath,
-    Result, Source, Tag, TagId, Tagging,
+    Category, DeletedRecord, Edit, Error, Folder, Library, Picture, PictureId, Rating, Records,
+    RelativePath, Result, Source, Tag, TagId, Tagging,
 };
 
 use super::rules::{self, TagChange};
@@ -73,6 +73,12 @@ pub(super) enum Step {
         implies: TagId,
         before: bool,
         after: bool,
+    },
+    /// What is kept of a deleted tag, to put it back by.
+    Record {
+        id: i64,
+        before: Option<Box<DeletedRecord>>,
+        after: Option<Box<DeletedRecord>>,
     },
     Rating {
         picture: PictureId,
@@ -279,6 +285,11 @@ fn put(edit: &Edit, step: &Step, after: bool) -> Result<()> {
             before,
             after: then,
         } => edit.set_deleted(name, *(if after { then } else { before })),
+        Step::Record {
+            id,
+            before,
+            after: then,
+        } => edit.put_deleted_record(*id, if after { then } else { before }.as_deref()),
         Step::Implication {
             tag,
             implies,
@@ -321,7 +332,7 @@ fn written(action: &Action, message: String) -> Written {
     };
     for step in &action.steps {
         match step {
-            Step::Made(_) | Step::Deleted { .. } => {}
+            Step::Made(_) | Step::Deleted { .. } | Step::Record { .. } => {}
             Step::Named { .. } | Step::Alias { .. } | Step::Implication { .. } => {
                 written.tags = true;
             }

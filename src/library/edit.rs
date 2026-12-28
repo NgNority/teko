@@ -355,6 +355,15 @@ impl<'a> Edit<'a> {
              WHERE picture_id = ?1",
             params![from, to],
         )?;
+        // So that a deleted tag, put back, is on the edited file too.
+        self.run(
+            "INSERT INTO deleted_taggings \
+                 (record_id, picture_id, source, confidence, removed, unsure) \
+             SELECT record_id, ?2, source, confidence, removed, unsure FROM deleted_taggings \
+             WHERE picture_id = ?1 \
+             ON CONFLICT (record_id, picture_id) DO NOTHING",
+            params![from, to],
+        )?;
         self.run("DELETE FROM autotags WHERE picture_id = ?1", [to])?;
         self.run("DELETE FROM tagger_scores WHERE picture_id = ?1", [to])?;
         self.run(

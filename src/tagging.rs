@@ -6,6 +6,7 @@
 //! window for changing the tags themselves ([`rules`]).
 
 mod change;
+mod deleted_list;
 mod manager;
 mod panel;
 mod rules;

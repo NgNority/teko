@@ -8,7 +8,7 @@ use std::thread;
 
 use eframe::egui;
 
-use crate::library::{Library, PictureId, Result, TagId};
+use crate::library::{DeletedTag, Library, PictureId, Records, Result, TagId};
 use crate::number::grouped;
 
 use super::change::{self, Change, History, Summary, Written};
@@ -40,6 +40,8 @@ pub enum Request {
     Manage(TagChange),
     /// Say all there is about this tag. The number comes back with the answer.
     Look(u64, Look),
+    /// List the deleted tags, now and after every change from now on.
+    ListDeleted,
     Undo,
     Redo,
     /// Find the next file without tags after `from`.
@@ -71,6 +73,8 @@ pub struct News {
     pub found: Option<Found>,
     /// The tag of the latest [`Request::Look`]. `None` inside if it is gone.
     pub tag: Option<(u64, Option<Arc<Details>>)>,
+    /// The deleted tags, as of the latest reading.
+    pub deleted: Option<Arc<Vec<DeletedTag>>>,
     /// The tag that a [`Request::Manage`] left to be shown.
     pub show: Option<TagId>,
     /// What could not be done.
@@ -129,11 +133,13 @@ fn run(file: &std::path::Path, requests: Receiver<Request>, news: &Mutex<News>, 
     // What the panel last asked about, to say again after a change.
     let mut shown: Option<(u64, Files)> = None;
     let mut looked: Option<(u64, Look)> = None;
+    let mut listing = false;
     loop {
         // Everything waiting is done before looking at what is selected, so
         // that selections which have already gone by are not read.
         let mut look = false;
         let mut look_at_tag = false;
+        let mut list = false;
         for request in std::iter::once(first).chain(requests.try_iter()) {
             let done = match request {
                 Request::Show(number, files) => {
@@ -144,6 +150,11 @@ fn run(file: &std::path::Path, requests: Receiver<Request>, news: &Mutex<News>, 
                 Request::Look(number, tag) => {
                     looked = Some((number, tag));
                     look_at_tag = true;
+                    continue;
+                }
+                Request::ListDeleted => {
+                    listing = true;
+                    list = true;
                     continue;
                 }
                 Request::Manage(change) => {
@@ -186,6 +197,7 @@ fn run(file: &std::path::Path, requests: Receiver<Request>, news: &Mutex<News>, 
             };
             look = true;
             look_at_tag = true;
+            list = listing;
             let mut news = lock(news);
             match done {
                 Ok(written) => {
@@ -209,6 +221,12 @@ fn run(file: &std::path::Path, requests: Receiver<Request>, news: &Mutex<News>, 
         if look_at_tag && let Some((number, tag)) = &looked {
             match rules::details(&library, tag) {
                 Ok(details) => lock(news).tag = Some((*number, details.map(Arc::new))),
+                Err(error) => lock(news).error = Some(error.to_string()),
+            }
+        }
+        if list {
+            match library.deleted_tags() {
+                Ok(deleted) => lock(news).deleted = Some(Arc::new(deleted)),
                 Err(error) => lock(news).error = Some(error.to_string()),
             }
         }

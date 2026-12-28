@@ -17,6 +17,7 @@
 
 mod automatic;
 mod backup;
+mod deleted;
 mod edit;
 mod path;
 mod portable;
@@ -43,6 +44,7 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 pub use automatic::{
     Applying, Automatic, Recorded, SCORE_FLOOR, TagScore, TaggedBy, TaggerResult, UNSURE_MARGIN,
 };
+pub use deleted::{DeletedImplication, DeletedRecord, DeletedTag};
 pub use edit::Edit;
 pub use path::RelativePath;
 pub use portable::{ExportedFile, ExportedFolder, Merged, UNVERIFIED};

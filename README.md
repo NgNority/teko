@@ -212,7 +212,17 @@ hidden.
   undoes its effect. Rules that would go round in a loop are refused.
 - **Merge into** moves the tag's pictures, aliases and implied tags to another,
   and leaves its name behind as an alias of that one.
-- **Delete** takes the tag off every picture.
+- **Delete** takes the tag off every picture, with its aliases and implied tags.
+  Automatic taggers then leave its name out.
+
+**Deleted tags**, under the list, shows what was deleted. **Restore** puts a tag
+back on the pictures that had it, with its aliases and implied tags, also after
+the app was closed. If something else uses one of those names by then, it stays
+there. Pictures added or tagged while the tag was deleted do not get it until
+they are tagged again. Using a deleted name yourself, or from a text file, makes
+a new tag, and the old one can still be restored into it. A tag deleted before
+this list existed has at most its name kept, and "Allow again" lets taggers give
+it.
 
 Each change shows in the search at once. The undo and redo arrows at the top of
 the window, or their keys, take back changes made here and tagging done by hand,

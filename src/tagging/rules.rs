@@ -2,7 +2,12 @@
 //! implied tags. Each is written as steps that [`super::change::History`] can
 //! take back.
 
-use crate::library::{Category, Edit, Error, PictureId, Records, Result, Tag, TagId, Tagging};
+use std::collections::HashSet;
+
+use crate::library::{
+    Category, DeletedImplication, DeletedRecord, Edit, Error, PictureId, Records, Result, Tag,
+    TagId, Tagging,
+};
 
 use super::change::{Named, Step};
 use super::typed;
@@ -22,6 +27,9 @@ pub enum TagChange {
     },
     /// Takes the tag off every picture, with its aliases and implications.
     Delete(TagId),
+    /// Puts back the deleted tag of this name, with what it had. Taggers may
+    /// give it again.
+    Restore(String),
     /// Makes `tag` one with the tag named `into`: its pictures, aliases and
     /// implications go there, and its name becomes an alias of it.
     Merge {
@@ -122,6 +130,7 @@ pub(super) fn make(edit: &Edit, change: &TagChange) -> Result<Done> {
             (label, Some(*tag))
         }
         TagChange::Delete(tag) => (delete(edit, *tag, steps)?, None),
+        TagChange::Restore(name) => (restore(edit, name, steps)?, None),
         TagChange::Merge { tag, into } => {
             let (label, into) = merge(edit, *tag, into, steps)?;
             (label, Some(into))
@@ -207,16 +216,40 @@ fn rename(
 
 fn delete(edit: &Edit, tag: TagId, steps: &mut Vec<Step>) -> Result<String> {
     let old = existing(edit, tag)?;
-    let mut had = 0;
-    for (picture, tagging) in edit.taggings_with(tag)? {
-        had += usize::from(!tagging.removed);
-        write_tagging(edit, picture, tag, Some(tagging), None, steps)?;
-    }
+    let taggings = edit.taggings_with(tag)?;
     let aliases = edit.aliases_of(tag)?;
+    let rules = edit.implications_of(tag)?;
+
+    // What it was, to put it back by.
+    let mut implications = Vec::with_capacity(rules.len());
+    for rule in &rules {
+        let implies = rule.tag == tag;
+        let other = existing(edit, if implies { rule.implies } else { rule.tag })?;
+        implications.push(DeletedImplication {
+            other: Some(other.id),
+            name: other.name,
+            implies,
+        });
+    }
+    let record = DeletedRecord {
+        tag: Some(tag),
+        name: old.name.clone(),
+        category: old.category,
+        aliases: aliases.clone(),
+        implications,
+        taggings,
+    };
+    let id = edit.add_deleted_record(&record)?;
+
+    let mut had = 0;
+    for (picture, tagging) in &record.taggings {
+        had += usize::from(!tagging.removed);
+        write_tagging(edit, *picture, tag, Some(tagging.clone()), None, steps)?;
+    }
     for name in &aliases {
         write_alias(edit, name, None, steps)?;
     }
-    for rule in edit.implications_of(tag)? {
+    for rule in rules {
         write_implication(edit, rule.tag, rule.implies, false, steps)?;
     }
     write_name(edit, tag, None, steps)?;
@@ -224,7 +257,176 @@ fn delete(edit: &Edit, tag: TagId, steps: &mut Vec<Step>) -> Result<String> {
     for name in aliases.iter().chain([&old.name]) {
         write_deleted(edit, name, true, steps)?;
     }
+    steps.push(Step::Record {
+        id,
+        before: None,
+        after: Some(Box::new(record)),
+    });
     Ok(format!("Deleted {} from {}", old.name, pictures(had)))
+}
+
+/// Puts back every tag deleted under this name, as one. If a tag is called that
+/// now, it gets what they had. Aliases and names that something else has taken
+/// stay with it.
+fn restore(edit: &Edit, name: &str, steps: &mut Vec<Step>) -> Result<String> {
+    let mut records = Vec::new();
+    for id in edit.deleted_records_named(name)? {
+        records.extend(edit.deleted_record(id)?.map(|record| (id, record)));
+    }
+    let Some((_, latest)) = records.last() else {
+        if !edit.is_deleted_name(name)? {
+            return refused(format!("{name} is not among the deleted tags."));
+        }
+        // Deleted by a version of the app that kept the name alone.
+        write_deleted(edit, name, false, steps)?;
+        return Ok(format!("Taggers can give {name} again"));
+    };
+
+    let tag = match edit.tag_exactly(name)? {
+        Some(tag) => {
+            write_deleted(edit, name, false, steps)?;
+            tag.id
+        }
+        None => {
+            if let Some(other) = edit.alias_target(name)? {
+                let other = existing(edit, other)?.name;
+                return refused(format!(
+                    "{name} is now an alias of {other}. Remove that alias to restore it."
+                ));
+            }
+            make_again(edit, latest.tag, name, latest.category, steps)?
+        }
+    };
+
+    let mut had = HashSet::new();
+    let mut taken = Vec::new();
+    let mut dropped = false;
+    for (id, record) in &records {
+        for (picture, theirs) in &record.taggings {
+            let ours = edit.tagging(*picture, tag)?;
+            let both = combined(theirs.clone(), ours.clone());
+            if !both.removed {
+                had.insert(*picture);
+            }
+            write_tagging(edit, *picture, tag, ours, Some(both), steps)?;
+        }
+        for alias in &record.aliases {
+            let free = edit.tag_exactly(alias)?.is_none()
+                && edit.alias_target(alias)?.is_none_or(|other| other == tag);
+            if free {
+                write_alias(edit, alias, Some(tag), steps)?;
+            } else if !taken.contains(alias) {
+                taken.push(alias.clone());
+            }
+        }
+        for implication in &record.implications {
+            dropped |= !imply_again(edit, tag, name, implication, steps)?;
+        }
+        steps.push(Step::Record {
+            id: *id,
+            before: Some(Box::new(record.clone())),
+            after: None,
+        });
+        edit.put_deleted_record(*id, None)?;
+    }
+
+    let mut label = format!("Restored {name} to {}", pictures(had.len()));
+    if !taken.is_empty() {
+        let taken = taken.join(", ");
+        label.push_str(&format!(". In use elsewhere, so left there: {taken}"));
+    }
+    if dropped {
+        label.push_str(". An implication that would have made a loop was left out");
+    }
+    Ok(label)
+}
+
+/// Makes a tag called `name`, which nothing is, with the number it had if it
+/// can.
+fn make_again(
+    edit: &Edit,
+    had: Option<TagId>,
+    name: &str,
+    category: Category,
+    steps: &mut Vec<Step>,
+) -> Result<TagId> {
+    if let Some(id) = had
+        && edit.tag(id)?.is_none()
+    {
+        write_name(edit, id, Some((name, category)), steps)?;
+        return Ok(id);
+    }
+    write_deleted(edit, name, false, steps)?;
+    let id = edit.tag_for(name, category)?;
+    steps.push(Step::Named {
+        tag: id,
+        before: None,
+        after: Some(Named {
+            name: name.to_owned(),
+            category,
+        }),
+    });
+    Ok(id)
+}
+
+/// Puts back one implication of the restored `tag`. If the other end is itself
+/// deleted, its record takes it over, so that it comes back with that one.
+/// Returns false if it would have made a loop.
+fn imply_again(
+    edit: &Edit,
+    tag: TagId,
+    name: &str,
+    implication: &DeletedImplication,
+    steps: &mut Vec<Step>,
+) -> Result<bool> {
+    let numbered = match implication.other {
+        Some(id) => edit.tag(id)?,
+        None => None,
+    };
+    let other = match numbered {
+        Some(other) => Some(other),
+        None => edit.tag_named(&implication.name)?,
+    };
+    if let Some(other) = other {
+        if other.id == tag {
+            return Ok(true);
+        }
+        let (from, to) = if implication.implies {
+            (tag, other.id)
+        } else {
+            (other.id, tag)
+        };
+        return match write_implication(edit, from, to, true, steps) {
+            Ok(()) => Ok(true),
+            Err(Error::Refused(_)) => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
+    let Some(id) = edit.deleted_record_of(implication.other, &implication.name)? else {
+        return Ok(true);
+    };
+    let Some(before) = edit.deleted_record(id)? else {
+        return Ok(true);
+    };
+    let back = DeletedImplication {
+        other: Some(tag),
+        name: name.to_owned(),
+        implies: !implication.implies,
+    };
+    if !before.implications.contains(&back) {
+        let mut after = before.clone();
+        after
+            .implications
+            .retain(|had| (&had.name, had.implies) != (&back.name, back.implies));
+        after.implications.push(back);
+        edit.put_deleted_record(id, Some(&after))?;
+        steps.push(Step::Record {
+            id,
+            before: Some(Box::new(before)),
+            after: Some(Box::new(after)),
+        });
+    }
+    Ok(true)
 }
 
 /// Returns what was done, and the tag that is left.

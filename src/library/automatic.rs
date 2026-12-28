@@ -297,6 +297,12 @@ impl Edit<'_> {
                  AND source LIKE 'tagger:%' AND NOT removed",
                 [picture],
             )?;
+            // Nor does putting a deleted tag back give them again.
+            self.run(
+                "DELETE FROM deleted_taggings WHERE picture_id = ?1 \
+                 AND source LIKE 'tagger:%' AND NOT removed",
+                [picture],
+            )?;
             self.unrate(picture)?;
             self.run("DELETE FROM tagger_scores WHERE picture_id = ?1", [picture])?;
             self.run("DELETE FROM autotags WHERE picture_id = ?1", [picture])?;

@@ -286,8 +286,14 @@ fn everything(library: &Library) -> String {
         .iter()
         .map(|tag| (tag.id, library.taggings_with(tag.id).unwrap()))
         .collect();
+    let listed = library.deleted_tags().unwrap();
+    let records: Vec<_> = listed
+        .iter()
+        .flat_map(|tag| library.deleted_records_named(&tag.name).unwrap())
+        .map(|id| (id, library.deleted_record(id).unwrap()))
+        .collect();
     format!(
-        "{:?} {:?} {:?} {taggings:?}",
+        "{:?} {:?} {:?} {taggings:?} {listed:?} {records:?}",
         library.tags().unwrap(),
         library.aliases().unwrap(),
         library.implications().unwrap(),
@@ -724,6 +730,248 @@ fn a_deleted_name_given_to_another_tag_is_no_longer_left_out() {
         .edit(|edit| edit.tag_for("d", Category::General))
         .unwrap();
     assert!(!library.is_deleted_name("d").unwrap());
+}
+
+fn restore(name: &str) -> TagChange {
+    TagChange::Restore(name.to_owned())
+}
+
+/// The names listed as deleted, each with how many pictures would get it back.
+fn deleted(library: &Library) -> Vec<(String, usize)> {
+    let tags = library.deleted_tags().unwrap();
+    tags.into_iter()
+        .map(|tag| (tag.name, tag.pictures))
+        .collect()
+}
+
+#[test]
+fn a_deleted_tag_comes_back_as_it_was_after_a_restart() {
+    let dir = TempDir::new("restore-whole");
+    let (mut library, pictures, _) = library(&dir, 4);
+    let mut history = History::default();
+    history
+        .apply(&mut library, &add("char:rin"), &pictures[..2])
+        .unwrap();
+    auto_tag(&mut library, &pictures[2..3], &["rin"]);
+    // Taken off by hand, so it is to stay off.
+    history
+        .apply(&mut library, &add("rin"), &pictures[3..])
+        .unwrap();
+    let rin = id(&library, "rin");
+    history
+        .apply(&mut library, &Change::Remove(rin), &pictures[3..])
+        .unwrap();
+    let alias = TagChange::AddAlias {
+        tag: rin,
+        name: "tohsaka".to_owned(),
+    };
+    history.manage(&mut library, &alias).unwrap();
+    for (tag, implies) in [("rin", "series:fate"), ("fate", "anime")] {
+        let imply = TagChange::Imply {
+            tag: id(&library, tag),
+            implies: implies.to_owned(),
+        };
+        history.manage(&mut library, &imply).unwrap();
+    }
+    let before = everything(&library);
+    reversibly(&mut library, &mut history, TagChange::Delete(rin));
+    assert_eq!(deleted(&library), [("rin".to_owned(), 3)]);
+    let listed = &library.deleted_tags().unwrap()[0];
+    assert_eq!(listed.category, Some(Category::Character));
+    assert_eq!(listed.aliases, ["tohsaka"]);
+    assert!(!listed.in_use);
+
+    // Another run of the app, with nothing to undo.
+    drop(library);
+    let mut library = Library::open(&dir.path().join("library.db")).unwrap();
+    let mut history = History::default();
+    let said = reversibly(&mut library, &mut history, restore("rin"));
+    assert_eq!(said, "Restored rin to 3 pictures");
+    assert_eq!(everything(&library), before);
+    assert_eq!(found(&library, "fate"), Some(3));
+    assert!(!library.is_deleted_name("tohsaka").unwrap());
+}
+
+#[test]
+fn a_tag_and_the_one_it_implies_both_come_back_in_either_order() {
+    for order in [["rin", "fate"], ["fate", "rin"]] {
+        let dir = TempDir::new("restore-pair");
+        let (mut library, pictures, _) = library(&dir, 1);
+        let mut history = History::default();
+        history.apply(&mut library, &add("rin"), &pictures).unwrap();
+        let imply = TagChange::Imply {
+            tag: id(&library, "rin"),
+            implies: "series:fate".to_owned(),
+        };
+        history.manage(&mut library, &imply).unwrap();
+        for name in ["rin", "fate"] {
+            let delete = TagChange::Delete(id(&library, name));
+            history.manage(&mut library, &delete).unwrap();
+        }
+        for name in order {
+            reversibly(&mut library, &mut history, restore(name));
+        }
+        let rules = library.implications_of(id(&library, "rin")).unwrap();
+        assert_eq!(rules.len(), 1, "{order:?}");
+        assert_eq!(rules[0].implies, id(&library, "fate"), "{order:?}");
+        assert!(deleted(&library).is_empty());
+    }
+}
+
+#[test]
+fn restoring_a_name_in_use_again_adds_to_the_tag_that_has_it() {
+    let dir = TempDir::new("restore-in-use");
+    let (mut library, pictures, _) = library(&dir, 3);
+    let mut history = History::default();
+    // Deleted twice, with other pictures each time: one line for both.
+    for picture in &pictures[..2] {
+        history
+            .apply(&mut library, &add("cat"), std::slice::from_ref(picture))
+            .unwrap();
+        let delete = TagChange::Delete(id(&library, "cat"));
+        history.manage(&mut library, &delete).unwrap();
+    }
+    assert_eq!(deleted(&library), [("cat".to_owned(), 2)]);
+    history
+        .apply(&mut library, &add("artist:cat"), &pictures[2..])
+        .unwrap();
+    assert!(library.deleted_tags().unwrap()[0].in_use);
+    let cat = id(&library, "cat");
+
+    let said = reversibly(&mut library, &mut history, restore("cat"));
+    assert_eq!(said, "Restored cat to 2 pictures");
+    assert_eq!(id(&library, "cat"), cat);
+    assert_eq!(
+        library.tag(cat).unwrap().unwrap().category,
+        Category::Artist
+    );
+    for &picture in &pictures {
+        assert_eq!(names(&library, picture), ["cat"]);
+    }
+    assert!(deleted(&library).is_empty());
+}
+
+#[test]
+fn what_another_tag_has_taken_stays_with_it() {
+    let dir = TempDir::new("restore-taken");
+    let (mut library, pictures, _) = library(&dir, 1);
+    let mut history = History::default();
+    history
+        .apply(&mut library, &add("cat dog"), &pictures)
+        .unwrap();
+    let alias = |tag, name: &str| TagChange::AddAlias {
+        tag,
+        name: name.to_owned(),
+    };
+    let cat = id(&library, "cat");
+    let dog = id(&library, "dog");
+    history.manage(&mut library, &alias(cat, "neko")).unwrap();
+    history
+        .manage(&mut library, &TagChange::Delete(cat))
+        .unwrap();
+    history.manage(&mut library, &alias(dog, "neko")).unwrap();
+
+    let said = reversibly(&mut library, &mut history, restore("cat"));
+    assert_eq!(
+        said,
+        "Restored cat to 1 picture. In use elsewhere, so left there: neko"
+    );
+    assert_eq!(id(&library, "neko"), dog);
+
+    // And not at all while its name is another tag's alias.
+    let cat = id(&library, "cat");
+    history
+        .manage(&mut library, &TagChange::Delete(cat))
+        .unwrap();
+    history.manage(&mut library, &alias(dog, "cat")).unwrap();
+    let refused = history.manage(&mut library, &restore("cat"));
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "cat is now an alias of dog. Remove that alias to restore it."
+    );
+    assert_eq!(deleted(&library), [("cat".to_owned(), 1)]);
+}
+
+#[test]
+fn a_name_kept_alone_can_be_allowed_again() {
+    let dir = TempDir::new("restore-name");
+    let (mut library, pictures, _) = library(&dir, 1);
+    let mut history = History::default();
+    // As a tag deleted by an older version of the app.
+    library.edit(|edit| edit.set_deleted("cat", true)).unwrap();
+    let listed = &library.deleted_tags().unwrap()[0];
+    assert_eq!((listed.name.as_str(), listed.category), ("cat", None));
+
+    let said = reversibly(&mut library, &mut history, restore("cat"));
+    assert_eq!(said, "Taggers can give cat again");
+    assert!(deleted(&library).is_empty());
+    auto_tag(&mut library, &pictures, &["cat"]);
+    assert_eq!(names(&library, pictures[0]), ["cat"]);
+}
+
+#[test]
+fn removing_automatic_tags_also_takes_them_from_what_is_kept_of_deleted_tags() {
+    let dir = TempDir::new("restore-removed");
+    let (mut library, pictures, _) = library(&dir, 2);
+    let mut history = History::default();
+    auto_tag(&mut library, &pictures, &["cat"]);
+    let delete = TagChange::Delete(id(&library, "cat"));
+    history.manage(&mut library, &delete).unwrap();
+    library
+        .edit(|edit| edit.remove_automatic(Some(&pictures[..1]), true))
+        .unwrap();
+    assert_eq!(deleted(&library), [("cat".to_owned(), 1)]);
+    history.manage(&mut library, &restore("cat")).unwrap();
+    assert!(names(&library, pictures[0]).is_empty());
+    assert_eq!(names(&library, pictures[1]), ["cat"]);
+}
+
+#[test]
+fn an_edited_file_gets_a_restored_tag_too() {
+    let dir = TempDir::new("restore-edited");
+    let (mut library, pictures, _) = library(&dir, 2);
+    let mut history = History::default();
+    history
+        .apply(&mut library, &add("cat"), &pictures[..1])
+        .unwrap();
+    let delete = TagChange::Delete(id(&library, "cat"));
+    history.manage(&mut library, &delete).unwrap();
+    library
+        .edit(|edit| edit.carry_over(pictures[0], pictures[1]))
+        .unwrap();
+    history.manage(&mut library, &restore("cat")).unwrap();
+    assert_eq!(names(&library, pictures[1]), ["cat"]);
+}
+
+#[test]
+#[ignore = "takes a while; run with --release"]
+fn restore_speed() {
+    let dir = TempDir::new("restore-speed");
+    let (mut library, pictures, _) = library(&dir, 100_000);
+    let mut history = History::default();
+    history
+        .apply(&mut library, &add("common"), &pictures)
+        .unwrap();
+    let common = id(&library, "common");
+    let timed = |what: &str, work: &mut dyn FnMut()| {
+        let start = Instant::now();
+        work();
+        println!("{what}: {:.0?}", start.elapsed());
+    };
+    timed("delete from 100,000", &mut || {
+        history
+            .manage(&mut library, &TagChange::Delete(common))
+            .unwrap();
+    });
+    timed("list", &mut || {
+        assert_eq!(library.deleted_tags().unwrap()[0].pictures, 100_000);
+    });
+    timed("restore", &mut || {
+        history.manage(&mut library, &restore("common")).unwrap();
+    });
+    timed("undo", &mut || {
+        history.undo(&mut library).unwrap();
+    });
 }
 
 #[test]

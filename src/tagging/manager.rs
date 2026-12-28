@@ -9,11 +9,12 @@ use eframe::egui::{
 
 use crate::dialog::{self, Dialog};
 use crate::icons::Icon;
-use crate::library::{Category, Tag, TagId};
+use crate::library::{Category, DeletedTag, Tag, TagId};
 use crate::search::{Vocabulary, Word};
 use crate::suggest::colour;
 
 use super::change::CATEGORIES;
+use super::deleted_list;
 use super::panel::{history_button, history_key, suggestions};
 use super::rules::{Details, Look, TagChange};
 use super::worker::{Request, Worker};
@@ -82,6 +83,11 @@ pub struct Manager {
     /// Of the latest question to the worker.
     number: u64,
     details: Option<Arc<Details>>,
+    /// The deleted tags are shown, instead of the chosen one.
+    showing_deleted: bool,
+    deleted: Arc<Vec<DeletedTag>>,
+    /// The tags as they were when the deleted ones were last asked for.
+    listed: Option<Arc<Vocabulary>>,
     form: Form,
     /// Whether a text box of the window had the keyboard in the last frame.
     typing: bool,
@@ -110,6 +116,7 @@ impl Manager {
             self.filter.clear();
             self.reveal = Some(name.clone());
             self.chosen = Some(Look::Named(name));
+            self.showing_deleted = false;
             // Left by a change made before, and not to override this.
             worker.news().show = None;
         }
@@ -161,6 +168,7 @@ impl Manager {
             self.suggestions.open = false;
             // Read again when next shown.
             self.asked = None;
+            self.listed = None;
             return;
         }
         self.keys(ctx, worker);
@@ -185,11 +193,19 @@ impl Manager {
                 }
                 self.details = details;
             }
+            if let Some(deleted) = news.deleted.take() {
+                self.deleted = deleted;
+            }
             if let Some(error) = news.error.take() {
                 *message = error;
             }
             (news.undoes.clone(), news.redoes.clone())
         };
+        let current = self.listed.as_ref();
+        if !current.is_some_and(|with| Arc::ptr_eq(with, vocabulary)) {
+            self.listed = Some(Arc::clone(vocabulary));
+            worker.ask(Request::ListDeleted);
+        }
         if let Some(chosen) = &self.chosen {
             let current = self
                 .asked
@@ -233,6 +249,14 @@ impl Manager {
                         .hint_text("Filter tags")
                         .desired_width(f32::INFINITY);
                     typing |= ui.add(filter).has_focus();
+                    let frame = egui::Frame::new().inner_margin(Margin {
+                        top: 8,
+                        ..Margin::ZERO
+                    });
+                    egui::Panel::bottom("show deleted tags")
+                        .resizable(false)
+                        .frame(frame)
+                        .show(ui, |ui| self.deleted_row(ui));
                     self.list(ui, vocabulary);
                 });
                 let right = Rect::from_min_max(pos2(divide + 1.0, body.top() + 1.0), body.max);
@@ -240,6 +264,18 @@ impl Manager {
                     ui.shrink_clip_rect(right);
                     if !message.is_empty() {
                         footer(ui, message);
+                    }
+                    if self.showing_deleted {
+                        egui::Frame::new()
+                            .inner_margin(Margin::symmetric(18, 12))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let filter = &self.rows.filter;
+                                if let Some(name) = deleted_list::show(ui, &self.deleted, filter) {
+                                    worker.ask(Request::Manage(TagChange::Restore(name)));
+                                }
+                            });
+                        return;
                     }
                     egui::ScrollArea::vertical()
                         .id_salt("tag details")
@@ -265,6 +301,18 @@ impl Manager {
         dialog::swallow_keys(ctx);
     }
 
+    /// The line under the list that shows the deleted tags.
+    fn deleted_row(&mut self, ui: &mut egui::Ui) {
+        let count = self.deleted.len();
+        let button = egui::Button::selectable(self.showing_deleted, "Deleted tags")
+            .right_text(count.to_string())
+            .min_size(vec2(ui.available_width(), ui.spacing().interact_size.y));
+        if ui.add(button).clicked() {
+            self.showing_deleted = true;
+            self.form.confirm = None;
+        }
+    }
+
     /// Every tag that fits the filter, the most used first.
     fn list(&mut self, ui: &mut egui::Ui, vocabulary: &Arc<Vocabulary>) {
         let filter = self.filter.trim().to_lowercase().replace(' ', "_");
@@ -286,6 +334,7 @@ impl Manager {
         }
         // The chosen tag's name, to mark it by.
         let chosen = self.details.as_ref().map(|details| &details.tag.name);
+        let chosen = chosen.filter(|_| !self.showing_deleted);
         let mut picked = None;
         let height = ui.spacing().interact_size.y;
         let mut area = egui::ScrollArea::vertical()
@@ -321,6 +370,7 @@ impl Manager {
         });
         if let Some(name) = picked {
             self.reveal = None;
+            self.showing_deleted = false;
             self.chosen = Some(Look::Named(name));
         }
     }
@@ -505,6 +555,9 @@ impl Manager {
             let mut answered = false;
             egui::Modal::new(Id::unique("confirm tag change")).show(ui.ctx(), |ui| {
                 ui.label(question);
+                if matches!(confirm, Confirm::Delete) {
+                    ui.weak("You can restore it from Deleted tags.");
+                }
                 ui.horizontal(|ui| {
                     if ui.button(yes).clicked() {
                         change = Some(confirmed);

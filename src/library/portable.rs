@@ -245,6 +245,8 @@ impl Edit<'_> {
             }
         }
 
+        self.merge_deleted()?;
+
         db.execute_batch("DROP TABLE temp.tag_map; DROP TABLE temp.settled")?;
         let theirs = db
             .prepare(
@@ -258,6 +260,56 @@ impl Edit<'_> {
             new_pictures: count("pictures")? - pictures,
             new_tags: count("tags")? - tags,
         })
+    }
+
+    /// What the other library kept of its deleted tags, for the names that are
+    /// left out here now and that this library has no record of. Needs
+    /// `temp.settled`.
+    fn merge_deleted(&self) -> Result<()> {
+        let db = self.connection();
+        let records: Vec<i64> = db
+            .prepare(
+                "SELECT id FROM incoming.deleted_records AS d \
+                 WHERE EXISTS (SELECT 1 FROM main.deleted_tags AS n WHERE n.name = d.name) \
+                     AND NOT EXISTS (\
+                         SELECT 1 FROM main.deleted_records AS r WHERE r.name = d.name) \
+                 ORDER BY id",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for theirs in records {
+            // Its number there means nothing here.
+            self.run(
+                "INSERT INTO main.deleted_records (name, category) \
+                 SELECT name, category FROM incoming.deleted_records WHERE id = ?1",
+                [theirs],
+            )?;
+            let ours = db.last_insert_rowid();
+            self.run(
+                "INSERT INTO main.deleted_aliases (record_id, name) \
+                 SELECT ?2, name FROM incoming.deleted_aliases WHERE record_id = ?1",
+                params![theirs, ours],
+            )?;
+            self.run(
+                "INSERT INTO main.deleted_implications (record_id, other, implies) \
+                 SELECT ?2, other, implies FROM incoming.deleted_implications \
+                 WHERE record_id = ?1",
+                params![theirs, ours],
+            )?;
+            // As for the tags of pictures whose automatic ones stay as they are.
+            self.run(
+                "INSERT INTO main.deleted_taggings \
+                     (record_id, picture_id, source, confidence, removed, unsure) \
+                 SELECT ?2, mine.id, t.source, t.confidence, t.removed, t.unsure \
+                 FROM incoming.deleted_taggings AS t \
+                 JOIN incoming.pictures AS theirs ON theirs.id = t.picture_id \
+                 JOIN main.pictures AS mine ON mine.hash = theirs.hash \
+                 WHERE t.record_id = ?1 AND NOT (t.source LIKE 'tagger:%' AND NOT t.removed \
+                     AND mine.hash IN (SELECT hash FROM temp.settled))",
+                params![theirs, ours],
+            )?;
+        }
+        Ok(())
     }
 
     /// Whether, in the other library, a hand or an import put the tag on a
@@ -704,6 +756,80 @@ mod tests {
         assert!(!library.is_deleted_name("puppy").unwrap());
         // And what was deleted there now is here.
         assert!(library.is_deleted_name("gone_there").unwrap());
+    }
+
+    #[test]
+    fn what_is_kept_of_deleted_tags_travels() {
+        use super::super::{
+            ContentHash, DeletedImplication, DeletedRecord, Kind, NewPicture, Records, Source,
+            Tagging,
+        };
+
+        let dir = TempDir::new("portable-records");
+        let [theirs, ours] = ["theirs.db", "ours.db"].map(|name| dir.path().join(name));
+        let picture = |content: &[u8]| NewPicture {
+            hash: ContentHash::of(content),
+            size: 3,
+            width: 1,
+            height: 1,
+            kind: Kind::Png,
+            duration: None,
+            added: None,
+        };
+        let tagging = Tagging {
+            source: Source::Hand,
+            confidence: 1.0,
+            removed: false,
+            unsure: false,
+        };
+        let mut other = Library::open(&theirs).unwrap();
+        other
+            .edit(|edit| {
+                let id = edit.add_picture(&picture(b"one"))?;
+                for name in ["cat", "used_here"] {
+                    edit.add_deleted_record(&DeletedRecord {
+                        tag: Some(super::TagId(7)),
+                        name: name.to_owned(),
+                        category: Category::Artist,
+                        aliases: vec![format!("{name}_too")],
+                        implications: vec![DeletedImplication {
+                            other: Some(super::TagId(8)),
+                            name: "animal".to_owned(),
+                            implies: true,
+                        }],
+                        taggings: vec![(id, tagging.clone())],
+                    })?;
+                    edit.set_deleted(name, true)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        other.close_as_one_file().unwrap();
+
+        let mut library = Library::open(&ours).unwrap();
+        let id = library
+            .edit(|edit| {
+                // So that the pictures are numbered differently here.
+                edit.add_picture(&picture(b"two"))?;
+                edit.tag_for("used_here", Category::General)?;
+                edit.add_picture(&picture(b"one"))
+            })
+            .unwrap();
+        // Twice, to the same effect.
+        for _ in 0..2 {
+            library.merge(&theirs, |_| Ok(())).unwrap();
+        }
+        let listed = library.deleted_tags().unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].name, "cat");
+        assert_eq!(listed[0].pictures, 1);
+        let records = library.deleted_records_named("cat").unwrap();
+        assert_eq!(records.len(), 1);
+        let record = library.deleted_record(records[0]).unwrap().unwrap();
+        assert_eq!(record.tag, None);
+        assert_eq!(record.aliases, ["cat_too"]);
+        assert_eq!(record.implications[0].other, None);
+        assert_eq!(record.taggings, [(id, tagging.clone())]);
     }
 
     #[test]
