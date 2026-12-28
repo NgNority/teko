@@ -1,5 +1,5 @@
-//! The "Text files" menu, and the bar that offers tags found beside pictures and says
-//! how an import or export went. The work is done on threads of its own.
+//! The bar that offers tags found beside pictures and says how an import or
+//! export went. The work is done on threads of its own.
 
 use std::collections::HashSet;
 use std::fs;
@@ -269,32 +269,22 @@ impl TagFiles {
         self.choose(Some(only), frame, ctx);
     }
 
-    /// The button in the top bar and its menu.
-    pub fn menu(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
-        ui.menu_button("Text files", |ui| {
-            let free = self.free();
-            let asked = self.finding.as_ref().is_some_and(|(asked, _)| *asked);
-            let look = egui::Button::new("Import from text files…");
-            if ui
-                .add_enabled(free && !asked, look)
-                .on_hover_text(
-                    "Looks for picture.jpg.txt or picture.txt beside your pictures, \
-                     and shows what it found before importing anything.",
-                )
-                .clicked()
-            {
-                self.message = None;
-                self.look(true, ui.ctx());
-            }
-            ui.separator();
-            if ui
-                .add_enabled(free, egui::Button::new("Export all to text files…"))
-                .on_hover_text(EXPORT_HOVER)
-                .clicked()
-            {
-                self.choose(None, frame, ui.ctx());
-            }
-        });
+    /// Whether tags can be looked for in text files: nothing else is going on,
+    /// and it has not been asked for already.
+    pub fn can_import(&self) -> bool {
+        self.free() && !self.finding.as_ref().is_some_and(|(asked, _)| *asked)
+    }
+
+    /// Looks for text files beside the pictures, as the user asked, and offers
+    /// what they hold.
+    pub fn import_asked(&mut self, ctx: &egui::Context) {
+        self.message = None;
+        self.look(true, ctx);
+    }
+
+    /// Asks for a folder, and writes the text files of every picture there.
+    pub fn export_all(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
+        self.choose(None, frame, ctx);
     }
 
     /// Opens the system's dialog, without stopping the window.
@@ -348,7 +338,7 @@ impl TagFiles {
                     } else if ui
                         .button("No thanks")
                         .on_hover_text(
-                            "\"Text files\" > \"Import from text files…\" offers them again.",
+                            "\"Import from text files…\" in the settings offers them again.",
                         )
                         .clicked()
                     {

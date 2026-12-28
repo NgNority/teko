@@ -5,7 +5,7 @@
 //! `artist:`, `character:`, `series:` and `meta:` say what sort a tag is, and
 //! `rating:` gives the rating. What is written here reads back the same.
 
-mod menu;
+mod bar;
 #[cfg(test)]
 mod tests;
 
@@ -22,7 +22,7 @@ use crate::library::{
 use crate::search::KEYS;
 use crate::tagging::{PREFIXES, split_category};
 
-pub use menu::{EXPORT_HOVER, TagFiles};
+pub use bar::{EXPORT_HOVER, TagFiles};
 
 /// A bigger file than this is not a list of tags.
 const MAX_BYTES: u64 = 64 * 1024;

@@ -1,6 +1,8 @@
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape, pos2, vec2};
 
 use super::*;
+use crate::indexer::FolderStatus;
+use crate::library::FolderId;
 
 const SCREEN: egui::Vec2 = vec2(1280.0, 800.0);
 
@@ -9,6 +11,13 @@ struct App {
     ctx: egui::Context,
     window: SettingsWindow,
     settings: Settings,
+    /// The library that the window is shown.
+    folders: Vec<FolderStatus>,
+    failed: Option<&'static str>,
+    notices: Vec<String>,
+    busy: bool,
+    /// What was asked for, over all frames.
+    asked: Vec<Asked>,
     time: f64,
     may_open: bool,
     /// The keys and text that the last frame left for what is behind.
@@ -23,6 +32,11 @@ impl App {
             ctx: egui::Context::default(),
             window: SettingsWindow::default(),
             settings: Settings::default(),
+            folders: Vec::new(),
+            failed: None,
+            notices: Vec::new(),
+            busy: false,
+            asked: Vec::new(),
             time: 0.0,
             may_open: true,
             left: Vec::new(),
@@ -48,10 +62,22 @@ impl App {
             ..Default::default()
         };
         let mut commit = false;
+        let library = LibraryView {
+            folders: &self.folders,
+            failed: self.failed,
+            activity: self.busy.then(|| "checking the folders".to_owned()),
+            notices: &self.notices,
+            can_choose: !self.busy,
+            can_transfer: !self.busy,
+            can_read_text: !self.busy,
+            can_write_text: !self.busy,
+        };
         let mut output = self.ctx.run_ui(input, |ui| {
-            commit = self
+            let shown = self
                 .window
-                .show(ui.ctx(), &mut self.settings, self.may_open);
+                .show(ui.ctx(), &mut self.settings, &library, self.may_open);
+            commit = shown.changed;
+            self.asked.extend(shown.asked);
             self.left = ui.input(|input| {
                 let events = input.events.iter();
                 events
@@ -101,6 +127,32 @@ impl App {
         self.words.iter().any(|(text, _)| text == word)
     }
 
+    /// Opens the window on the section of this name.
+    fn open_at(&mut self, section: &str) {
+        self.open();
+        self.click(self.find(section).center());
+        self.settle();
+    }
+
+    /// Where these words are, `n` from the top.
+    fn find_nth(&self, word: &str, n: usize) -> Rect {
+        let mut found: Vec<Rect> = self
+            .words
+            .iter()
+            .filter(|(text, _)| text == word)
+            .map(|(_, rect)| *rect)
+            .collect();
+        found.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        found[n]
+    }
+
+    /// Clicks these words and returns what was asked for.
+    fn ask(&mut self, word: &str) -> Vec<Asked> {
+        self.asked.clear();
+        self.click(self.find(word).center());
+        std::mem::take(&mut self.asked)
+    }
+
     /// Returns whether any of the frames had settings to put to use.
     fn click(&mut self, at: Pos2) -> bool {
         // Not soon enough after the last to be a double one.
@@ -139,7 +191,7 @@ fn the_shortcut_opens_it_and_escape_closes_it() {
     app.run(vec![key(Key::Comma, Modifiers::COMMAND)]);
     assert!(app.window.is_open());
     app.settle();
-    assert!(app.shows("Show speed and memory"));
+    assert!(app.shows("Check for changes"));
     // Closing keeps the settings.
     assert!(app.run(vec![key(Key::Escape, Modifiers::NONE)]));
     assert!(!app.window.is_open());
@@ -255,7 +307,7 @@ fn a_mac_is_told_of_cmd() {
 #[test]
 fn the_switch_turns_the_numbers_on() {
     let mut app = App::new();
-    app.open();
+    app.open_at("General");
     assert!(!app.settings.speed_and_memory);
     assert!(app.click(app.find("Off").center()));
     assert!(app.settings.speed_and_memory);
@@ -265,7 +317,7 @@ fn the_switch_turns_the_numbers_on() {
 #[test]
 fn recent_searches_are_listed_until_turned_off() {
     let mut app = App::new();
-    app.open();
+    app.open_at("General");
     assert!(app.settings.recent_searches);
     assert!(app.click(app.find("On").center()));
     assert!(!app.settings.recent_searches);
@@ -316,7 +368,120 @@ fn it_fits_the_smallest_window() {
         app.run_on(small, Vec::new());
     }
     let screen = Rect::from_min_size(Pos2::ZERO, small);
-    for word in ["Settings", "General", "Viewport", "Shortcuts"] {
+    let words = [
+        "Settings",
+        "Library",
+        "General",
+        "Viewport",
+        "Import and export",
+        "Shortcuts",
+    ];
+    for word in words {
         assert!(screen.contains_rect(app.find(word)), "{word}");
+    }
+}
+
+fn folder(id: i64, path: &str, files: usize, missing: usize, found: bool) -> FolderStatus {
+    FolderStatus {
+        id: FolderId(id),
+        path: path.into(),
+        files,
+        missing,
+        found,
+    }
+}
+
+#[test]
+fn it_opens_on_the_library_and_lists_its_folders() {
+    let mut app = App::new();
+    app.folders = vec![
+        folder(1, "/pictures/illustrations", 36, 0, true),
+        folder(2, "/pictures/wallpapers", 1, 2, true),
+        folder(3, "/drive/photos", 0, 0, false),
+    ];
+    app.open();
+    assert!(app.shows("/pictures/illustrations"));
+    assert!(app.shows("36 pictures"));
+    assert!(app.shows("1 picture, 2 missing"));
+    assert!(app.shows("Not found, or cannot be read. Its tags are kept."));
+}
+
+#[test]
+fn folders_are_added_checked_located_and_removed() {
+    let mut app = App::new();
+    app.folders = vec![
+        folder(1, "/pictures/illustrations", 36, 0, true),
+        folder(2, "/pictures/wallpapers", 12, 1, true),
+    ];
+    app.open();
+    assert_eq!(app.ask("Add folder…"), [Asked::AddFolder]);
+    assert_eq!(app.ask("Check for changes"), [Asked::CheckForChanges]);
+    for (word, asked) in [
+        ("Locate…", Asked::Locate(FolderId(2))),
+        ("Remove", Asked::Remove(FolderId(2))),
+    ] {
+        app.asked.clear();
+        app.click(app.find_nth(word, 1).center());
+        assert_eq!(app.asked, [asked]);
+    }
+    assert!(app.window.is_open());
+
+    // No second dialog for a folder while one is open.
+    app.busy = true;
+    app.settle();
+    assert!(app.shows("checking the folders"));
+    assert_eq!(app.ask("Add folder…"), []);
+    assert_eq!(app.ask("Locate…"), []);
+}
+
+#[test]
+fn what_could_not_be_done_is_said_in_the_library() {
+    let mut app = App::new();
+    app.notices = vec!["That folder is already in the library.".to_owned()];
+    app.open();
+    assert!(app.shows("That folder is already in the library."));
+    assert_eq!(app.ask("Dismiss"), [Asked::Dismiss(0)]);
+}
+
+#[test]
+fn a_library_that_did_not_open_is_said_to_be_so() {
+    let mut app = App::new();
+    app.failed = Some("it is damaged");
+    app.open();
+    assert!(app.shows("it is damaged"));
+    assert!(!app.shows("Add folder…"));
+    app.click(app.find("Import and export").center());
+    assert!(app.shows("it is damaged"));
+    assert!(!app.shows("Export library…"));
+}
+
+#[test]
+fn the_library_is_exported_and_imported_from_here() {
+    let mut app = App::new();
+    app.open_at("Import and export");
+    assert_eq!(app.ask("Export library…"), [Asked::ExportLibrary]);
+    assert_eq!(app.ask("Import library…"), [Asked::ImportLibrary]);
+    // Their own window goes over this one, which is here again after it.
+    assert!(app.window.is_open());
+
+    app.busy = true;
+    app.settle();
+    assert_eq!(app.ask("Export library…"), []);
+    assert_eq!(app.ask("Export all…"), []);
+}
+
+#[test]
+fn it_closes_for_text_files_so_that_how_they_go_can_be_seen() {
+    for (word, asked) in [
+        ("Import from text files…", Asked::ImportTextFiles),
+        ("Export all…", Asked::ExportTextFiles),
+    ] {
+        let mut app = App::new();
+        app.open_at("Import and export");
+        app.asked.clear();
+        // The settings are kept, as on any closing.
+        assert!(app.click(app.find(word).center()));
+        assert_eq!(app.asked, [asked]);
+        assert!(!app.window.is_open());
     }
 }

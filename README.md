@@ -18,13 +18,17 @@ folder, sorted by name. Folders given on the command line are added to it.
 
 The gear at the right of the top bar, or Cmd or Ctrl+`,`, opens the settings in
 a window over the grid. Each change is in use at once. The cross, Esc or a click
-outside closes it.
+outside closes it. It opens on Library the first time, and after that on the
+section you last looked at.
 
+- **Library:** your folders, described under [Folders](#folders).
 - **General:** "Show recent searches" lists your latest searches at the top of
   the sidebar, and is on unless you turn it off. "Show speed and memory" puts a
   line of numbers at the bottom, and is off unless you turn it on.
 - **Viewport:** the two limits for GIFs in the grid, described under
   [GIFs in the grid](#gifs-in-the-grid).
+- **Import and export:** [moving a library](#moving-a-library-to-another-computer)
+  to another computer, and [tags in text files](#tags-in-text-files).
 - **Shortcuts:** a list of the app's keys.
 
 They are kept in `booru-manager/settings.txt` inside:
@@ -35,11 +39,11 @@ They are kept in `booru-manager/settings.txt` inside:
 
 ## Folders
 
-Add a folder with "Add folder…" (in the "Folders" menu), by dropping it on the
-window, or on the command line. Its subfolders are included. Hidden files and
-folders (by a dot at the start of the name, or on Windows by being marked
-hidden), the Windows recycle bin and Mac Photos libraries are left out. Your
-files are never changed or written over.
+Add a folder with "Add folder…", under Library in the settings, by dropping it
+on the window, or on the command line. Its subfolders are included. Hidden
+files and folders (by a dot at the start of the name, or on Windows by being
+marked hidden), the Windows recycle bin and Mac Photos libraries are left out.
+Your files are never changed or written over.
 
 The pictures appear as soon as the folder has been listed. Recording them in the
 library then goes on in the background, with its progress in the top bar.
@@ -54,8 +58,9 @@ and removed files. A file whose size and date are unchanged is not read again.
 - A folder that cannot be found, such as one on an unplugged drive, is left as
   it was.
 
-If a whole folder moved, or its drive has another name, use "Locate…" beside it
-in the "Folders" menu to say where it is now. "Remove" takes a folder out of the
+Library in the settings lists each folder with how many pictures it has, and how
+many are missing. If a whole folder moved, or its drive has another name, use
+"Locate…" beside it to say where it is now. "Remove" takes a folder out of the
 library without touching its files. Its pictures keep their tags, and have them
 again if you add it back.
 
@@ -203,8 +208,8 @@ it, and copy the backup to `library.db`.
 
 ### Moving to another computer
 
-"Export library…" in the "Folders" menu writes one of two things into a place
-you choose:
+"Export library…", under Import and export in the settings, writes one of two
+things into a place you choose:
 
 - **Tags only:** one SQLite file with your tags, aliases, implied tags, ratings,
   stars, favorites and saved searches. You copy the pictures yourself.
@@ -212,10 +217,10 @@ you choose:
   move on a drive. Names that another system would not take, such as ones with
   `:` or `?` on Windows, are changed in the copy.
 
-On the other computer, choose "Import library…" and pick the `.db` file. For an
-export with pictures that is all, and the pictures stay in the exported folder,
-so copy it to its lasting place first. For tags only, say where each of your old
-folders is now.
+On the other computer, choose "Import library…" there and pick the `.db` file.
+For an export with pictures that is all, and the pictures stay in the exported
+folder, so copy it to its lasting place first. For tags only, say where each of
+your old folders is now.
 
 Files are matched by their place in their folder, and then checked by their
 contents in the background, so a moved or renamed file is found too. A picture
@@ -232,22 +237,23 @@ version of the app is upgraded, and one from a newer version is refused.
 
 Downloaders can save a picture's tags in a text file beside it. When the app
 finds `picture.jpg.txt`, or else `picture.txt`, with tags the library does not
-have, it says how many and offers to import them. "Import from text files…" in
-the "Text files" menu looks again, also after "No thanks". Imported tags are marked as
-such, and never undo what you did by hand.
+have, it says how many and offers to import them. "Import from text files…",
+under Import and export in the settings, looks again, also after "No thanks".
+Imported tags are marked as such, and never undo what you did by hand.
 
 A file holds one tag to a line, or several with commas between them, and spaces
 in a tag become `_`. `artist:`, `character:`, `series:` (or `copyright:`) and
 `meta:` say what sort of tag it is, and `rating:g`, `s`, `q` or `e` gives the
 rating.
 
-"Export all to text files…" in the "Text files" menu, and "Export tags to text
-files…" in the [menu on a picture](#the-menu-on-a-picture) for the selected ones,
-write such files into a folder you choose, and never write over a file that is
-already there. They are laid out
-as your pictures are, so choosing the pictures' own folder puts each one beside
-its picture. Pictures from several added folders each get a folder of their own
-inside the one you chose. Pictures without tags or a rating get no file.
+"Export all…", under Import and export in the settings, and "Export tags to
+text files…" in the [menu on a picture](#the-menu-on-a-picture) for the
+selected ones, write such files into a folder you choose, and never write over
+a file that is already there. The settings close for both text file buttons, so
+that how it went can be seen. The files are laid out as your pictures are, so
+choosing the pictures' own folder puts each one beside its picture. Pictures
+from several added folders each get a folder of their own inside the one you
+chose. Pictures without tags or a rating get no file.
 
 ## Search
 

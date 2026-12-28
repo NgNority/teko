@@ -24,7 +24,7 @@ use crate::search_bar::{Change, SearchBar};
 use crate::searcher::Results;
 use crate::selection::Selection;
 use crate::settings::Settings;
-use crate::settings_window::SettingsWindow;
+use crate::settings_window::{Asked, LibraryView, SettingsWindow};
 use crate::sidebar::{Manage, Sidebar};
 use crate::stats::{Clock, Timing};
 use crate::tag_files::TagFiles;
@@ -266,6 +266,54 @@ impl BooruManager {
         {
             eprintln!("could not save {}: {error}", file.display());
         }
+    }
+
+    /// Draws the settings window, and does what is asked for in it. Returns
+    /// whether a changed setting is to be put to use.
+    fn settings_window(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        may_open: bool,
+    ) -> bool {
+        let folders = self.folders.as_ref();
+        let tag_files = self.tag_files.as_ref();
+        let library = LibraryView {
+            folders: folders.map(Folders::list).unwrap_or_default(),
+            failed: folders.and_then(Folders::failed),
+            activity: folders.and_then(Folders::activity),
+            notices: folders.map(Folders::unread_notices).unwrap_or_default(),
+            can_choose: folders.is_some_and(Folders::can_choose),
+            can_transfer: folders.is_some_and(Folders::can_transfer),
+            can_read_text: tag_files.is_some_and(TagFiles::can_import),
+            can_write_text: tag_files.is_some_and(TagFiles::free),
+        };
+        let shown = self
+            .settings_window
+            .show(ctx, &mut self.settings, &library, may_open);
+        if let Some(asked) = shown.asked {
+            self.asked_of_library(ctx, frame, asked);
+        }
+        shown.changed
+    }
+
+    /// Does what was asked for in the settings window.
+    fn asked_of_library(&mut self, ctx: &egui::Context, frame: &eframe::Frame, asked: Asked) {
+        let (Some(folders), Some(tag_files)) = (&mut self.folders, &mut self.tag_files) else {
+            return;
+        };
+        match asked {
+            Asked::AddFolder => folders.add(frame, ctx),
+            Asked::CheckForChanges => folders.rescan(),
+            Asked::Locate(folder) => folders.locate(folder, frame, ctx),
+            Asked::Remove(folder) => folders.remove(folder),
+            Asked::Dismiss(notice) => folders.dismiss(notice),
+            Asked::ExportLibrary => folders.library_transfer().export(),
+            Asked::ImportLibrary => folders.library_transfer().import(ctx),
+            Asked::ImportTextFiles => tag_files.import_asked(ctx),
+            Asked::ExportTextFiles => tag_files.export_all(frame, ctx),
+        }
+        ctx.request_repaint();
     }
 
     /// Past searches and the common tags, beside the grid.
@@ -529,14 +577,14 @@ impl eframe::App for BooruManager {
         let path = path.display();
 
         // The settings window comes first: while it is open, no keys are anyone
-        // else's. It does not open over another window, or in the benchmark.
+        // else's. It does not open over another window, or in the benchmark,
+        // and steps aside while an export or import started from it has its
+        // own.
         let exporting = self.folders.as_ref().is_some_and(Folders::covered);
         let may_open = !exporting && self.bench.is_none();
         // Applied after the bar, which borrows what this needs.
         let managing = self.tagging.as_ref().is_some_and(Panel::managing);
-        let mut chosen =
-            self.settings_window
-                .show(ui.ctx(), &mut self.settings, may_open && !managing);
+        let mut chosen = !exporting && self.settings_window(ui.ctx(), frame, may_open && !managing);
         // So does the window for managing tags.
         self.manage(ui.ctx());
         // The keys for tags come first of the rest, and none are anyone else's
@@ -603,13 +651,6 @@ impl eframe::App for BooruManager {
                         if let Some(viewer) = &mut self.viewer {
                             close |= viewer.bar(ui);
                             return;
-                        }
-                        if let Some(folders) = &mut self.folders {
-                            folders.menu(ui, frame);
-                            if let Some(tag_files) = &mut self.tag_files {
-                                tag_files.menu(ui, frame);
-                            }
-                            ui.separator();
                         }
                         // The benchmark keeps the size it started with.
                         let slider =

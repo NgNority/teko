@@ -90,29 +90,25 @@ impl Transfer {
         self.imports
     }
 
-    /// The buttons that open the windows.
-    pub fn menu(&mut self, ui: &mut egui::Ui) {
-        let idle = matches!(self.state, State::Closed | State::Done(..));
-        if ui
-            .add_enabled(idle, egui::Button::new("Export library…"))
-            .on_hover_text("Saves your tags, to take to another computer.")
-            .clicked()
-        {
-            self.state = State::Export(What::Tags);
-        }
-        if ui
-            .add_enabled(idle, egui::Button::new("Import library…"))
-            .on_hover_text("Adds what was exported on another computer.")
-            .clicked()
-        {
-            let dialog = rfd::AsyncFileDialog::new()
-                .set_title("The exported library")
-                .add_filter("booru-manager library", &["db"]);
-            let chosen = dialog.pick_file();
-            self.state = State::ChoosingFile(waiting(ui.ctx(), move || {
-                pollster::block_on(chosen).map(|file| file.path().to_owned())
-            }));
-        }
+    /// Whether an export or import can be started.
+    pub fn free(&self) -> bool {
+        matches!(self.state, State::Closed | State::Done(..))
+    }
+
+    /// Opens the window that asks what to export.
+    pub fn export(&mut self) {
+        self.state = State::Export(What::Tags);
+    }
+
+    /// Asks for the exported library to import.
+    pub fn import(&mut self, ctx: &egui::Context) {
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("The exported library")
+            .add_filter("booru-manager library", &["db"]);
+        let chosen = dialog.pick_file();
+        self.state = State::ChoosingFile(waiting(ctx, move || {
+            pollster::block_on(chosen).map(|file| file.path().to_owned())
+        }));
     }
 
     /// Call once a frame.

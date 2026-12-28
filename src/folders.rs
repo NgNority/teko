@@ -1,5 +1,5 @@
-//! The controls for the folders in the library: adding, finding and removing
-//! them, and what the thread that looks after them has to say.
+//! The folders in the library: adding, finding and removing them, and what the
+//! thread that looks after them has to say.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use eframe::egui;
 
+use crate::dialog;
 use crate::indexer::{Activity, FolderStatus, Indexer, Listing, Status};
 use crate::library::FolderId;
 use crate::searcher::Changes;
@@ -17,8 +18,6 @@ use crate::transfer::Transfer;
 /// How soon after the library thread has news the window is redrawn. Progress
 /// comes often, and is not worth a frame each time.
 const NEWS: Duration = Duration::from_millis(100);
-/// The most that is shown of the folders menu before it scrolls.
-const MENU_HEIGHT: f32 = 400.0;
 
 /// What a folder is being chosen for.
 #[derive(Clone, Copy)]
@@ -136,70 +135,55 @@ impl Folders {
         self.transfer.is_open()
     }
 
-    /// The button in the top bar and its menu.
-    pub fn menu(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
-        if self.failed().is_some() {
-            return;
-        }
-        ui.menu_button("Folders", |ui| {
-            ui.set_min_width(260.0);
-            self.add_button(ui, frame);
-            if ui
-                .button("Check for changes")
-                .on_hover_text("Looks for new, changed, moved and removed files.")
-                .clicked()
-            {
-                self.indexer.rescan();
-            }
-            ui.separator();
-            self.transfer.menu(ui);
-            let folders = Arc::clone(&self.status.folders);
-            egui::ScrollArea::vertical()
-                .max_height(MENU_HEIGHT)
-                .show(ui, |ui| {
-                    for folder in folders.iter() {
-                        ui.separator();
-                        self.folder(ui, frame, folder);
-                    }
-                });
-        });
+    /// The folders, in the order they were added.
+    pub fn list(&self) -> &[FolderStatus] {
+        &self.status.folders
     }
 
-    fn folder(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, folder: &FolderStatus) {
-        let path = folder.path.display().to_string();
-        ui.add(egui::Label::new(&path).truncate())
-            .on_hover_text(path);
-        if folder.found {
-            let mut text = match folder.files {
-                1 => "1 file".to_owned(),
-                count => format!("{count} files"),
-            };
-            if folder.missing > 0 {
-                text = format!("{text}, {} missing", folder.missing);
-            }
-            ui.weak(text)
-                .on_hover_text("Missing files keep their tags, and get them back if they return.");
-        } else {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                "Not found, or cannot be read. Its tags are kept.",
-            );
+    /// Whether a folder can be chosen: the system's dialog is not open.
+    pub fn can_choose(&self) -> bool {
+        self.choosing.is_none()
+    }
+
+    /// Asks for folders to add.
+    pub fn add(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
+        self.choose(Choose::Add, frame, ctx);
+    }
+
+    /// Asks where `folder` is now.
+    pub fn locate(&mut self, folder: FolderId, frame: &eframe::Frame, ctx: &egui::Context) {
+        self.choose(Choose::Locate(folder), frame, ctx);
+    }
+
+    /// Looks for new, changed, moved and removed files.
+    pub fn rescan(&self) {
+        self.indexer.rescan();
+    }
+
+    /// Takes `folder` out of the library. Its files are not touched.
+    pub fn remove(&self, folder: FolderId) {
+        self.indexer.remove(folder);
+    }
+
+    /// What could not be done, and is not yet dismissed.
+    pub fn unread_notices(&self) -> &[String] {
+        &self.notices
+    }
+
+    pub fn dismiss(&mut self, notice: usize) {
+        if notice < self.notices.len() {
+            self.notices.remove(notice);
         }
-        ui.horizontal(|ui| {
-            let locate = ui
-                .add_enabled(self.choosing.is_none(), egui::Button::new("Locate…"))
-                .on_hover_text("Choose where this folder is now, if it moved.");
-            if locate.clicked() {
-                self.choose(Choose::Locate(folder.id), frame, ui.ctx());
-            }
-            if ui
-                .button("Remove")
-                .on_hover_text("Takes it out of the library. Its files are not touched.")
-                .clicked()
-            {
-                self.indexer.remove(folder.id);
-            }
-        });
+    }
+
+    /// Whether the library can be exported or imported now.
+    pub fn can_transfer(&self) -> bool {
+        self.transfer.free()
+    }
+
+    /// Exporting and importing the library.
+    pub fn library_transfer(&mut self) -> &mut Transfer {
+        &mut self.transfer
     }
 
     /// Fills the window when there are no files to show.
@@ -215,13 +199,22 @@ impl Folders {
             ui.add_space(ui.available_height() / 2.0 - 30.0);
             ui.label(text);
             ui.add_space(8.0);
-            self.add_button(ui, frame);
+            let add = egui::Button::new("Add folder…");
+            if ui.add_enabled(self.can_choose(), add).clicked() {
+                self.add(frame, ui.ctx());
+            }
         });
     }
 
-    /// The windows for exporting and importing, when one is open.
+    /// The windows for exporting and importing, when one is open. No key is
+    /// left for anything behind them.
     pub fn transfer(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let was_open = self.covered();
         self.transfer.show(ctx, frame, &self.indexer, &self.status);
+        // Not the one that closed it either.
+        if was_open || self.covered() {
+            dialog::swallow_keys(ctx);
+        }
     }
 
     /// Shows what could not be done, until it is dismissed.
@@ -240,16 +233,9 @@ impl Folders {
                 });
             }
             if let Some(number) = dismissed {
-                self.notices.remove(number);
+                self.dismiss(number);
             }
         });
-    }
-
-    fn add_button(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
-        let add = ui.add_enabled(self.choosing.is_none(), egui::Button::new("Add folder…"));
-        if add.clicked() {
-            self.choose(Choose::Add, frame, ui.ctx());
-        }
     }
 
     /// Opens the system's dialog for folders, without stopping the window.

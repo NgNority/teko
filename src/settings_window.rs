@@ -1,5 +1,6 @@
 //! The window with the app's settings, over the dimmed grid. Each change is in
-//! use at once.
+//! use at once. The library's folders, and importing and exporting, are here
+//! too.
 
 use eframe::egui::{
     self, Align, Key, Layout, Modifiers, Rect, RichText, Slider, Ui, UiBuilder, pos2, vec2,
@@ -9,11 +10,15 @@ use crate::dialog::{self, Dialog, heading};
 use crate::preview::FPS;
 use crate::settings::{MOVING, Settings};
 
+mod library;
+
+pub use library::{Asked, LibraryView};
+
 /// The size of the window, where the app's window has room for it.
 const SIZE: egui::Vec2 = vec2(760.0, 500.0);
 /// The width of the list of sections, and in a narrow window.
 const SECTIONS: f32 = 170.0;
-const NARROW_SECTIONS: f32 = 130.0;
+const NARROW_SECTIONS: f32 = 146.0;
 /// The space around what a section shows.
 const MARGIN: egui::Vec2 = vec2(22.0, 16.0);
 /// The width of a slider and the number beside it, and of a switch.
@@ -27,16 +32,28 @@ const TWO_COLUMNS: f32 = 440.0;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Section {
     #[default]
+    Library,
     General,
     Viewport,
+    ImportExport,
     Shortcuts,
 }
 
-const SECTION_NAMES: [(Section, &str); 3] = [
+const SECTION_NAMES: [(Section, &str); 5] = [
+    (Section::Library, "Library"),
     (Section::General, "General"),
     (Section::Viewport, "Viewport"),
+    (Section::ImportExport, "Import and export"),
     (Section::Shortcuts, "Shortcuts"),
 ];
+
+/// What came of a frame of the window.
+#[derive(Default)]
+pub struct Shown {
+    /// The settings are to be put to use and kept.
+    pub changed: bool,
+    pub asked: Option<Asked>,
+}
 
 #[derive(Default)]
 pub struct SettingsWindow {
@@ -57,26 +74,32 @@ impl SettingsWindow {
 
     /// Opens the window at Cmd or Ctrl+`,` if `may_open`, and draws it while it
     /// is open. No key or typed text is left for anything behind it, so call
-    /// this before anything else reads them. Returns whether to put `settings`
-    /// to use and keep them.
-    pub fn show(&mut self, ctx: &egui::Context, settings: &mut Settings, may_open: bool) -> bool {
+    /// this before anything else reads them. What is asked for of the library
+    /// is for the caller to do.
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        settings: &mut Settings,
+        library: &LibraryView<'_>,
+        may_open: bool,
+    ) -> Shown {
         let asked =
             may_open && ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Comma));
         if asked && !self.open {
             self.open(ctx);
         }
         if !self.open {
-            return false;
+            return Shown::default();
         }
 
-        let mut changed = false;
+        let mut shown = Shown::default();
         let window = Dialog {
             id: "settings",
             title: "Settings",
             close: "Close settings (Esc)",
             size: SIZE,
         };
-        let close = window.show(
+        let mut close = window.show(
             ctx,
             |_| {},
             |ui, body| {
@@ -106,11 +129,17 @@ impl SettingsWindow {
                                 ))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    changed = self.contents(ui, settings);
+                                    shown = self.contents(ui, settings, library);
                                 });
                         });
                 });
             },
+        );
+        // How these go is said over the grid, so the window gets out of the
+        // way.
+        close |= matches!(
+            shown.asked,
+            Some(Asked::ImportTextFiles | Asked::ExportTextFiles)
         );
         if close {
             self.open = false;
@@ -118,7 +147,8 @@ impl SettingsWindow {
         }
         dialog::swallow_keys(ctx);
         // Also on closing, in case a slider was still held.
-        changed || close
+        shown.changed |= close;
+        shown
     }
 
     /// The list of sections at the left.
@@ -135,23 +165,23 @@ impl SettingsWindow {
         });
     }
 
-    /// What the chosen section shows. Returns whether a setting is ready to be
-    /// put to use.
-    fn contents(&self, ui: &mut Ui, settings: &mut Settings) -> bool {
+    /// What the chosen section shows.
+    fn contents(&self, ui: &mut Ui, settings: &mut Settings, library: &LibraryView<'_>) -> Shown {
         let name = SECTION_NAMES
             .iter()
             .find(|(section, _)| *section == self.section)
             .map_or("", |(_, name)| name);
         heading(ui, name);
         ui.add_space(6.0);
+        let mut shown = Shown::default();
         match self.section {
-            Section::General => general(ui, settings),
-            Section::Viewport => viewport(ui, settings),
-            Section::Shortcuts => {
-                shortcuts(ui);
-                false
-            }
+            Section::Library => shown.asked = library::folders(ui, library),
+            Section::General => shown.changed = general(ui, settings),
+            Section::Viewport => shown.changed = viewport(ui, settings),
+            Section::ImportExport => shown.asked = library::import_export(ui, library),
+            Section::Shortcuts => shortcuts(ui),
         }
+        shown
     }
 }
 
@@ -225,26 +255,43 @@ fn chosen(response: &egui::Response) -> bool {
 }
 
 /// A setting: its name and what it does, with its control beside them.
-fn row(
+fn row<R>(
     ui: &mut Ui,
     name: &str,
     explanation: &str,
     control_width: f32,
-    control: impl FnOnce(&mut Ui) -> bool,
-) -> bool {
-    let words = |ui: &mut Ui| {
-        ui.spacing_mut().item_spacing.y = 3.0;
-        let strong = ui.visuals().strong_text_color();
-        ui.label(RichText::new(name).color(strong));
-        ui.add(egui::Label::new(RichText::new(explanation).size(12.0)).wrap());
-    };
+    control: impl FnOnce(&mut Ui) -> R,
+) -> R {
     ui.add_space(8.0);
-    let beside = ui.available_width() - control_width - 16.0;
-    let changed = if beside >= WORDS {
+    let name_and_explanation = |ui: &mut Ui| words(ui, name, explanation);
+    let inner = beside(ui, control_width, WORDS, name_and_explanation, control);
+    ui.add_space(8.0);
+    inner
+}
+
+/// A name, with what it does under it.
+fn words(ui: &mut Ui, name: &str, explanation: &str) {
+    ui.spacing_mut().item_spacing.y = 3.0;
+    let strong = ui.visuals().strong_text_color();
+    ui.label(RichText::new(name).color(strong));
+    ui.add(egui::Label::new(RichText::new(explanation).size(12.0)).wrap());
+}
+
+/// `words` with `control` at their right, or under them where that would leave
+/// them less than `least`.
+fn beside<R>(
+    ui: &mut Ui,
+    control_width: f32,
+    least: f32,
+    words: impl FnOnce(&mut Ui),
+    control: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let width = ui.available_width() - control_width - 16.0;
+    if width >= least {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
             ui.vertical(|ui| {
-                ui.set_width(beside);
+                ui.set_width(width);
                 words(ui);
             });
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -255,9 +302,7 @@ fn row(
         ui.vertical(words);
         ui.add_space(4.0);
         ui.horizontal(control).inner
-    };
-    ui.add_space(8.0);
-    changed
+    }
 }
 
 /// The app's keys, in groups.
