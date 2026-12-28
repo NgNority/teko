@@ -225,6 +225,69 @@ pub const MIGRATIONS: &[&str] = &[
     ) WITHOUT ROWID;
     CREATE INDEX deleted_taggings_by_picture ON deleted_taggings (picture_id);
     ",
+    // 8
+    // What merged tags were, to list the merges and take them back. See
+    // `merged.rs`.
+    "
+    CREATE TABLE merge_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        -- The numbers of the tag that was merged, and of the one that was
+        -- kept.
+        tag_id INTEGER NOT NULL,
+        into_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL
+            CHECK (category IN ('general', 'character', 'series', 'artist', 'meta'))
+    );
+    CREATE INDEX merge_records_by_name ON merge_records (name);
+
+    CREATE TABLE merge_aliases (
+        record_id INTEGER NOT NULL REFERENCES merge_records ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        PRIMARY KEY (record_id, name)
+    ) WITHOUT ROWID;
+    CREATE INDEX merge_aliases_by_name ON merge_aliases (name);
+
+    CREATE TABLE merge_implications (
+        record_id INTEGER NOT NULL REFERENCES merge_records ON DELETE CASCADE,
+        -- The other end: its number, if that is known here, and its name.
+        other_id INTEGER,
+        other TEXT NOT NULL,
+        -- Whether the merged tag implied the other.
+        implies INTEGER NOT NULL CHECK (implies IN (0, 1)),
+        -- Whether the kept tag got it from this merge.
+        moved INTEGER NOT NULL CHECK (moved IN (0, 1)),
+        PRIMARY KEY (record_id, other, implies)
+    ) WITHOUT ROWID;
+
+    CREATE TABLE merge_taggings (
+        record_id INTEGER NOT NULL REFERENCES merge_records ON DELETE CASCADE,
+        picture_id INTEGER NOT NULL REFERENCES pictures ON DELETE CASCADE,
+        -- What the picture recorded about the merged tag.
+        source TEXT NOT NULL,
+        confidence REAL NOT NULL CHECK (confidence BETWEEN 0 AND 1),
+        removed INTEGER NOT NULL CHECK (removed IN (0, 1)),
+        unsure INTEGER NOT NULL CHECK (unsure IN (0, 1)),
+        -- What it recorded about the kept tag before. All NULL if nothing.
+        kept_source TEXT,
+        kept_confidence REAL,
+        kept_removed INTEGER,
+        kept_unsure INTEGER,
+        PRIMARY KEY (record_id, picture_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX merge_taggings_by_picture ON merge_taggings (picture_id);
+
+    -- The aliases there were before merges were recorded. Some are merged
+    -- tags, and which cannot be told.
+    CREATE TABLE merged_before (
+        name TEXT PRIMARY KEY
+    ) WITHOUT ROWID;
+    INSERT INTO merged_before (name) SELECT name FROM aliases;
+
+    -- What a score had to reach when tags were last chosen, in the steps that
+    -- scores are kept in. NULL until that is noted.
+    ALTER TABLE tagger_words ADD COLUMN needed INTEGER;
+    ",
 ];
 
 /// How many migrations the database has had: 0 for a new one. Refuses a file

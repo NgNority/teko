@@ -238,6 +238,7 @@ impl Edit<'_> {
                         let number = self.word(tagger_id, key.0, key.1)?;
                         numbers.insert(key, number);
                         let word = Word::new(key.0.to_owned(), key.1, &needed);
+                        self.note_threshold(number, word.needed)?;
                         words.insert(number, word);
                         number
                     }
@@ -305,6 +306,18 @@ impl Edit<'_> {
                  AND source LIKE 'tagger:%' AND NOT removed",
                 [picture],
             )?;
+            // And taking back a merge does not either.
+            self.run(
+                "DELETE FROM merge_taggings WHERE picture_id = ?1 \
+                 AND source LIKE 'tagger:%' AND NOT removed",
+                [picture],
+            )?;
+            self.run(
+                "UPDATE merge_taggings SET kept_source = NULL, kept_confidence = NULL, \
+                     kept_removed = NULL, kept_unsure = NULL \
+                 WHERE picture_id = ?1 AND kept_source LIKE 'tagger:%' AND NOT kept_removed",
+                [picture],
+            )?;
             self.unrate(picture)?;
             self.run("DELETE FROM tagger_scores WHERE picture_id = ?1", [picture])?;
             self.run("DELETE FROM autotags WHERE picture_id = ?1", [picture])?;
@@ -368,10 +381,44 @@ impl Edit<'_> {
              WHERE tagger_id = ?1 AND id > ?2 ORDER BY id",
         )?;
         let mut rows = statement.query([tagger, *newest])?;
+        let mut read = Vec::new();
         while let Some(row) = rows.next()? {
             *newest = row.get(0)?;
-            words.insert(*newest, Word::new(row.get(1)?, row.get(2)?, needed));
+            let word = Word::new(row.get(1)?, row.get(2)?, needed);
+            read.push((*newest, word.needed));
+            words.insert(*newest, word);
         }
+        drop(rows);
+        for (number, needed) in read {
+            self.note_threshold(number, needed)?;
+        }
+        Ok(())
+    }
+
+    /// Notes what a score of each word of the tagger called `tagger` has to
+    /// reach, so that what it found can still be told when a merge is taken
+    /// back.
+    pub fn note_thresholds(
+        &self,
+        tagger: &str,
+        needed: impl Fn(&str, Category) -> f32,
+    ) -> Result<()> {
+        let found: Option<i64> = self
+            .connection()
+            .prepare_cached("SELECT id FROM taggers WHERE name = ?1")?
+            .query_row([tagger], |row| row.get(0))
+            .optional()?;
+        if let Some(tagger) = found {
+            self.read_words(tagger, &mut 0, &needed, &mut HashMap::new())?;
+        }
+        Ok(())
+    }
+
+    fn note_threshold(&self, word: i64, needed: i32) -> Result<()> {
+        self.run(
+            "UPDATE tagger_words SET needed = ?2 WHERE id = ?1 AND needed IS NOT ?2",
+            params![word, needed],
+        )?;
         Ok(())
     }
 

@@ -508,6 +508,32 @@ fn an_interrupted_write_leaves_the_library_usable() {
 }
 
 #[test]
+fn aliases_from_before_merges_were_recorded_are_noted_on_upgrade() {
+    let dir = TempDir::new("library-merged-before");
+    let file = dir.path().join("library.db");
+    let library = Library::open_with(&file, &MIGRATIONS[..7]).unwrap();
+    library
+        .db
+        .execute_batch(
+            "INSERT INTO tags (id, name, category) VALUES (1, 'rabbit_ears', 'general');
+             INSERT INTO aliases (name, tag_id) VALUES ('bunny_ears', 1);",
+        )
+        .unwrap();
+    drop(library);
+    let mut library = Library::open(&file).unwrap();
+    library
+        .edit(|edit| edit.add_alias("usagimimi", TagId(1)))
+        .unwrap();
+    let listed = library.merged_names().unwrap();
+    let listed: Vec<_> = listed
+        .iter()
+        .map(|name| (name.name.as_str(), name.was_on))
+        .collect();
+    // Not the one added since.
+    assert_eq!(listed, [("bunny_ears", None)]);
+}
+
+#[test]
 fn a_deleted_tags_number_is_not_used_again_also_after_an_upgrade() {
     let dir = TempDir::new("library-numbers");
     let file = dir.path().join("library.db");

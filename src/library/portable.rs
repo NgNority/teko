@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use rusqlite::{Connection, ErrorCode, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
 use super::automatic::{Kept, pack, unpack};
 use super::path::to_value;
@@ -246,6 +246,7 @@ impl Edit<'_> {
         }
 
         self.merge_deleted()?;
+        self.merge_merges()?;
 
         db.execute_batch("DROP TABLE temp.tag_map; DROP TABLE temp.settled")?;
         let theirs = db
@@ -312,6 +313,105 @@ impl Edit<'_> {
         Ok(())
     }
 
+    /// What the other library kept of its merged tags, for the names that are
+    /// aliases of the same tag here and that this library has no record of.
+    /// Needs `temp.tag_map` and `temp.settled`.
+    fn merge_merges(&self) -> Result<()> {
+        let db = self.connection();
+        // Names that lead to the same tag in both.
+        const SAME: &str = "SELECT a.name FROM incoming.aliases AS a \
+             JOIN temp.tag_map ON tag_map.theirs = a.tag_id \
+             JOIN main.aliases AS mine ON mine.name = a.name AND mine.tag_id = tag_map.ours";
+        db.execute(
+            &format!(
+                "INSERT INTO main.merged_before (name) \
+                 SELECT name FROM incoming.merged_before WHERE name IN ({SAME}) \
+                 ON CONFLICT (name) DO NOTHING"
+            ),
+            [],
+        )?;
+        // In their order, which says which merge came after which.
+        let records: Vec<i64> = db
+            .prepare(&format!(
+                "SELECT id FROM incoming.merge_records AS d WHERE d.name IN ({SAME}) \
+                     AND NOT EXISTS (SELECT 1 FROM main.merge_records AS r WHERE r.name = d.name) \
+                 ORDER BY id"
+            ))?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut numbers = HashMap::new();
+        for theirs in records {
+            let (merged, into): (i64, i64) = db.query_row(
+                "SELECT tag_id, into_id FROM incoming.merge_records WHERE id = ?1",
+                [theirs],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let merged = self.number_here(merged, &mut numbers)?;
+            let into = self.number_here(into, &mut numbers)?;
+            self.run(
+                "INSERT INTO main.merge_records (tag_id, into_id, name, category) \
+                 SELECT ?2, ?3, name, category FROM incoming.merge_records WHERE id = ?1",
+                params![theirs, merged, into],
+            )?;
+            let ours = db.last_insert_rowid();
+            self.run(
+                "INSERT INTO main.merge_aliases (record_id, name) \
+                 SELECT ?2, name FROM incoming.merge_aliases WHERE record_id = ?1",
+                params![theirs, ours],
+            )?;
+            self.run(
+                "INSERT INTO main.merge_implications (record_id, other, implies, moved) \
+                 SELECT ?2, other, implies, moved FROM incoming.merge_implications \
+                 WHERE record_id = ?1",
+                params![theirs, ours],
+            )?;
+            // As for the tags of pictures whose automatic ones stay as they are.
+            self.run(
+                "INSERT INTO main.merge_taggings \
+                     (record_id, picture_id, source, confidence, removed, unsure, \
+                      kept_source, kept_confidence, kept_removed, kept_unsure) \
+                 SELECT ?2, mine.id, t.source, t.confidence, t.removed, t.unsure, \
+                        t.kept_source, t.kept_confidence, t.kept_removed, t.kept_unsure \
+                 FROM incoming.merge_taggings AS t \
+                 JOIN incoming.pictures AS theirs ON theirs.id = t.picture_id \
+                 JOIN main.pictures AS mine ON mine.hash = theirs.hash \
+                 WHERE t.record_id = ?1 AND NOT (t.source LIKE 'tagger:%' AND NOT t.removed \
+                     AND mine.hash IN (SELECT hash FROM temp.settled))",
+                params![theirs, ours],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The number that stands here for the tag numbered `theirs` in a record of
+    /// a merge. One that was merged away there gets a number no tag has had or
+    /// will have, so that the records still say which merge built on which.
+    fn number_here(&self, theirs: i64, numbers: &mut HashMap<i64, i64>) -> Result<i64> {
+        if let Some(&ours) = numbers.get(&theirs) {
+            return Ok(ours);
+        }
+        let db = self.connection();
+        let mapped = db
+            .prepare_cached("SELECT ours FROM temp.tag_map WHERE theirs = ?1")?
+            .query_row([theirs], |row| row.get(0))
+            .optional()?;
+        let ours = match mapped {
+            Some(ours) => ours,
+            None => {
+                // No tag can be called this, and numbers are not used again.
+                self.run(
+                    "INSERT INTO main.tags (name, category) VALUES ('-', 'general')",
+                    [],
+                )?;
+                let ours = db.last_insert_rowid();
+                self.run("DELETE FROM main.tags WHERE id = ?1", [ours])?;
+                ours
+            }
+        };
+        numbers.insert(theirs, ours);
+        Ok(ours)
+    }
+
     /// Whether, in the other library, a hand or an import put the tag on a
     /// picture, or it has an alias or an implication.
     fn used_by_someone(&self, theirs: TagId) -> Result<bool> {
@@ -375,8 +475,8 @@ impl Edit<'_> {
             "INSERT INTO main.taggers (name)
                  SELECT name FROM incoming.taggers WHERE true
                  ON CONFLICT (name) DO NOTHING;
-             INSERT INTO main.tagger_words (tagger_id, name, category)
-                 SELECT ours.id, w.name, w.category FROM incoming.tagger_words AS w
+             INSERT INTO main.tagger_words (tagger_id, name, category, needed)
+                 SELECT ours.id, w.name, w.category, w.needed FROM incoming.tagger_words AS w
                  JOIN incoming.taggers AS t ON t.id = w.tagger_id
                  JOIN main.taggers AS ours ON ours.name = t.name
                  WHERE true

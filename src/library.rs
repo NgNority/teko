@@ -19,6 +19,7 @@ mod automatic;
 mod backup;
 mod deleted;
 mod edit;
+mod merged;
 mod path;
 mod portable;
 mod queue;
@@ -46,6 +47,7 @@ pub use automatic::{
 };
 pub use deleted::{DeletedImplication, DeletedRecord, DeletedTag};
 pub use edit::Edit;
+pub use merged::{MergeRecord, MergedImplication, MergedName, MergedTagging, NameScores, Score};
 pub use path::RelativePath;
 pub use portable::{ExportedFile, ExportedFolder, Merged, UNVERIFIED};
 pub use read::{Records, TaggerLook, TaggingRun, Waiting};

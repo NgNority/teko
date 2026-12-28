@@ -364,6 +364,17 @@ impl<'a> Edit<'a> {
              ON CONFLICT (record_id, picture_id) DO NOTHING",
             params![from, to],
         )?;
+        // And so that taking back a merge reaches the edited file.
+        self.run(
+            "INSERT INTO merge_taggings \
+                 (record_id, picture_id, source, confidence, removed, unsure, \
+                  kept_source, kept_confidence, kept_removed, kept_unsure) \
+             SELECT record_id, ?2, source, confidence, removed, unsure, \
+                    kept_source, kept_confidence, kept_removed, kept_unsure \
+             FROM merge_taggings WHERE picture_id = ?1 \
+             ON CONFLICT (record_id, picture_id) DO NOTHING",
+            params![from, to],
+        )?;
         self.run("DELETE FROM autotags WHERE picture_id = ?1", [to])?;
         self.run("DELETE FROM tagger_scores WHERE picture_id = ?1", [to])?;
         self.run(

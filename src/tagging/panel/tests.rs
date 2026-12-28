@@ -514,3 +514,76 @@ fn a_deleted_tag_is_listed_and_restored_from_the_window() {
         app.shows("hat") && !app.shows("No tags yet.")
     });
 }
+
+#[test]
+fn tags_are_merged_from_the_merged_list_and_the_merge_removed_with_its_cross() {
+    let mut app = with_a_tag("panel-merged");
+    app.tag("cap");
+    let word = |name: &str, aliases: &[&str]| Word {
+        name: name.to_owned(),
+        category: Category::General,
+        count: 1,
+        aliases: aliases.iter().map(|&alias| alias.to_owned()).collect(),
+    };
+    // The app makes a new one after every change to the tags.
+    let vocabulary = |tags: Vec<Word>| {
+        Arc::new(Vocabulary {
+            tags,
+            ..Vocabulary::default()
+        })
+    };
+    app.vocabulary = vocabulary(vec![word("cap", &[]), word("hat", &[])]);
+    let ctx = app.ctx.clone();
+    app.panel.open_manager(&ctx, Some("hat".to_owned()));
+    app.until("opened the tag", |app| app.starts("On 1 picture."));
+    app.click(app.find("Merged tags").center());
+    app.until("listed none", |app| app.shows("No merged tags."));
+
+    let hint = "Add tags to merge ...";
+    app.click(app.find(hint).center());
+    app.run(vec![Event::Text("cap".to_owned())]);
+    app.run(vec![key(Key::Enter)]);
+    // Only an empty box says what goes in it.
+    app.until("put it in the box", |app| {
+        app.shows("cap") && !app.shows(hint)
+    });
+    app.click(app.find("The tag to keep").center());
+    app.run(vec![Event::Text("hat".to_owned())]);
+    app.run(Vec::new());
+    app.click(app.find("Merge…").center());
+    app.until("asked first", |app| app.shows("Merge cap into hat?"));
+    app.click(app.find("Merge").center());
+    app.until("merged them", |app| {
+        app.shows("Merged cap into hat (1 picture)")
+    });
+    app.vocabulary = vocabulary(vec![word("hat", &["cap"])]);
+    app.until("listed it", |app| app.shows("was on 1 picture"));
+    // The box is empty again.
+    assert!(app.shows(hint));
+    assert!(!app.shows("Add more"));
+
+    // The cross is at the end of the line.
+    let cross = |app: &App| pos2(CROSS.x - 9.0, app.find("cap").center().y);
+    app.click(cross(&app));
+    app.until("asked first", |app| {
+        app.shows("Remove the merge of cap into hat?")
+    });
+    app.run(vec![key(Key::Escape)]);
+    app.until("took the question back", |app| {
+        !app.shows("Remove the merge of cap into hat?")
+    });
+    assert!(app.panel.managing());
+
+    app.click(cross(&app));
+    app.until("asked again", |app| app.shows("Remove merge"));
+    app.click(app.find("Remove merge").center());
+    app.until("removed it", |app| {
+        app.shows("Removed the merge of cap into hat (1 picture)")
+    });
+    app.vocabulary = vocabulary(vec![word("cap", &[]), word("hat", &[])]);
+    app.until("listed none", |app| app.shows("No merged tags."));
+    let library = Library::open(&app._dir.path().join("library.db")).unwrap();
+    let names = library.tags().unwrap();
+    let names: Vec<_> = names.iter().map(|tag| tag.name.as_str()).collect();
+    assert_eq!(names, ["cap", "hat"]);
+}

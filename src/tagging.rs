@@ -8,6 +8,8 @@
 mod change;
 mod deleted_list;
 mod manager;
+mod merged;
+mod merged_list;
 mod panel;
 mod rules;
 #[cfg(test)]

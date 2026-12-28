@@ -8,10 +8,11 @@ use std::thread;
 
 use eframe::egui;
 
-use crate::library::{DeletedTag, Library, PictureId, Records, Result, TagId};
+use crate::library::{DeletedTag, Library, MergedName, PictureId, Records, Result, TagId};
 use crate::number::grouped;
 
 use super::change::{self, Change, History, Summary, Written};
+use super::merged::{self, Preview};
 use super::rules::{self, Details, Look, TagChange};
 
 /// Some of the files in the grid.
@@ -42,6 +43,10 @@ pub enum Request {
     Look(u64, Look),
     /// List the deleted tags, now and after every change from now on.
     ListDeleted,
+    /// List the merged tags, likewise.
+    ListMerged,
+    /// Say what removing the merge of this name would do.
+    PreviewRemoval(String),
     Undo,
     Redo,
     /// Find the next file without tags after `from`.
@@ -75,6 +80,10 @@ pub struct News {
     pub tag: Option<(u64, Option<Arc<Details>>)>,
     /// The deleted tags, as of the latest reading.
     pub deleted: Option<Arc<Vec<DeletedTag>>>,
+    /// The merged tags, as of the latest reading.
+    pub merged: Option<Arc<Vec<MergedName>>>,
+    /// The answer to a [`Request::PreviewRemoval`].
+    pub preview: Option<Preview>,
     /// The tag that a [`Request::Manage`] left to be shown.
     pub show: Option<TagId>,
     /// What could not be done.
@@ -134,12 +143,14 @@ fn run(file: &std::path::Path, requests: Receiver<Request>, news: &Mutex<News>, 
     let mut shown: Option<(u64, Files)> = None;
     let mut looked: Option<(u64, Look)> = None;
     let mut listing = false;
+    let mut listing_merged = false;
     loop {
         // Everything waiting is done before looking at what is selected, so
         // that selections which have already gone by are not read.
         let mut look = false;
         let mut look_at_tag = false;
         let mut list = false;
+        let mut list_merged = false;
         for request in std::iter::once(first).chain(requests.try_iter()) {
             let done = match request {
                 Request::Show(number, files) => {
@@ -155,6 +166,18 @@ fn run(file: &std::path::Path, requests: Receiver<Request>, news: &Mutex<News>, 
                 Request::ListDeleted => {
                     listing = true;
                     list = true;
+                    continue;
+                }
+                Request::ListMerged => {
+                    listing_merged = true;
+                    list_merged = true;
+                    continue;
+                }
+                Request::PreviewRemoval(name) => {
+                    match merged::preview(&library, &name) {
+                        Ok(preview) => lock(news).preview = Some(preview),
+                        Err(error) => lock(news).error = Some(error.to_string()),
+                    }
                     continue;
                 }
                 Request::Manage(change) => {
@@ -198,6 +221,7 @@ fn run(file: &std::path::Path, requests: Receiver<Request>, news: &Mutex<News>, 
             look = true;
             look_at_tag = true;
             list = listing;
+            list_merged = listing_merged;
             let mut news = lock(news);
             match done {
                 Ok(written) => {
@@ -227,6 +251,12 @@ fn run(file: &std::path::Path, requests: Receiver<Request>, news: &Mutex<News>, 
         if list {
             match library.deleted_tags() {
                 Ok(deleted) => lock(news).deleted = Some(Arc::new(deleted)),
+                Err(error) => lock(news).error = Some(error.to_string()),
+            }
+        }
+        if list_merged {
+            match library.merged_names() {
+                Ok(merged) => lock(news).merged = Some(Arc::new(merged)),
                 Err(error) => lock(news).error = Some(error.to_string()),
             }
         }

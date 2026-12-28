@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::library::{
-    Category, DeletedRecord, Edit, Error, Folder, Library, Picture, PictureId, Rating, Records,
-    RelativePath, Result, Source, Tag, TagId, Tagging,
+    Category, DeletedRecord, Edit, Error, Folder, Library, MergeRecord, Picture, PictureId, Rating,
+    Records, RelativePath, Result, Source, Tag, TagId, Tagging,
 };
 
 use super::rules::{self, TagChange};
@@ -79,6 +79,18 @@ pub(super) enum Step {
         id: i64,
         before: Option<Box<DeletedRecord>>,
         after: Option<Box<DeletedRecord>>,
+    },
+    /// What is kept of a merged tag, to take the merge back by.
+    Merged {
+        id: i64,
+        before: Option<Box<MergeRecord>>,
+        after: Option<Box<MergeRecord>>,
+    },
+    /// Whether an alias is from before merges were recorded.
+    MergedBefore {
+        name: String,
+        before: bool,
+        after: bool,
     },
     Rating {
         picture: PictureId,
@@ -290,6 +302,16 @@ fn put(edit: &Edit, step: &Step, after: bool) -> Result<()> {
             before,
             after: then,
         } => edit.put_deleted_record(*id, if after { then } else { before }.as_deref()),
+        Step::Merged {
+            id,
+            before,
+            after: then,
+        } => edit.put_merge_record(*id, if after { then } else { before }.as_deref()),
+        Step::MergedBefore {
+            name,
+            before,
+            after: then,
+        } => edit.set_merged_before(name, *(if after { then } else { before })),
         Step::Implication {
             tag,
             implies,
@@ -332,7 +354,11 @@ fn written(action: &Action, message: String) -> Written {
     };
     for step in &action.steps {
         match step {
-            Step::Made(_) | Step::Deleted { .. } | Step::Record { .. } => {}
+            Step::Made(_)
+            | Step::Deleted { .. }
+            | Step::Record { .. }
+            | Step::Merged { .. }
+            | Step::MergedBefore { .. } => {}
             Step::Named { .. } | Step::Alias { .. } | Step::Implication { .. } => {
                 written.tags = true;
             }

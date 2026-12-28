@@ -216,6 +216,17 @@ hidden.
 - **Delete** takes the tag off every picture, with its aliases and implied tags.
   Automatic taggers then leave its name out.
 
+**Merged tags**, under the list, merges tags and takes merges back. Pick any
+number of tags and the one they go into, then **Merge…**; one undo takes them all
+back. Below is every merge, grouped by the tag kept, each with an × that removes
+it. Removing one gives the tag its name, category, aliases, implied tags and
+pictures again, also after the app was closed. Changes made by hand since then
+stay. Pictures tagged since the merge keep the kept tag, unless a tagger's
+stored scores show the old name. Names merged before this list existed are
+listed apart: removing one can only give the tag back to pictures a tagger gave
+that name. Removing such an alias from the tag's own page makes the app forget
+the merge.
+
 **Deleted tags**, under the list, shows what was deleted. **Restore** puts a tag
 back on the pictures that had it, with its aliases and implied tags, also after
 the app was closed. If something else uses one of those names by then, it stays

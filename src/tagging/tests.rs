@@ -292,8 +292,14 @@ fn everything(library: &Library) -> String {
         .flat_map(|tag| library.deleted_records_named(&tag.name).unwrap())
         .map(|id| (id, library.deleted_record(id).unwrap()))
         .collect();
+    let merged = library.merged_names().unwrap();
+    let merges: Vec<_> = merged
+        .iter()
+        .flat_map(|name| library.merge_records_named(&name.name).unwrap())
+        .map(|id| (id, library.merge_record(id).unwrap()))
+        .collect();
     format!(
-        "{:?} {:?} {:?} {taggings:?} {listed:?} {records:?}",
+        "{merged:?} {merges:?} {:?} {:?} {:?} {taggings:?} {listed:?} {records:?}",
         library.tags().unwrap(),
         library.aliases().unwrap(),
         library.implications().unwrap(),
@@ -994,6 +1000,15 @@ fn merge_speed() {
     timed("merge of 100,000", &mut || {
         history.manage(&mut library, &merge).unwrap();
     });
+    timed("list the merged", &mut || {
+        assert_eq!(library.merged_names().unwrap().len(), 1);
+    });
+    timed("remove the merge", &mut || {
+        history.manage(&mut library, &unmerge("a")).unwrap();
+    });
+    timed("undo that", &mut || {
+        history.undo(&mut library).unwrap();
+    });
     timed("undo", &mut || {
         history.undo(&mut library).unwrap();
     });
@@ -1193,4 +1208,531 @@ fn the_thread_removes_automatic_tags_and_finds_what_to_tag_for_a_thousand() {
     made.edit(|edit| edit.ask_to_tag(&pictures[..2])).unwrap();
     tagged_by(&mut made, "wd", &pictures[..2], &[("cat", 0.9)], &[]);
     assert_eq!(super::change::with_automatic(&made, ids).unwrap(), 2);
+}
+
+fn merge_into(tag: TagId, into: &str) -> TagChange {
+    TagChange::Merge {
+        tag,
+        into: into.to_owned(),
+    }
+}
+
+fn unmerge(name: &str) -> TagChange {
+    TagChange::RemoveMerge(name.to_owned())
+}
+
+/// The merged names, each with the tag it leads to and how many pictures it was
+/// on, if that was recorded.
+fn merged(library: &Library) -> Vec<(String, String, Option<usize>)> {
+    let names = library.merged_names().unwrap();
+    names
+        .into_iter()
+        .map(|name| (name.name, name.into.name, name.was_on))
+        .collect()
+}
+
+fn line(name: &str, into: &str, was_on: Option<usize>) -> (String, String, Option<usize>) {
+    (name.to_owned(), into.to_owned(), was_on)
+}
+
+/// Which of `pictures` have the tag called `name` itself, by their places.
+fn having(library: &Library, pictures: &[PictureId], name: &str) -> Vec<usize> {
+    let has = |&at: &usize| names(library, pictures[at]).iter().any(|on| on == name);
+    (0..pictures.len()).filter(has).collect()
+}
+
+#[test]
+fn removing_a_merge_after_a_restart_brings_the_tag_back_as_it_was() {
+    let dir = TempDir::new("unmerge-whole");
+    let (mut library, pictures, _) = library(&dir, 6);
+    let mut history = History::default();
+    history
+        .apply(&mut library, &add("char:saber"), &pictures[..4])
+        .unwrap();
+    history
+        .apply(&mut library, &add("char:saber_(fate)"), &pictures[3..5])
+        .unwrap();
+    let (saber, fate) = (id(&library, "saber"), id(&library, "saber_(fate)"));
+    // Taken off one of them by hand.
+    history
+        .apply(&mut library, &Change::Remove(saber), &pictures[2..3])
+        .unwrap();
+    let alias = TagChange::AddAlias {
+        tag: saber,
+        name: "arturia".to_owned(),
+    };
+    history.manage(&mut library, &alias).unwrap();
+    library
+        .edit(|edit| edit.tag_for("sword", Category::General))
+        .unwrap();
+    // One that both have, one that only the old one has, and one to it.
+    let sword = id(&library, "sword");
+    for (tag, implies) in [
+        (saber, "series:fate"),
+        (saber, "sword"),
+        (fate, "sword"),
+        (sword, "weapon"),
+    ] {
+        let implies = implies.to_owned();
+        let imply = TagChange::Imply { tag, implies };
+        history.manage(&mut library, &imply).unwrap();
+    }
+    let before = everything(&library);
+
+    let said = reversibly(
+        &mut library,
+        &mut history,
+        merge_into(saber, "saber_(fate)"),
+    );
+    assert_eq!(said, "Merged saber into saber_(fate) (3 pictures)");
+    assert_eq!(merged(&library), [line("saber", "saber_(fate)", Some(3))]);
+
+    // Another run of the app, with nothing to undo.
+    drop(library);
+    let mut library = Library::open(&dir.path().join("library.db")).unwrap();
+    let mut history = History::default();
+    let preview = super::merged::preview(&library, "saber").unwrap();
+    assert!(preview.recorded);
+    assert_eq!((preview.had, preview.pictures), (3, 3));
+    let said = reversibly(&mut library, &mut history, unmerge("saber"));
+    assert_eq!(
+        said,
+        "Removed the merge of saber into saber_(fate) (3 pictures)"
+    );
+    assert_eq!(everything(&library), before);
+    assert_eq!(found(&library, "weapon"), Some(4));
+}
+
+#[test]
+fn what_was_done_by_hand_after_a_merge_stays() {
+    let dir = TempDir::new("unmerge-after");
+    let (mut library, pictures, _) = library(&dir, 5);
+    let mut history = History::default();
+    history
+        .apply(&mut library, &add("saber"), &pictures[..3])
+        .unwrap();
+    history
+        .apply(&mut library, &add("fate"), &pictures[2..3])
+        .unwrap();
+    let saber = id(&library, "saber");
+    history
+        .manage(&mut library, &merge_into(saber, "fate"))
+        .unwrap();
+    let fate = id(&library, "fate");
+    // Taken off one, and given to one that neither was on.
+    history
+        .apply(&mut library, &Change::Remove(fate), &pictures[..1])
+        .unwrap();
+    history
+        .apply(&mut library, &add("saber"), &pictures[3..4])
+        .unwrap();
+
+    reversibly(&mut library, &mut history, unmerge("saber"));
+    // It comes back on the pictures that had it.
+    assert_eq!(having(&library, &pictures, "saber"), [0, 1, 2]);
+    // Off the one it was taken off, still on the one it was given to, and still
+    // on the one that had it before.
+    assert_eq!(having(&library, &pictures, "fate"), [2, 3]);
+    assert!(merged(&library).is_empty());
+}
+
+#[test]
+fn what_a_tagger_gave_under_the_old_name_goes_back_to_it() {
+    let dir = TempDir::new("unmerge-tagger");
+    let (mut library, pictures, _) = library(&dir, 4);
+    let mut history = History::default();
+    let tag = |library: &mut Library, picture: PictureId, words: &[(&str, f32)]| {
+        tagged_by(library, "wd", &[picture], words, &[]);
+    };
+    tag(&mut library, pictures[0], &[("saber", 0.9)]);
+    tag(&mut library, pictures[1], &[("saber", 0.8), ("fate", 0.7)]);
+    let saber = id(&library, "saber");
+    history
+        .manage(&mut library, &merge_into(saber, "fate"))
+        .unwrap();
+    // Tagged after the merge: one with the old name alone, and one where only
+    // the kept one passes.
+    tag(&mut library, pictures[2], &[("saber", 0.9)]);
+    tag(&mut library, pictures[3], &[("saber", 0.3), ("fate", 0.9)]);
+    assert_eq!(having(&library, &pictures, "fate"), [0, 1, 2, 3]);
+
+    let preview = super::merged::preview(&library, "saber").unwrap();
+    assert_eq!((preview.had, preview.pictures), (2, 3));
+    reversibly(&mut library, &mut history, unmerge("saber"));
+    assert_eq!(having(&library, &pictures, "saber"), [0, 1, 2]);
+    assert_eq!(having(&library, &pictures, "fate"), [1, 3]);
+    let sure = |picture, name: &str| {
+        let tags = library.tags_of(picture).unwrap();
+        let on = tags.into_iter().find(|on| on.tag.name == name).unwrap();
+        (on.confidence * 100.0).round()
+    };
+    assert_eq!(sure(pictures[1], "saber"), 80.0);
+    assert_eq!(sure(pictures[1], "fate"), 70.0);
+}
+
+#[test]
+fn a_tag_merged_twice_over_can_be_taken_out_of_both() {
+    let dir = TempDir::new("unmerge-nested");
+    let (mut library, pictures, _) = library(&dir, 4);
+    let mut history = History::default();
+    for (name, on) in [("a", 0..1), ("b", 1..2), ("c", 2..3)] {
+        history
+            .apply(&mut library, &add(name), &pictures[on])
+            .unwrap();
+    }
+    let alone = everything(&library);
+    let a = id(&library, "a");
+    history.manage(&mut library, &merge_into(a, "b")).unwrap();
+    let b = id(&library, "b");
+    history.manage(&mut library, &merge_into(b, "c")).unwrap();
+    assert_eq!(
+        merged(&library),
+        [line("a", "c", Some(1)), line("b", "c", Some(2))]
+    );
+
+    // The first one out of the second.
+    reversibly(&mut library, &mut history, unmerge("a"));
+    assert_eq!(having(&library, &pictures, "a"), [0]);
+    assert_eq!(having(&library, &pictures, "c"), [1, 2]);
+    // Which was only ever on one itself.
+    assert_eq!(merged(&library), [line("b", "c", Some(1))]);
+    // And then the second, which no longer takes the first with it.
+    reversibly(&mut library, &mut history, unmerge("b"));
+    assert_eq!(everything(&library), alone);
+
+    // The other way round: the later merge off first.
+    history.manage(&mut library, &merge_into(a, "b")).unwrap();
+    history.manage(&mut library, &merge_into(b, "c")).unwrap();
+    reversibly(&mut library, &mut history, unmerge("b"));
+    assert_eq!(merged(&library), [line("a", "b", Some(1))]);
+    assert_eq!(having(&library, &pictures, "b"), [0, 1]);
+    reversibly(&mut library, &mut history, unmerge("a"));
+    assert_eq!(everything(&library), alone);
+}
+
+#[test]
+fn several_tags_merge_as_one_action() {
+    let dir = TempDir::new("merge-several");
+    let (mut library, pictures, _) = library(&dir, 3);
+    let mut history = History::default();
+    for (name, on) in [("sabre", 0..2), ("seiba", 1..3), ("saber", 0..1)] {
+        history
+            .apply(&mut library, &add(name), &pictures[on])
+            .unwrap();
+    }
+    let merge = |tags: &[&str], into: &str| TagChange::MergeAll {
+        tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
+        into: into.to_owned(),
+    };
+    for wrong in [
+        merge(&["sabre"], "nothing"),
+        merge(&["nothing"], "saber"),
+        merge(&["sabre", "saber"], "saber"),
+    ] {
+        let before = everything(&library);
+        assert!(history.manage(&mut library, &wrong).is_err(), "{wrong:?}");
+        assert_eq!(everything(&library), before);
+    }
+    let said = reversibly(
+        &mut library,
+        &mut history,
+        merge(&["sabre", "seiba"], "saber"),
+    );
+    assert_eq!(said, "Merged sabre, seiba into saber (3 pictures)");
+    assert_eq!(
+        merged(&library),
+        [
+            line("sabre", "saber", Some(2)),
+            line("seiba", "saber", Some(2))
+        ]
+    );
+    reversibly(&mut library, &mut history, unmerge("sabre"));
+    assert_eq!(having(&library, &pictures, "sabre"), [0, 1]);
+    assert_eq!(having(&library, &pictures, "saber"), [0, 1, 2]);
+    reversibly(&mut library, &mut history, unmerge("seiba"));
+    assert_eq!(having(&library, &pictures, "saber"), [0]);
+    assert_eq!(having(&library, &pictures, "seiba"), [1, 2]);
+}
+
+/// An alias as a merge left it before there were records.
+fn old_alias(library: &mut Library, name: &str, tag: TagId) {
+    library
+        .edit(|edit| {
+            edit.add_alias(name, tag)?;
+            edit.set_merged_before(name, true)
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_name_from_before_records_goes_back_where_a_tagger_found_it() {
+    let dir = TempDir::new("unmerge-before");
+    let (mut library, pictures, _) = library(&dir, 5);
+    let mut history = History::default();
+    let rabbit = library
+        .edit(|edit| edit.tag_for("rabbit_ears", Category::General))
+        .unwrap();
+    old_alias(&mut library, "bunny_ears", rabbit);
+    let tag = |library: &mut Library, picture: PictureId, words: &[(&str, f32)]| {
+        tagged_by(library, "wd", &[picture], words, &[]);
+    };
+    tag(&mut library, pictures[0], &[("bunny_ears", 0.9)]);
+    tag(
+        &mut library,
+        pictures[1],
+        &[("bunny_ears", 0.7), ("rabbit_ears", 0.8)],
+    );
+    tag(&mut library, pictures[2], &[("rabbit_ears", 0.9)]);
+    // Found, but not surely enough.
+    tag(&mut library, pictures[3], &[("bunny_ears", 0.3)]);
+    history
+        .apply(&mut library, &add("rabbit_ears"), &pictures[4..])
+        .unwrap();
+    assert_eq!(merged(&library), [line("bunny_ears", "rabbit_ears", None)]);
+
+    let preview = super::merged::preview(&library, "bunny_ears").unwrap();
+    assert!(!preview.recorded);
+    assert_eq!(preview.pictures, 2);
+    let said = reversibly(&mut library, &mut history, unmerge("bunny_ears"));
+    assert_eq!(said, "Made bunny_ears its own tag again (2 pictures)");
+    assert_eq!(having(&library, &pictures, "bunny_ears"), [0, 1]);
+    assert_eq!(having(&library, &pictures, "rabbit_ears"), [1, 2, 4]);
+    assert!(merged(&library).is_empty());
+    assert!(
+        history
+            .manage(&mut library, &unmerge("bunny_ears"))
+            .is_err()
+    );
+}
+
+#[test]
+fn without_a_noted_threshold_the_score_behind_the_tag_counts() {
+    let dir = TempDir::new("unmerge-unnoted");
+    let (mut library, pictures, _) = library(&dir, 2);
+    let mut history = History::default();
+    let rabbit = library
+        .edit(|edit| edit.tag_for("rabbit_ears", Category::General))
+        .unwrap();
+    old_alias(&mut library, "bunny_ears", rabbit);
+    tagged_by(
+        &mut library,
+        "wd",
+        &pictures[..1],
+        &[("bunny_ears", 0.9)],
+        &[],
+    );
+    tagged_by(
+        &mut library,
+        "wd",
+        &pictures[1..],
+        &[("bunny_ears", 0.6), ("rabbit_ears", 0.8)],
+        &[],
+    );
+    // As in a library tagged before thresholds were noted.
+    drop(library);
+    rusqlite::Connection::open(dir.path().join("library.db"))
+        .unwrap()
+        .execute("UPDATE tagger_words SET needed = NULL", [])
+        .unwrap();
+    let mut library = Library::open(&dir.path().join("library.db")).unwrap();
+    assert_eq!(
+        super::merged::preview(&library, "bunny_ears")
+            .unwrap()
+            .pictures,
+        1
+    );
+    // Loading the tagger notes them again.
+    library
+        .edit(|edit| edit.note_thresholds("wd", |_, _| 0.5))
+        .unwrap();
+    assert_eq!(
+        super::merged::preview(&library, "bunny_ears")
+            .unwrap()
+            .pictures,
+        2
+    );
+    reversibly(&mut library, &mut history, unmerge("bunny_ears"));
+    assert_eq!(having(&library, &pictures, "bunny_ears"), [0, 1]);
+}
+
+#[test]
+fn an_alias_made_some_other_way_is_not_listed_as_merged() {
+    let dir = TempDir::new("merge-forgot");
+    let (mut library, pictures, _) = library(&dir, 2);
+    let mut history = History::default();
+    history
+        .apply(&mut library, &add("kitty cat"), &pictures)
+        .unwrap();
+    let (kitty, cat) = (id(&library, "kitty"), id(&library, "cat"));
+    let alias = |name: &str| TagChange::AddAlias {
+        tag: cat,
+        name: name.to_owned(),
+    };
+    reversibly(&mut library, &mut history, alias("kitten"));
+    let rename = TagChange::Rename {
+        tag: cat,
+        to: "feline".to_owned(),
+        keep_alias: true,
+    };
+    reversibly(&mut library, &mut history, rename);
+    assert!(merged(&library).is_empty());
+
+    reversibly(&mut library, &mut history, merge_into(kitty, "feline"));
+    assert_eq!(merged(&library), [line("kitty", "feline", Some(2))]);
+    // Removing it as an alias drops the record, and adding it again by hand
+    // does not bring it back.
+    let remove = TagChange::RemoveAlias {
+        tag: cat,
+        name: "kitty".to_owned(),
+    };
+    reversibly(&mut library, &mut history, remove);
+    assert!(merged(&library).is_empty());
+    reversibly(&mut library, &mut history, alias("kitty"));
+    assert!(merged(&library).is_empty());
+}
+
+#[test]
+fn a_merge_is_listed_again_when_its_deleted_tag_is_restored() {
+    let dir = TempDir::new("merge-deleted");
+    let (mut library, pictures, _) = library(&dir, 2);
+    let mut history = History::default();
+    history
+        .apply(&mut library, &add("kitty"), &pictures[..1])
+        .unwrap();
+    history
+        .apply(&mut library, &add("cat"), &pictures[1..])
+        .unwrap();
+    let kitty = id(&library, "kitty");
+    history
+        .manage(&mut library, &merge_into(kitty, "cat"))
+        .unwrap();
+    let cat = id(&library, "cat");
+    reversibly(&mut library, &mut history, TagChange::Delete(cat));
+    assert!(merged(&library).is_empty());
+    reversibly(&mut library, &mut history, restore("cat"));
+    assert_eq!(merged(&library), [line("kitty", "cat", Some(1))]);
+    reversibly(&mut library, &mut history, unmerge("kitty"));
+    assert_eq!(having(&library, &pictures, "kitty"), [0]);
+    assert_eq!(having(&library, &pictures, "cat"), [1]);
+}
+
+#[test]
+fn removed_automatic_tags_do_not_come_back_with_a_merge() {
+    let dir = TempDir::new("unmerge-automatic");
+    let (mut library, pictures, _) = library(&dir, 2);
+    let mut history = History::default();
+    auto_tag(&mut library, &pictures, &["saber"]);
+    history
+        .apply(&mut library, &add("fate"), &pictures[1..])
+        .unwrap();
+    let saber = id(&library, "saber");
+    history
+        .manage(&mut library, &merge_into(saber, "fate"))
+        .unwrap();
+    library
+        .edit(|edit| edit.remove_automatic(Some(&pictures), true))
+        .unwrap();
+    reversibly(&mut library, &mut history, unmerge("saber"));
+    assert!(having(&library, &pictures, "saber").is_empty());
+    assert_eq!(having(&library, &pictures, "fate"), [1]);
+}
+
+#[test]
+fn an_edited_file_is_reached_by_removing_a_merge() {
+    let dir = TempDir::new("unmerge-edited");
+    let (mut library, pictures, _) = library(&dir, 2);
+    let mut history = History::default();
+    history
+        .apply(&mut library, &add("saber"), &pictures[..1])
+        .unwrap();
+    history
+        .apply(&mut library, &add("fate"), &pictures[..0])
+        .unwrap();
+    library
+        .edit(|edit| edit.tag_for("fate", Category::General))
+        .unwrap();
+    let saber = id(&library, "saber");
+    history
+        .manage(&mut library, &merge_into(saber, "fate"))
+        .unwrap();
+    library
+        .edit(|edit| edit.carry_over(pictures[0], pictures[1]))
+        .unwrap();
+    reversibly(&mut library, &mut history, unmerge("saber"));
+    assert_eq!(having(&library, &pictures, "saber"), [0, 1]);
+}
+
+#[test]
+fn an_import_brings_the_merges_along() {
+    let dir = TempDir::new("merge-import");
+    let other = TempDir::new("merge-import-other");
+    let (mut theirs, pictures, _) = library(&other, 2);
+    let mut history = History::default();
+    history
+        .apply(&mut theirs, &add("saber"), &pictures[..1])
+        .unwrap();
+    history
+        .apply(&mut theirs, &add("fate"), &pictures[1..])
+        .unwrap();
+    let fate = id(&theirs, "fate");
+    old_alias(&mut theirs, "stay_night", fate);
+    history
+        .apply(&mut theirs, &add("sabre"), &pictures[..1])
+        .unwrap();
+    // One merge on top of another.
+    let sabre = id(&theirs, "sabre");
+    history
+        .manage(&mut theirs, &merge_into(sabre, "saber"))
+        .unwrap();
+    let saber = id(&theirs, "saber");
+    history
+        .manage(&mut theirs, &merge_into(saber, "fate"))
+        .unwrap();
+    theirs.close_as_one_file().unwrap();
+
+    let (mut ours, _, _) = library(&dir, 0);
+    ours.merge(&other.path().join("library.db"), |_| Ok(()))
+        .unwrap();
+    assert_eq!(
+        merged(&ours),
+        [
+            line("stay_night", "fate", None),
+            line("sabre", "fate", Some(1)),
+            line("saber", "fate", Some(1))
+        ]
+    );
+    let mut history = History::default();
+    reversibly(&mut ours, &mut history, unmerge("sabre"));
+    let count = |library: &Library, name| library.tag_count(id(library, name)).unwrap();
+    // The picture had both, so it keeps the kept one.
+    assert_eq!((count(&ours, "sabre"), count(&ours, "fate")), (1, 2));
+    reversibly(&mut ours, &mut history, unmerge("saber"));
+    assert_eq!((count(&ours, "saber"), count(&ours, "fate")), (1, 1));
+}
+
+#[test]
+fn what_two_merges_both_brought_stays_until_both_are_removed() {
+    let dir = TempDir::new("unmerge-both");
+    let (mut library, pictures, _) = library(&dir, 1);
+    let mut history = History::default();
+    history.apply(&mut library, &add("a x"), &pictures).unwrap();
+    library
+        .edit(|edit| {
+            edit.tag_for("b", Category::General)?;
+            edit.tag_for("c", Category::General)
+        })
+        .unwrap();
+    let alone = everything(&library);
+    // `a` into `b`, `x` into `c`, and then `b` into `c`.
+    for (from, into) in [("a", "b"), ("x", "c"), ("b", "c")] {
+        let merge = merge_into(id(&library, from), into);
+        history.manage(&mut library, &merge).unwrap();
+    }
+    reversibly(&mut library, &mut history, unmerge("a"));
+    // `x` had brought it too.
+    assert_eq!(having(&library, &pictures, "c"), [0]);
+    reversibly(&mut library, &mut history, unmerge("x"));
+    assert!(having(&library, &pictures, "c").is_empty());
+    reversibly(&mut library, &mut history, unmerge("b"));
+    assert_eq!(everything(&library), alone);
 }

@@ -753,6 +753,15 @@ impl Worker {
         self.times.clear();
         match folder.map(Model::open) {
             Some(Ok(model)) => {
+                let threshold = self.threshold;
+                let noted = self.library.as_mut().map_or(Ok(()), |library| {
+                    library.edit_in_background(|edit| {
+                        edit.note_thresholds(model.name(), |name, category| {
+                            adjusted(model.needed(name, category), threshold)
+                        })
+                    })
+                });
+                self.check(noted);
                 self.tagger = Some(Tagger {
                     model: Arc::new(model),
                     tag: None,

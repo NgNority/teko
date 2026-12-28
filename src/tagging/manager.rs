@@ -9,12 +9,13 @@ use eframe::egui::{
 
 use crate::dialog::{self, Dialog};
 use crate::icons::Icon;
-use crate::library::{Category, DeletedTag, Tag, TagId};
+use crate::library::{Category, DeletedTag, MergedName, Tag, TagId};
 use crate::search::{Vocabulary, Word};
 use crate::suggest::colour;
 
 use super::change::CATEGORIES;
 use super::deleted_list;
+use super::merged_list::{self, Asked, Merging};
 use super::panel::{history_button, history_key, suggestions};
 use super::rules::{Details, Look, TagChange};
 use super::worker::{Request, Worker};
@@ -70,6 +71,15 @@ struct Rows {
     shown: Vec<usize>,
 }
 
+/// What the right side of the window shows.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum View {
+    #[default]
+    Tag,
+    Deleted,
+    Merged,
+}
+
 #[derive(Default)]
 pub struct Manager {
     open: bool,
@@ -83,10 +93,12 @@ pub struct Manager {
     /// Of the latest question to the worker.
     number: u64,
     details: Option<Arc<Details>>,
-    /// The deleted tags are shown, instead of the chosen one.
-    showing_deleted: bool,
+    view: View,
     deleted: Arc<Vec<DeletedTag>>,
-    /// The tags as they were when the deleted ones were last asked for.
+    merged: Arc<Vec<MergedName>>,
+    merging: Merging,
+    /// The tags as they were when the deleted and merged ones were last asked
+    /// for.
     listed: Option<Arc<Vocabulary>>,
     form: Form,
     /// Whether a text box of the window had the keyboard in the last frame.
@@ -96,7 +108,7 @@ pub struct Manager {
 
 /// Where the list of suggestions under a text box is at.
 #[derive(Default)]
-struct Suggesting {
+pub(super) struct Suggesting {
     /// It is open, and Esc is its to close.
     open: bool,
     /// One was picked with the arrows, so Enter takes it.
@@ -116,7 +128,7 @@ impl Manager {
             self.filter.clear();
             self.reveal = Some(name.clone());
             self.chosen = Some(Look::Named(name));
-            self.showing_deleted = false;
+            self.view = View::Tag;
             // Left by a change made before, and not to override this.
             worker.news().show = None;
         }
@@ -128,13 +140,14 @@ impl Manager {
     fn keys(&mut self, ctx: &egui::Context, worker: &Worker) {
         // While a change waits to be confirmed, Esc takes the question back and
         // Enter does nothing.
-        if self.form.confirm.is_some() {
+        if self.form.confirm.is_some() || self.merging.confirm.is_some() {
             let escape = ctx.input_mut(|input| {
                 input.consume_key(Modifiers::NONE, Key::Enter);
                 input.consume_key(Modifiers::NONE, Key::Escape)
             });
             if escape {
                 self.form.confirm = None;
+                self.merging.confirm = None;
             }
         } else if self.typing {
             // Outside a list of suggestions, Esc has already taken the box's
@@ -169,6 +182,7 @@ impl Manager {
             // Read again when next shown.
             self.asked = None;
             self.listed = None;
+            self.merging = Merging::default();
             return;
         }
         self.keys(ctx, worker);
@@ -196,6 +210,15 @@ impl Manager {
             if let Some(deleted) = news.deleted.take() {
                 self.deleted = deleted;
             }
+            if let Some(merged) = news.merged.take() {
+                self.merged = merged;
+            }
+            if let Some(preview) = news.preview.take()
+                && self.merging.asked.as_deref() == Some(&preview.name)
+            {
+                self.merging.asked = None;
+                self.merging.confirm = Some(merged_list::Confirm::Remove(preview));
+            }
             if let Some(error) = news.error.take() {
                 *message = error;
             }
@@ -205,6 +228,7 @@ impl Manager {
         if !current.is_some_and(|with| Arc::ptr_eq(with, vocabulary)) {
             self.listed = Some(Arc::clone(vocabulary));
             worker.ask(Request::ListDeleted);
+            worker.ask(Request::ListMerged);
         }
         if let Some(chosen) = &self.chosen {
             let current = self
@@ -253,10 +277,15 @@ impl Manager {
                         top: 8,
                         ..Margin::ZERO
                     });
-                    egui::Panel::bottom("show deleted tags")
+                    egui::Panel::bottom("show deleted and merged tags")
                         .resizable(false)
                         .frame(frame)
-                        .show(ui, |ui| self.deleted_row(ui));
+                        .show(ui, |ui| {
+                            let deleted = self.deleted.len();
+                            self.view_row(ui, View::Deleted, "Deleted tags", deleted);
+                            let merged = self.merged.len();
+                            self.view_row(ui, View::Merged, "Merged tags", merged);
+                        });
                     self.list(ui, vocabulary);
                 });
                 let right = Rect::from_min_max(pos2(divide + 1.0, body.top() + 1.0), body.max);
@@ -265,7 +294,33 @@ impl Manager {
                     if !message.is_empty() {
                         footer(ui, message);
                     }
-                    if self.showing_deleted {
+                    if self.view == View::Merged {
+                        egui::Frame::new()
+                            .inner_margin(Margin::symmetric(18, 12))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let view = merged_list::View {
+                                    merged: &self.merged,
+                                    filter: &self.rows.filter,
+                                    vocabulary,
+                                    suggesting: &mut self.suggestions,
+                                    typing: &mut typing,
+                                    message,
+                                };
+                                match merged_list::show(ui, &mut self.merging, view) {
+                                    Some(Asked::Change(change)) => {
+                                        worker.ask(Request::Manage(change));
+                                    }
+                                    Some(Asked::Preview(name)) => {
+                                        self.merging.asked = Some(name.clone());
+                                        worker.ask(Request::PreviewRemoval(name));
+                                    }
+                                    None => {}
+                                }
+                            });
+                        return;
+                    }
+                    if self.view == View::Deleted {
                         egui::Frame::new()
                             .inner_margin(Margin::symmetric(18, 12))
                             .show(ui, |ui| {
@@ -295,21 +350,23 @@ impl Manager {
             self.open = false;
             self.reveal = None;
             self.form.confirm = None;
+            self.merging.confirm = None;
             ctx.request_repaint();
         }
         self.typing = self.open && typing;
         dialog::swallow_keys(ctx);
     }
 
-    /// The line under the list that shows the deleted tags.
-    fn deleted_row(&mut self, ui: &mut egui::Ui) {
-        let count = self.deleted.len();
-        let button = egui::Button::selectable(self.showing_deleted, "Deleted tags")
+    /// A line under the list that shows the deleted or the merged tags.
+    fn view_row(&mut self, ui: &mut egui::Ui, view: View, name: &str, count: usize) {
+        let button = egui::Button::selectable(self.view == view, name)
             .right_text(count.to_string())
             .min_size(vec2(ui.available_width(), ui.spacing().interact_size.y));
         if ui.add(button).clicked() {
-            self.showing_deleted = true;
+            self.view = view;
             self.form.confirm = None;
+            self.merging.confirm = None;
+            self.merging.asked = None;
         }
     }
 
@@ -334,7 +391,7 @@ impl Manager {
         }
         // The chosen tag's name, to mark it by.
         let chosen = self.details.as_ref().map(|details| &details.tag.name);
-        let chosen = chosen.filter(|_| !self.showing_deleted);
+        let chosen = chosen.filter(|_| self.view == View::Tag);
         let mut picked = None;
         let height = ui.spacing().interact_size.y;
         let mut area = egui::ScrollArea::vertical()
@@ -370,7 +427,9 @@ impl Manager {
         });
         if let Some(name) = picked {
             self.reveal = None;
-            self.showing_deleted = false;
+            self.view = View::Tag;
+            self.merging.confirm = None;
+            self.merging.asked = None;
             self.chosen = Some(Look::Named(name));
         }
     }
@@ -685,32 +744,7 @@ impl Entry<'_> {
                     .desired_width(width);
                 let response = match self.suggest {
                     None => ui.add(edit),
-                    Some(vocabulary) => {
-                        if ui.memory(|memory| memory.has_focus(id)) {
-                            suggesting.picking |= ui.input(|input| {
-                                input.key_pressed(Key::ArrowUp) || input.key_pressed(Key::ArrowDown)
-                            });
-                        }
-                        // Enter takes a suggestion only once the arrows have
-                        // picked one: a new name may be the start of another.
-                        let take = if suggesting.picking {
-                            vec![Key::Tab, Key::Enter]
-                        } else {
-                            vec![Key::Tab]
-                        };
-                        let dark = ui.visuals().dark_mode;
-                        let output = egui::CompletionPopup::new(id)
-                            .align(RectAlign::BOTTOM_START)
-                            .max_height(SUGGESTED_HEIGHT)
-                            .accept_keys(take)
-                            .show(ui, edit, |query| suggestions(vocabulary, query.word, dark));
-                        suggesting.open |= output.is_open;
-                        let response = output.text_edit.response.response;
-                        if response.changed() || output.accepted.is_some() {
-                            suggesting.picking = false;
-                        }
-                        response
-                    }
+                    Some(vocabulary) => completing(ui, id, edit, vocabulary, suggesting).0,
                 };
                 let button = egui::Button::new(self.button);
                 pressed = ui.add_enabled(!text.trim().is_empty(), button).clicked();
@@ -723,6 +757,41 @@ impl Entry<'_> {
         *typing |= entered || response.has_focus();
         ((entered || pressed) && !text.trim().is_empty()).then(|| text.clone())
     }
+}
+
+/// A text box that suggests tags. Returns it, and whether a suggestion was
+/// just taken.
+pub(super) fn completing(
+    ui: &mut egui::Ui,
+    id: Id,
+    edit: egui::TextEdit,
+    vocabulary: &Vocabulary,
+    suggesting: &mut Suggesting,
+) -> (egui::Response, bool) {
+    if ui.memory(|memory| memory.has_focus(id)) {
+        suggesting.picking |=
+            ui.input(|input| input.key_pressed(Key::ArrowUp) || input.key_pressed(Key::ArrowDown));
+    }
+    // Enter takes a suggestion only once the arrows have picked one: a new name
+    // may be the start of another.
+    let take = if suggesting.picking {
+        vec![Key::Tab, Key::Enter]
+    } else {
+        vec![Key::Tab]
+    };
+    let dark = ui.visuals().dark_mode;
+    let output = egui::CompletionPopup::new(id)
+        .align(RectAlign::BOTTOM_START)
+        .max_height(SUGGESTED_HEIGHT)
+        .accept_keys(take)
+        .show(ui, edit, |query| suggestions(vocabulary, query.word, dark));
+    suggesting.open |= output.is_open;
+    let response = output.text_edit.response.response;
+    let accepted = output.accepted.is_some();
+    if response.changed() || accepted {
+        suggesting.picking = false;
+    }
+    (response, accepted)
 }
 
 #[cfg(test)]

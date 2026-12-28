@@ -5,12 +5,12 @@
 use std::collections::HashSet;
 
 use crate::library::{
-    Category, DeletedImplication, DeletedRecord, Edit, Error, PictureId, Records, Result, Tag,
-    TagId, Tagging,
+    Category, DeletedImplication, DeletedRecord, Edit, Error, MergeRecord, MergedImplication,
+    MergedTagging, PictureId, Records, Result, Tag, TagId, Tagging,
 };
 
 use super::change::{Named, Step};
-use super::typed;
+use super::{merged, typed};
 
 /// One change to the tags.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +36,14 @@ pub enum TagChange {
         tag: TagId,
         into: String,
     },
+    /// [`Self::Merge`], of several tags at once, by their names.
+    MergeAll {
+        tags: Vec<String>,
+        into: String,
+    },
+    /// Takes back the merge of the tag that had this name: see
+    /// [`super::merged`].
+    RemoveMerge(String),
     AddAlias {
         tag: TagId,
         name: String,
@@ -132,9 +140,24 @@ pub(super) fn make(edit: &Edit, change: &TagChange) -> Result<Done> {
         TagChange::Delete(tag) => (delete(edit, *tag, steps)?, None),
         TagChange::Restore(name) => (restore(edit, name, steps)?, None),
         TagChange::Merge { tag, into } => {
-            let (label, into) = merge(edit, *tag, into, steps)?;
+            let (label, into) = merge_all(edit, &[*tag], into, steps)?;
             (label, Some(into))
         }
+        TagChange::MergeAll { tags, into } => {
+            let mut numbers = Vec::with_capacity(tags.len());
+            for name in tags {
+                let Some(tag) = edit.tag_named(name)? else {
+                    return refused(format!("There is no tag called {name}."));
+                };
+                // Two names can be one tag.
+                if !numbers.contains(&tag.id) {
+                    numbers.push(tag.id);
+                }
+            }
+            let (label, into) = merge_all(edit, &numbers, into, steps)?;
+            (label, Some(into))
+        }
+        TagChange::RemoveMerge(name) => (remove_merge(edit, name, steps)?, None),
         TagChange::AddAlias { tag, name } => {
             let this = existing(edit, *tag)?;
             let name = wanted(name)?.name;
@@ -148,11 +171,15 @@ pub(super) fn make(edit: &Edit, change: &TagChange) -> Result<Done> {
                     )
                 });
             }
+            if edit.alias_target(&name)? != Some(*tag) {
+                forget(edit, &name, steps)?;
+            }
             write_alias(edit, &name, Some(*tag), steps)?;
             (format!("{name} now means {}", this.name), Some(*tag))
         }
         TagChange::RemoveAlias { tag, name } => {
             write_alias(edit, name, None, steps)?;
+            forget(edit, name, steps)?;
             (format!("Removed the alias {name}"), Some(*tag))
         }
         TagChange::Imply { tag, implies } => (imply(edit, *tag, implies, steps)?, Some(*tag)),
@@ -199,12 +226,16 @@ fn rename(
                 return refused(format!("{name} is an alias of {other}."));
             }
             // It becomes the name, so it stops being an alias.
-            Some(_) => write_alias(edit, &name, None, steps)?,
+            Some(_) => {
+                write_alias(edit, &name, None, steps)?;
+                forget(edit, &name, steps)?;
+            }
             None => {}
         }
     }
     write_name(edit, tag, Some((&name, category)), steps)?;
     if name != old.name && keep_alias {
+        forget(edit, &old.name, steps)?;
         write_alias(edit, &old.name, Some(tag), steps)?;
     }
     Ok(if name == old.name {
@@ -429,68 +460,250 @@ fn imply_again(
     Ok(true)
 }
 
-/// Returns what was done, and the tag that is left.
-fn merge(edit: &Edit, tag: TagId, into: &str, steps: &mut Vec<Step>) -> Result<(String, TagId)> {
-    let old = existing(edit, tag)?;
+/// Makes each of `tags` one with the tag named `into`. Returns what was done,
+/// and the tag that is left.
+fn merge_all(
+    edit: &Edit,
+    tags: &[TagId],
+    into: &str,
+    steps: &mut Vec<Step>,
+) -> Result<(String, TagId)> {
     let name = wanted(into)?.name;
-    let Some(into) = edit.tag_named(&name)? else {
+    let into = edit.tag_named(&name)?;
+    let mut names = Vec::with_capacity(tags.len());
+    for &tag in tags {
+        names.push(existing(edit, tag)?.name);
+    }
+    let Some(into) = into else {
         return refused(format!(
             "There is no tag called {name}. To give {} that name, rename it.",
-            old.name
+            names.join(", ")
         ));
     };
-    if into.id == tag {
-        return refused(format!("{name} is {} itself.", old.name));
+    if tags.contains(&into.id) {
+        return refused(format!("{name} is {} itself.", into.name));
     }
 
     write_deleted(edit, &into.name, false, steps)?;
-    let mut had = 0;
-    for (picture, theirs) in edit.taggings_with(tag)? {
-        had += usize::from(!theirs.removed);
-        let ours = edit.tagging(picture, into.id)?;
-        let both = combined(theirs.clone(), ours.clone());
-        write_tagging(edit, picture, into.id, ours, Some(both), steps)?;
-        write_tagging(edit, picture, tag, Some(theirs), None, steps)?;
+    let mut had = HashSet::new();
+    let mut dropped = false;
+    for &tag in tags {
+        dropped |= merge(edit, tag, &into, &mut had, steps)?;
     }
-
-    let rules = edit.implications_of(tag)?;
-    for rule in &rules {
-        write_implication(edit, rule.tag, rule.implies, false, steps)?;
-    }
-    let mut dropped = 0;
-    for rule in rules {
-        let of = |id| if id == tag { into.id } else { id };
-        let (from, to) = (of(rule.tag), of(rule.implies));
-        if from == to {
-            continue;
-        }
-        match write_implication(edit, from, to, true, steps) {
-            Ok(()) => {}
-            // It would close a loop with one the other tag has.
-            Err(Error::Refused(_)) => dropped += 1,
-            Err(error) => return Err(error),
-        }
-    }
-
-    for alias in edit.aliases_of(tag)? {
-        // An alias that a tag's name hides means nothing, and goes.
-        let to = edit.tag_exactly(&alias)?.is_none().then_some(into.id);
-        write_alias(edit, &alias, to, steps)?;
-    }
-    write_name(edit, tag, None, steps)?;
-    write_alias(edit, &old.name, Some(into.id), steps)?;
-
-    let mut label = format!("Merged {} into {} ({})", old.name, into.name, pictures(had));
-    if dropped > 0 {
+    let mut label = format!(
+        "Merged {} into {} ({})",
+        names.join(", "),
+        into.name,
+        pictures(had.len())
+    );
+    if dropped {
         label.push_str(". An implication that would have made a loop was left out");
     }
     Ok((label, into.id))
 }
 
+/// Makes `tag` one with `into`, and records what it was. The pictures it was on
+/// are added to `had`. Returns whether an implication was left out.
+fn merge(
+    edit: &Edit,
+    tag: TagId,
+    into: &Tag,
+    had: &mut HashSet<PictureId>,
+    steps: &mut Vec<Step>,
+) -> Result<bool> {
+    let old = existing(edit, tag)?;
+    let theirs = edit.taggings_with(tag)?;
+    let mut taggings = Vec::with_capacity(theirs.len());
+    for (picture, theirs) in theirs {
+        if !theirs.removed {
+            had.insert(picture);
+        }
+        let ours = edit.tagging(picture, into.id)?;
+        let both = combined(theirs.clone(), ours.clone());
+        write_tagging(edit, picture, into.id, ours.clone(), Some(both), steps)?;
+        write_tagging(edit, picture, tag, Some(theirs.clone()), None, steps)?;
+        let record = MergedTagging {
+            had: theirs,
+            kept: ours,
+        };
+        taggings.push((picture, record));
+    }
+
+    let rules = edit.implications_of(tag)?;
+    let mut implications = Vec::with_capacity(rules.len());
+    for rule in &rules {
+        let implies = rule.tag == tag;
+        let other = existing(edit, if implies { rule.implies } else { rule.tag })?;
+        implications.push(MergedImplication {
+            rule: DeletedImplication {
+                other: Some(other.id),
+                name: other.name,
+                implies,
+            },
+            moved: false,
+        });
+        write_implication(edit, rule.tag, rule.implies, false, steps)?;
+    }
+    let mut dropped = false;
+    for (rule, record) in rules.into_iter().zip(&mut implications) {
+        let of = |id| if id == tag { into.id } else { id };
+        let (from, to) = (of(rule.tag), of(rule.implies));
+        if from == to {
+            continue;
+        }
+        let new = !has_implication(edit, from, to)?;
+        match write_implication(edit, from, to, true, steps) {
+            Ok(()) => record.moved = new,
+            // It would close a loop with one the other tag has.
+            Err(Error::Refused(_)) => dropped = true,
+            Err(error) => return Err(error),
+        }
+    }
+
+    let mut aliases = Vec::new();
+    for alias in edit.aliases_of(tag)? {
+        // An alias that a tag's name hides means nothing, and goes.
+        let to = edit.tag_exactly(&alias)?.is_none().then_some(into.id);
+        if to.is_some() {
+            aliases.push(alias.clone());
+        }
+        write_alias(edit, &alias, to, steps)?;
+    }
+    write_name(edit, tag, None, steps)?;
+    forget(edit, &old.name, steps)?;
+    write_alias(edit, &old.name, Some(into.id), steps)?;
+
+    let record = MergeRecord {
+        tag,
+        into: into.id,
+        name: old.name,
+        category: old.category,
+        aliases,
+        implications,
+        taggings,
+    };
+    let id = edit.add_merge_record(&record)?;
+    steps.push(Step::Merged {
+        id,
+        before: None,
+        after: Some(Box::new(record)),
+    });
+    Ok(dropped)
+}
+
+/// Gives the merged name its own tag again. See [`merged::plan`].
+fn remove_merge(edit: &Edit, name: &str, steps: &mut Vec<Step>) -> Result<String> {
+    let removal = merged::plan(edit, name)?;
+    let kept = removal.kept;
+    write_alias(edit, name, None, steps)?;
+    let had = removal.record.as_ref().map(|record| record.tag);
+    let tag = make_again(edit, had, name, removal.category, steps)?;
+    for alias in &removal.aliases {
+        write_alias(edit, alias, Some(tag), steps)?;
+    }
+
+    let mut dropped = false;
+    if let Some(record) = &removal.record {
+        // First what the kept tag got from the merge, which could otherwise
+        // make a loop with what goes back.
+        for MergedImplication { rule, moved } in &record.implications {
+            let numbered = match rule.other {
+                Some(id) => edit.tag(id)?,
+                None => None,
+            };
+            let other = match numbered {
+                Some(other) => Some(other),
+                None => edit.tag_named(&rule.name)?,
+            };
+            if let Some(other) = other.filter(|_| *moved) {
+                let (from, to) = if rule.implies {
+                    (kept.id, other.id)
+                } else {
+                    (other.id, kept.id)
+                };
+                write_implication(edit, from, to, false, steps)?;
+            }
+        }
+        for MergedImplication { rule, .. } in &record.implications {
+            dropped |= !imply_again(edit, tag, name, rule, steps)?;
+        }
+    }
+
+    let mut back = 0;
+    for (picture, parted) in removal.pictures {
+        back += usize::from(parted.old.as_ref().is_some_and(|old| !old.removed));
+        write_tagging(edit, picture, tag, None, parted.old, steps)?;
+        write_tagging(edit, picture, kept.id, parted.current, parted.kept, steps)?;
+    }
+    for later in removal.later {
+        write_record(edit, later.id, later.before, Some(later.after), steps)?;
+    }
+    forget(edit, name, steps)?;
+
+    let mut label = match removal.record {
+        Some(_) => format!("Removed the merge of {name} into {}", kept.name),
+        None => format!("Made {name} its own tag again"),
+    };
+    label.push_str(&format!(" ({})", pictures(back)));
+    if dropped {
+        label.push_str(". An implication that would have made a loop was left out");
+    }
+    Ok(label)
+}
+
+/// Drops what is recorded of `name` as a merged name, as when it is made or
+/// stops being an alias some other way.
+fn forget(edit: &Edit, name: &str, steps: &mut Vec<Step>) -> Result<()> {
+    for id in edit.merge_records_named(name)? {
+        if let Some(before) = edit.merge_record(id)? {
+            write_record(edit, id, before, None, steps)?;
+        }
+    }
+    for id in edit.merge_records_with_alias(name)? {
+        if let Some(before) = edit.merge_record(id)? {
+            let mut after = before.clone();
+            after.aliases.retain(|alias| alias != name);
+            write_record(edit, id, before, Some(after), steps)?;
+        }
+    }
+    if edit.is_merged_before(name)? {
+        edit.set_merged_before(name, false)?;
+        steps.push(Step::MergedBefore {
+            name: name.to_owned(),
+            before: true,
+            after: false,
+        });
+    }
+    Ok(())
+}
+
+fn write_record(
+    edit: &Edit,
+    id: i64,
+    before: MergeRecord,
+    after: Option<MergeRecord>,
+    steps: &mut Vec<Step>,
+) -> Result<()> {
+    edit.put_merge_record(id, after.as_ref())?;
+    steps.push(Step::Merged {
+        id,
+        before: Some(Box::new(before)),
+        after: after.map(Box::new),
+    });
+    Ok(())
+}
+
+fn has_implication(records: &impl Records, tag: TagId, implies: TagId) -> Result<bool> {
+    let rules = records.implications_of(tag)?;
+    Ok(rules
+        .iter()
+        .any(|rule| rule.tag == tag && rule.implies == implies))
+}
+
 /// What a picture records once two of its tags are one. A removal by hand
 /// weighs as much as a tag put on by hand. Of two that weigh the same, the one
 /// that is on wins, then the surer one.
-fn combined(theirs: Tagging, ours: Option<Tagging>) -> Tagging {
+pub(super) fn combined(theirs: Tagging, ours: Option<Tagging>) -> Tagging {
     let Some(ours) = ours else {
         return theirs;
     };
@@ -620,10 +833,7 @@ fn write_implication(
     after: bool,
     steps: &mut Vec<Step>,
 ) -> Result<()> {
-    let before = edit
-        .implications_of(tag)?
-        .iter()
-        .any(|rule| rule.tag == tag && rule.implies == implies);
+    let before = has_implication(edit, tag, implies)?;
     if before != after {
         if after {
             edit.add_implication(tag, implies)?;

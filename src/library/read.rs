@@ -1,5 +1,6 @@
 //! Reading what the library holds.
 
+use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -7,6 +8,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 
 use super::deleted::{self, DeletedRecord, DeletedTag};
+use super::merged::{self, MergeRecord, MergedName, Scored};
 use super::path::from_value;
 use super::{
     Alias, Automatic, ContentHash, Edit, FileRecord, Folder, FolderId, Implication, Library,
@@ -287,6 +289,56 @@ pub trait Records: sealed::Database {
 
     fn deleted_record(&self, id: i64) -> Result<Option<DeletedRecord>> {
         deleted::record(self.database(), id)
+    }
+
+    /// The names that were merged into other tags, or may have been: see
+    /// [`MergedName`].
+    fn merged_names(&self) -> Result<Vec<MergedName>> {
+        merged::list(self.database())
+    }
+
+    /// The numbers of the records kept of merged tags called `name`, the oldest
+    /// first.
+    fn merge_records_named(&self, name: &str) -> Result<Vec<i64>> {
+        let query = "SELECT id FROM merge_records WHERE name = ?1 ORDER BY id";
+        all(self.database(), query, [name], |row| row.get(0))
+    }
+
+    /// The numbers of the records of merged tags that had `name` as an alias,
+    /// the oldest first.
+    fn merge_records_with_alias(&self, name: &str) -> Result<Vec<i64>> {
+        let query = "SELECT record_id FROM merge_aliases WHERE name = ?1 ORDER BY record_id";
+        all(self.database(), query, [name], |row| row.get(0))
+    }
+
+    /// The merges recorded after the one numbered `id`, in their order: the
+    /// number of each, of the tag it merged, and of the one that was kept.
+    fn merges_after(&self, id: i64) -> Result<Vec<(i64, TagId, TagId)>> {
+        let query = "SELECT id, tag_id, into_id FROM merge_records WHERE id > ?1 ORDER BY id";
+        all(self.database(), query, [id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+    }
+
+    fn merge_record(&self, id: i64) -> Result<Option<MergeRecord>> {
+        merged::record(self.database(), id)
+    }
+
+    /// Whether the alias `name` was there before merges were recorded.
+    fn is_merged_before(&self, name: &str) -> Result<bool> {
+        let query = "SELECT 1 FROM merged_before WHERE name = ?1";
+        Ok(one(self.database(), query, [name], |_| Ok(()))?.is_some())
+    }
+
+    /// What the last tagger to look at each picture scored for some names. See
+    /// [`Scored`].
+    fn scored_as(
+        &self,
+        old: &HashSet<String>,
+        kept: &HashSet<String>,
+        also: &HashSet<PictureId>,
+    ) -> Result<Scored> {
+        merged::scored_as(self.database(), old, kept, also)
     }
 
     /// The other names of a tag.
