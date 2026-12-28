@@ -137,10 +137,31 @@ impl<'a> Edit<'a> {
         Ok(())
     }
 
+    /// Says whether taggers are to leave `name` out, as after its tag was
+    /// deleted. Making a tag or an alias of that name, or asking
+    /// [`Self::tag_for`] for it, takes this back.
+    pub fn set_deleted(&self, name: &str, deleted: bool) -> Result<()> {
+        let name = usable_name(name)?;
+        let statement = if deleted {
+            "INSERT INTO deleted_tags (name) VALUES (?1) ON CONFLICT (name) DO NOTHING"
+        } else {
+            "DELETE FROM deleted_tags WHERE name = ?1"
+        };
+        self.run(statement, [name])?;
+        Ok(())
+    }
+
     /// The tag called `name` or aliased to it. If there is none, it is made in
     /// `category`. A tag that is already there keeps its own.
+    ///
+    /// Taggers no longer leave `name` out, so one must ask
+    /// [`Records::is_deleted_name`] first.
     pub fn tag_for(&self, name: &str, category: Category) -> Result<TagId> {
-        if let Some(tag) = self.tag_named(name)? {
+        let found = self.tag_named(name)?;
+        if let Some(name) = tag_name(name) {
+            self.run("DELETE FROM deleted_tags WHERE name = ?1", [name])?;
+        }
+        if let Some(tag) = found {
             return Ok(tag.id);
         }
         let name = usable_name(name)?;
@@ -177,6 +198,9 @@ impl<'a> Edit<'a> {
             .is_some_and(|other| other.id != tag)
         {
             return refused(format!("there is already a tag called {name}"));
+        }
+        if self.tag(tag)?.is_none_or(|before| before.name != name) {
+            self.set_deleted(&name, false)?;
         }
         self.run(
             "INSERT INTO tags (id, name, category) VALUES (?1, ?2, ?3) \
@@ -379,6 +403,7 @@ impl<'a> Edit<'a> {
              ON CONFLICT (name) DO UPDATE SET tag_id = ?2",
             params![name, tag],
         )?;
+        self.set_deleted(&name, false)?;
         Ok(())
     }
 

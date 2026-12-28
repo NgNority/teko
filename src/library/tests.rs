@@ -514,10 +514,16 @@ fn a_deleted_tags_number_is_not_used_again_also_after_an_upgrade() {
     // As made before numbers were kept apart.
     let mut library = Library::open_with(&file, &MIGRATIONS[..2]).unwrap();
     let (_, picture) = with_one(&mut library, dir.path());
-    let sky = library
-        .edit(|edit| edit.tag_for("sky", Category::General))
+    // As that version wrote it: today's `tag_for` and `add_tag` need today's
+    // layout.
+    library
+        .db
+        .execute(
+            "INSERT INTO tags (name, category) VALUES ('sky', 'general')",
+            [],
+        )
         .unwrap();
-    // As that version wrote it: today's `add_tag` needs today's layout.
+    let sky = TagId(library.db.last_insert_rowid());
     library
         .db
         .execute(

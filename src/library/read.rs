@@ -228,6 +228,16 @@ pub trait Records: sealed::Database {
         one(self.database(), query, [name], |row| row.get(0))
     }
 
+    /// Whether taggers are to leave `name` out, because a tag called that was
+    /// deleted. See [`Edit::set_deleted`](super::Edit::set_deleted).
+    fn is_deleted_name(&self, name: &str) -> Result<bool> {
+        let Some(name) = tag_name(name) else {
+            return Ok(false);
+        };
+        let query = "SELECT 1 FROM deleted_tags WHERE name = ?1";
+        Ok(one(self.database(), query, [name], |_| Ok(()))?.is_some())
+    }
+
     /// The other names of a tag.
     fn aliases_of(&self, tag: TagId) -> Result<Vec<String>> {
         let query = "SELECT name FROM aliases WHERE tag_id = ?1 ORDER BY name";

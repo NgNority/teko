@@ -212,13 +212,18 @@ fn delete(edit: &Edit, tag: TagId, steps: &mut Vec<Step>) -> Result<String> {
         had += usize::from(!tagging.removed);
         write_tagging(edit, picture, tag, Some(tagging), None, steps)?;
     }
-    for name in edit.aliases_of(tag)? {
-        write_alias(edit, &name, None, steps)?;
+    let aliases = edit.aliases_of(tag)?;
+    for name in &aliases {
+        write_alias(edit, name, None, steps)?;
     }
     for rule in edit.implications_of(tag)? {
         write_implication(edit, rule.tag, rule.implies, false, steps)?;
     }
     write_name(edit, tag, None, steps)?;
+    // Or the next tagging would make it again.
+    for name in aliases.iter().chain([&old.name]) {
+        write_deleted(edit, name, true, steps)?;
+    }
     Ok(format!("Deleted {} from {}", old.name, pictures(had)))
 }
 
@@ -236,6 +241,7 @@ fn merge(edit: &Edit, tag: TagId, into: &str, steps: &mut Vec<Step>) -> Result<(
         return refused(format!("{name} is {} itself.", old.name));
     }
 
+    write_deleted(edit, &into.name, false, steps)?;
     let mut had = 0;
     for (picture, theirs) in edit.taggings_with(tag)? {
         had += usize::from(!theirs.removed);
@@ -302,6 +308,7 @@ fn combined(theirs: Tagging, ours: Option<Tagging>) -> Tagging {
 fn imply(edit: &Edit, tag: TagId, implies: &str, steps: &mut Vec<Step>) -> Result<String> {
     let this = existing(edit, tag)?;
     let wanted = wanted(implies)?;
+    write_deleted(edit, &wanted.name, false, steps)?;
     let other = match edit.tag_named(&wanted.name)? {
         Some(other) => other,
         None => {
@@ -336,7 +343,8 @@ fn wanted(typed: &str) -> Result<typed::Wanted> {
     typed::one(typed).map_err(Error::Refused)
 }
 
-/// Each of these writes one thing, if it differs, and remembers the step.
+/// Each of these writes one thing, if it differs, and remembers the step. A
+/// name given to a tag or an alias stops being one that taggers leave out.
 fn write_name(
     edit: &Edit,
     tag: TagId,
@@ -352,6 +360,13 @@ fn write_name(
         category,
     });
     if before != after {
+        if let Some(after) = &after
+            && before
+                .as_ref()
+                .is_none_or(|before| before.name != after.name)
+        {
+            write_deleted(edit, &after.name, false, steps)?;
+        }
         let to = after.as_ref().map(|to| (to.name.as_str(), to.category));
         edit.write_tag(tag, to)?;
         steps.push(Step::Named { tag, before, after });
@@ -362,11 +377,32 @@ fn write_name(
 fn write_alias(edit: &Edit, name: &str, after: Option<TagId>, steps: &mut Vec<Step>) -> Result<()> {
     let before = edit.alias_target(name)?;
     if before != after {
+        if after.is_some() {
+            write_deleted(edit, name, false, steps)?;
+        }
         match after {
             Some(tag) => edit.add_alias(name, tag)?,
             None => edit.remove_alias(name)?,
         }
         steps.push(Step::Alias {
+            name: name.to_owned(),
+            before,
+            after,
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn write_deleted(
+    edit: &Edit,
+    name: &str,
+    after: bool,
+    steps: &mut Vec<Step>,
+) -> Result<()> {
+    let before = edit.is_deleted_name(name)?;
+    if before != after {
+        edit.set_deleted(name, after)?;
+        steps.push(Step::Deleted {
             name: name.to_owned(),
             before,
             after,

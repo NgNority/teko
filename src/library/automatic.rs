@@ -7,7 +7,7 @@
 //! [`Source::Tagger`], so a hand or an import always outranks them.
 //!
 //! A picture has the tags of one tagger at a time. A tag taken off by hand
-//! stays off.
+//! stays off, and a deleted tag is not made again.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
@@ -16,7 +16,7 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use super::read::has_file;
 use super::{
-    Category, Edit, Error, FolderId, Library, PictureId, Rating, Result, Source, TagId,
+    Category, Edit, Error, FolderId, Library, PictureId, Rating, Records, Result, Source, TagId,
     let_others_write, now, tag_name,
 };
 
@@ -377,13 +377,14 @@ impl Edit<'_> {
         Ok(db.last_insert_rowid())
     }
 
-    /// The tags that `scores` give. `tags` remembers which tag each word is,
-    /// and must not be kept past this edit.
+    /// The tags that `scores` give, leaving out those that were deleted. `tags`
+    /// remembers which tag each word is, if any, and must not be kept past
+    /// this edit.
     fn wanted(
         &self,
         scores: &[Kept],
         words: &HashMap<i64, Word>,
-        tags: &mut HashMap<i64, TagId>,
+        tags: &mut HashMap<i64, Option<TagId>>,
     ) -> Result<HashMap<TagId, Given>> {
         let mut wanted: HashMap<TagId, Given> = HashMap::new();
         for kept in scores {
@@ -397,10 +398,17 @@ impl Edit<'_> {
             let tag = match tags.get(&kept.word) {
                 Some(&tag) => tag,
                 None => {
-                    let tag = self.tag_for(&word.name, word.category)?;
+                    let tag = if self.is_deleted_name(&word.name)? {
+                        None
+                    } else {
+                        Some(self.tag_for(&word.name, word.category)?)
+                    };
                     tags.insert(kept.word, tag);
                     tag
                 }
+            };
+            let Some(tag) = tag else {
+                continue;
             };
             let given = Given {
                 confidence: f32::from(kept.score) / STEPS,

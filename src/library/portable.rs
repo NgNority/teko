@@ -11,7 +11,8 @@ use rusqlite::{Connection, ErrorCode, params};
 use super::automatic::{Kept, pack, unpack};
 use super::path::to_value;
 use super::{
-    Category, Edit, Error, FolderId, Library, PictureId, RelativePath, Result, TagId, schema,
+    Category, Edit, Error, FolderId, Library, PictureId, Records, RelativePath, Result, TagId,
+    schema,
 };
 
 /// The date of a file that was taken on trust from another library and has not
@@ -78,7 +79,9 @@ impl Library {
     /// changes in `then`, all or nothing. `file` must have been through
     /// [`Self::open_existing`].
     ///
-    /// Tags are combined. Where both have a say about a picture, this library's
+    /// Tags are combined. One deleted here comes back if someone put it on a
+    /// picture or gave it an alias or implication there, not because a tagger
+    /// did. Where both have a say about a picture, this library's
     /// rating, stars and tags taken off by hand stay, though a rating or a
     /// removal by hand outranks an automatic one. A picture keeps the tags of
     /// one tagger: this library's, if one has looked at it here. Nothing else
@@ -147,6 +150,16 @@ impl Edit<'_> {
             "DROP TABLE IF EXISTS temp.tag_map;
              CREATE TEMP TABLE tag_map (theirs INTEGER PRIMARY KEY, ours INTEGER NOT NULL);",
         )?;
+        // Names deleted there are deleted here too, unless they are in use here.
+        db.execute(
+            "INSERT INTO main.deleted_tags (name) \
+             SELECT name FROM incoming.deleted_tags AS d \
+             WHERE NOT EXISTS (SELECT 1 FROM main.tags WHERE tags.name = d.name) \
+                 AND NOT EXISTS (SELECT 1 FROM main.aliases WHERE aliases.name = d.name) \
+             ON CONFLICT (name) DO NOTHING",
+            [],
+        )?;
+
         // A tag is the one with its name here, or the one its name is an alias
         // of here.
         let theirs: Vec<(TagId, String, Category)> = db
@@ -154,6 +167,11 @@ impl Edit<'_> {
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
         for (id, name, category) in theirs {
+            // A tagger's word alone does not bring a deleted tag back. What is
+            // left out of the map is left out of everything below.
+            if self.is_deleted_name(&name)? && !self.used_by_someone(id)? {
+                continue;
+            }
             let ours = self.tag_for(&name, category)?;
             db.prepare_cached("INSERT INTO temp.tag_map VALUES (?1, ?2)")?
                 .execute(params![id, ours])?;
@@ -204,6 +222,12 @@ impl Edit<'_> {
             [],
         )?;
 
+        // One of their aliases brings its name back.
+        db.execute(
+            "DELETE FROM main.deleted_tags WHERE name IN (SELECT name FROM main.aliases)",
+            [],
+        )?;
+
         let implications: Vec<(TagId, TagId)> = db
             .prepare(
                 "SELECT one.ours, other.ours FROM incoming.implications AS i \
@@ -234,6 +258,22 @@ impl Edit<'_> {
             new_pictures: count("pictures")? - pictures,
             new_tags: count("tags")? - tags,
         })
+    }
+
+    /// Whether, in the other library, a hand or an import put the tag on a
+    /// picture, or it has an alias or an implication.
+    fn used_by_someone(&self, theirs: TagId) -> Result<bool> {
+        let found = self
+            .connection()
+            .prepare_cached(
+                "SELECT 1 WHERE EXISTS (SELECT 1 FROM incoming.picture_tags \
+                         WHERE tag_id = ?1 AND NOT removed AND source NOT LIKE 'tagger:%') \
+                     OR EXISTS (SELECT 1 FROM incoming.aliases WHERE tag_id = ?1) \
+                     OR EXISTS (SELECT 1 FROM incoming.implications \
+                         WHERE tag_id = ?1 OR implies_id = ?1)",
+            )?
+            .exists([theirs])?;
+        Ok(found)
     }
 
     /// Before anything is merged: notes in `temp.settled` the pictures whose
@@ -602,6 +642,68 @@ mod tests {
             .map(|saved| (saved.name.as_str(), saved.search.as_str()))
             .collect();
         assert_eq!(searches, [("Cats", "cat -dog"), ("Wide", "ratio:16:9")]);
+    }
+
+    #[test]
+    fn an_import_does_not_bring_a_deleted_tag_back_on_a_taggers_word() {
+        use super::super::{ContentHash, Kind, NewPicture, Records, Source};
+
+        let dir = TempDir::new("portable-deleted");
+        let [theirs, ours] = ["theirs.db", "ours.db"].map(|name| dir.path().join(name));
+        let picture = NewPicture {
+            hash: ContentHash::of(b"one"),
+            size: 3,
+            width: 1,
+            height: 1,
+            kind: Kind::Png,
+            duration: None,
+            added: None,
+        };
+        let tagger = Source::Tagger("wd".to_owned());
+        let mut other = Library::open(&theirs).unwrap();
+        other
+            .edit(|edit| {
+                let id = edit.add_picture(&picture)?;
+                for (name, source) in [
+                    ("auto", &tagger),
+                    ("mine", &Source::Hand),
+                    ("aliased", &tagger),
+                ] {
+                    let tag = edit.tag_for(name, Category::General)?;
+                    edit.add_tag(id, tag, source, 1.0)?;
+                }
+                let dog = edit.tag_for("dog", Category::General)?;
+                edit.add_alias("puppy", dog)?;
+                edit.set_deleted("gone_there", true)
+            })
+            .unwrap();
+        other.close_as_one_file().unwrap();
+
+        let mut library = Library::open(&ours).unwrap();
+        library
+            .edit(|edit| {
+                for name in ["auto", "mine", "puppy"] {
+                    edit.set_deleted(name, true)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        library.merge(&theirs, |_| Ok(())).unwrap();
+        let id = library.picture_by_hash(picture.hash).unwrap().unwrap().id;
+        let names: Vec<String> = library
+            .tags_of(id)
+            .unwrap()
+            .into_iter()
+            .map(|on| on.tag.name)
+            .collect();
+        assert_eq!(names, ["aliased", "mine"]);
+        assert_eq!(library.tag_named("auto").unwrap(), None);
+        // What someone uses there is no longer deleted here.
+        assert!(library.is_deleted_name("auto").unwrap());
+        assert!(!library.is_deleted_name("mine").unwrap());
+        assert!(!library.is_deleted_name("puppy").unwrap());
+        // And what was deleted there now is here.
+        assert!(library.is_deleted_name("gone_there").unwrap());
     }
 
     #[test]

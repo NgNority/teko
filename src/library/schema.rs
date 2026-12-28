@@ -175,6 +175,14 @@ pub const MIGRATIONS: &[&str] = &[
     );
     INSERT INTO tagging_run (seen) VALUES (NULL);
     ",
+    // 6
+    "
+    -- The names and aliases of deleted tags, which taggers leave out until
+    -- someone brings them back.
+    CREATE TABLE deleted_tags (
+        name TEXT PRIMARY KEY
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// How many migrations the database has had: 0 for a new one. Refuses a file

@@ -57,6 +57,12 @@ pub(super) enum Step {
         before: Option<TagId>,
         after: Option<TagId>,
     },
+    /// Whether taggers leave a name out, because its tag was deleted.
+    Deleted {
+        name: String,
+        before: bool,
+        after: bool,
+    },
     Implication {
         tag: TagId,
         implies: TagId,
@@ -261,6 +267,11 @@ fn put(edit: &Edit, step: &Step, after: bool) -> Result<()> {
             }
             None => edit.remove_alias(name),
         },
+        Step::Deleted {
+            name,
+            before,
+            after: then,
+        } => edit.set_deleted(name, *(if after { then } else { before })),
         Step::Implication {
             tag,
             implies,
@@ -303,7 +314,7 @@ fn written(action: &Action, message: String) -> Written {
     };
     for step in &action.steps {
         match step {
-            Step::Made(_) => {}
+            Step::Made(_) | Step::Deleted { .. } => {}
             Step::Named { .. } | Step::Alias { .. } | Step::Implication { .. } => {
                 written.tags = true;
             }
@@ -412,7 +423,7 @@ fn make(edit: &Edit, change: &Change, pictures: &[PictureId]) -> Result<Action> 
     if action
         .steps
         .iter()
-        .all(|step| matches!(step, Step::Made(_)))
+        .all(|step| matches!(step, Step::Made(_) | Step::Deleted { .. }))
     {
         action.steps.clear();
     }
@@ -428,6 +439,8 @@ fn make(edit: &Edit, change: &Change, pictures: &[PictureId]) -> Result<Action> 
 /// picture has is given to it, so that a slip can be put right.
 fn tag_wanted(edit: &Edit, wanted: &Wanted, steps: &mut Vec<Step>) -> Result<Tag> {
     let new = edit.tag_named(&wanted.name)?.is_none();
+    // Typed by hand, so taggers may give it again.
+    rules::write_deleted(edit, &wanted.name, false, steps)?;
     let id = edit.tag_for(&wanted.name, wanted.category.unwrap_or(Category::General))?;
     let Some(mut tag) = edit.tag(id)? else {
         unreachable!("the tag was just found or made");
