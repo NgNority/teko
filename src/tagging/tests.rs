@@ -19,7 +19,7 @@ use super::typed::parse;
 use super::worker::{Files, Request, Worker};
 
 /// A library with one folder of `count` pictures, and their files.
-pub(super) fn library(dir: &TempDir, count: usize) -> (Library, Vec<PictureId>, Vec<PathBuf>) {
+pub(crate) fn library(dir: &TempDir, count: usize) -> (Library, Vec<PictureId>, Vec<PathBuf>) {
     let folder = dir.path().join("pictures");
     let mut library = Library::open(&dir.path().join("library.db")).unwrap();
     let mut files = Vec::with_capacity(count);

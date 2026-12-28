@@ -112,6 +112,8 @@ pub struct Shown {
     pub view: View,
     /// A file to open large.
     pub open: Option<usize>,
+    /// A file that was right-clicked, and where.
+    pub menu: Option<(usize, Pos2)>,
 }
 
 /// Scroll position and cell size of the grid, kept between frames.
@@ -129,6 +131,10 @@ pub struct Grid {
     reveal: Option<usize>,
     /// Set after the grid was out of sight, to put it back where it was.
     restore: bool,
+    /// The top left of the first cell, as last drawn.
+    origin: Pos2,
+    /// The part of the window that the grid was last drawn in.
+    area: Rect,
 }
 
 impl Default for Grid {
@@ -142,6 +148,8 @@ impl Default for Grid {
             driven: None,
             reveal: None,
             restore: false,
+            origin: Pos2::ZERO,
+            area: Rect::NOTHING,
         }
     }
 }
@@ -196,6 +204,23 @@ impl Grid {
         self.reveal = None;
     }
 
+    /// The file whose cell is at `at` in the window, as last drawn.
+    fn file_at(&self, at: Pos2) -> Option<usize> {
+        let layout = self.layout.filter(|_| self.area.contains(at))?;
+        layout.cell_at((at - self.origin).to_pos2())
+    }
+
+    /// Selects for a right click at `at` in the window: a file that was not
+    /// selected becomes the only one, and a selected one leaves the selection
+    /// as it is. Returns the file there.
+    pub fn right_click(&self, at: Pos2, selection: &mut Selection) -> Option<usize> {
+        let index = self.file_at(at)?;
+        if !selection.contains(index) {
+            selection.only(index);
+        }
+        Some(index)
+    }
+
     /// Draws the files with what `picture` has for each, changes `selection`
     /// as the mouse and keys ask, and returns which files are on screen.
     pub fn show(
@@ -248,6 +273,7 @@ impl Grid {
             }
         }
 
+        let mut menu = None;
         let output = area.show_viewport(ui, |ui, viewport| {
             ui.set_height(layout.height());
             let used = layout.columns as f32 * layout.pitch() - GAP;
@@ -255,7 +281,13 @@ impl Grid {
             let origin = ui.max_rect().min + vec2(margin, 0.0);
             // Not focusable, or the arrow keys would move the focus instead.
             let response = ui.interact(ui.clip_rect(), ui.scope_id().with("cells"), Sense::CLICK);
-            if response.clicked_by(PointerButton::Primary)
+            (self.origin, self.area) = (origin, ui.clip_rect());
+            let held = ui.input(|input| input.modifiers);
+            // A Mac takes a click with Ctrl held for a right click.
+            let control_click = ui.ctx().os().is_mac() && held.ctrl && !held.command;
+            let primary = response.clicked_by(PointerButton::Primary);
+            let secondary = response.secondary_clicked() || (primary && control_click);
+            if (primary || secondary)
                 && let Some(at) = response.interact_pointer_pos()
             {
                 // Keys go to the grid again, not to a control in the top bar.
@@ -264,10 +296,15 @@ impl Grid {
                         memory.surrender_focus(focused);
                     }
                 });
-                let (command, shift) = ui.input(|input| {
-                    let held = input.modifiers;
-                    (held.command || held.ctrl, held.shift)
-                });
+                if secondary {
+                    menu = self.right_click(at, selection).map(|index| (index, at));
+                }
+            }
+            if primary
+                && !control_click
+                && let Some(at) = response.interact_pointer_pos()
+            {
+                let (command, shift) = (held.command || held.ctrl, held.shift);
                 match layout.cell_at((at - origin).to_pos2()) {
                     Some(index) if shift => selection.extend(index, command),
                     Some(index) if command => selection.toggle(index),
@@ -299,6 +336,7 @@ impl Grid {
                 order: None,
             },
             open,
+            menu,
         }
     }
 

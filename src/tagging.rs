@@ -10,9 +10,10 @@ mod manager;
 mod panel;
 mod rules;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 mod typed;
 mod worker;
 
-pub use panel::{Panel, Targets};
+pub use change::{Change, Summary};
+pub use panel::{Panel, RATINGS, Targets, rose};
 pub use typed::{PREFIXES, split_category};

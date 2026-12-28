@@ -17,6 +17,9 @@ use crate::library::{Library, PictureId, Result};
 
 /// How soon after there is progress the window is redrawn.
 const NEWS: Duration = Duration::from_millis(100);
+/// What an export does, said on pointing at what starts one.
+pub const EXPORT_HOVER: &str = "Writes picture.jpg.txt files into a folder you choose. \
+                                Files already there are never written over.";
 /// Kept beside the library: the text files the user did not want.
 const DECLINED: &str = "declined-text-files.txt";
 
@@ -255,17 +258,21 @@ impl TagFiles {
         }
     }
 
-    /// The button in the top bar and its menu. `selected` is how many pictures
-    /// are selected, and `selection` lists their files.
-    pub fn menu(
-        &mut self,
-        ui: &mut egui::Ui,
-        frame: &eframe::Frame,
-        selected: usize,
-        selection: impl FnOnce() -> HashSet<PathBuf>,
-    ) {
+    /// Whether an import or export can be started.
+    pub fn free(&self) -> bool {
+        self.working.is_none() && self.choosing.is_none()
+    }
+
+    /// Asks for a folder, and writes the text files of the pictures in `only`
+    /// there.
+    pub fn export(&mut self, only: HashSet<PathBuf>, frame: &eframe::Frame, ctx: &egui::Context) {
+        self.choose(Some(only), frame, ctx);
+    }
+
+    /// The button in the top bar and its menu.
+    pub fn menu(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         ui.menu_button("Text files", |ui| {
-            let free = self.working.is_none() && self.choosing.is_none();
+            let free = self.free();
             let asked = self.finding.as_ref().is_some_and(|(asked, _)| *asked);
             let look = egui::Button::new("Import from text files…");
             if ui
@@ -280,22 +287,12 @@ impl TagFiles {
                 self.look(true, ui.ctx());
             }
             ui.separator();
-            let hover = "Writes picture.jpg.txt files into a folder you choose. \
-                         Files already there are never written over.";
             if ui
                 .add_enabled(free, egui::Button::new("Export all to text files…"))
-                .on_hover_text(hover)
+                .on_hover_text(EXPORT_HOVER)
                 .clicked()
             {
                 self.choose(None, frame, ui.ctx());
-            }
-            let some = egui::Button::new(format!("Export selected ({selected}) to text files…"));
-            if ui
-                .add_enabled(free && selected > 0, some)
-                .on_hover_text(hover)
-                .clicked()
-            {
-                self.choose(Some(selection()), frame, ui.ctx());
             }
         });
     }

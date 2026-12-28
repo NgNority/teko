@@ -1,0 +1,290 @@
+//! The menu that a right click on a picture opens, at the pointer. It acts on
+//! what is selected, and takes all clicks while it is open.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui::{
+    self, Align, Area, Button, Color32, Event, Id, Key, Layout, Order, PointerButton, Pos2,
+    RichText, Sense, Separator, Ui, UiKind, WidgetInfo, vec2,
+};
+
+use crate::grid::Grid;
+use crate::selection::Selection;
+use crate::tag_files::EXPORT_HOVER;
+use crate::tagging::{Change, Panel, RATINGS, Summary, Targets, rose};
+
+/// The width of what is in the menu.
+const WIDTH: f32 = 226.0;
+/// The height of its rows.
+const ROW: f32 = 28.0;
+const LETTER: f32 = 40.0;
+const HEART: f32 = 34.0;
+
+/// What was chosen that is for the window to do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Chosen {
+    /// Show the file at this place large.
+    Open(usize),
+    /// Write the text files of what is selected.
+    Export,
+}
+
+/// What the menu is over.
+pub struct Around<'a> {
+    pub grid: &'a Grid,
+    /// The files in the grid.
+    pub files: &'a Arc<[PathBuf]>,
+    pub selection: &'a mut Selection,
+    /// Rates and makes favorites. `None` if there is no library.
+    pub panel: Option<&'a mut Panel>,
+    /// Whether an export can be started.
+    pub export: bool,
+}
+
+struct Opened {
+    at: Pos2,
+    /// The picture that was right-clicked, and its place among the files.
+    file: PathBuf,
+    place: usize,
+    /// What the selected pictures have, once the library has said.
+    summary: Option<Arc<Summary>>,
+    /// Enter was pressed, to open the picture.
+    enter: bool,
+}
+
+#[derive(Default)]
+pub struct PictureMenu {
+    opened: Option<Opened>,
+}
+
+impl PictureMenu {
+    pub fn is_open(&self) -> bool {
+        self.opened.is_some()
+    }
+
+    /// Opens the menu at `at`, for a right click on the file at `place`. A
+    /// place without a file closes it.
+    fn open(&mut self, ctx: &egui::Context, at: Pos2, place: usize, files: &[PathBuf]) {
+        egui::Popup::close_all(ctx);
+        // What the selection had is not what it has now, so no summary.
+        self.opened = files.get(place).map(|file| Opened {
+            at,
+            file: file.clone(),
+            place,
+            summary: None,
+            enter: false,
+        });
+        ctx.request_repaint();
+    }
+
+    pub fn close(&mut self) {
+        self.opened = None;
+    }
+
+    /// While the menu is open, takes all keys and typed text but those that
+    /// rate, make favorites, undo and redo. Call before anything else reads
+    /// them.
+    pub fn keys(&mut self, ctx: &egui::Context) {
+        let Some(opened) = &mut self.opened else {
+            return;
+        };
+        let mut close = false;
+        ctx.input_mut(|input| {
+            input.events.retain(|event| match *event {
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    let command = modifiers.command || modifiers.ctrl;
+                    match key {
+                        Key::Escape => close = true,
+                        Key::Enter if !command => opened.enter = true,
+                        Key::Z | Key::Y => return command,
+                        Key::G | Key::S | Key::Q | Key::E | Key::H => return !command,
+                        _ => {}
+                    }
+                    false
+                }
+                Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut => false,
+                _ => true,
+            });
+        });
+        if close {
+            self.close();
+            ctx.request_repaint();
+        }
+    }
+
+    /// Opens the menu on a picture that the grid says was right-clicked, and
+    /// draws it while it is open. Rating and favorite are done here, by the
+    /// panel, and the menu stays open to show them.
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        around: Around,
+        right_clicked: Option<(usize, Pos2)>,
+    ) -> Option<Chosen> {
+        let Around {
+            grid,
+            files,
+            selection,
+            mut panel,
+            export,
+        } = around;
+        if let Some((place, at)) = right_clicked {
+            self.open(ctx, at, place, files);
+        }
+        let opened = self.opened.as_mut()?;
+        // The files may have been listed again since.
+        if files.get(opened.place) != Some(&opened.file) {
+            match files.iter().position(|file| *file == opened.file) {
+                Some(place) => opened.place = place,
+                None => {
+                    self.close();
+                    return None;
+                }
+            }
+        }
+        if selection.len() == 0 {
+            self.close();
+            return None;
+        }
+        let targets = Targets {
+            files,
+            viewing: None,
+            selection,
+        };
+        if let Some(panel) = &mut panel
+            && let Some(summary) = panel.summary(targets)
+        {
+            opened.summary = Some(summary);
+        }
+
+        let id = Id::unique("picture menu");
+        // It stays within the window.
+        let area = Area::new(id)
+            .kind(UiKind::Modal)
+            .order(Order::Foreground)
+            .sense(Sense::hover())
+            .fixed_pos(opened.at);
+        let frame = egui::Frame::popup(&ctx.global_style())
+            .inner_margin(5.0)
+            .corner_radius(8);
+        let summary = opened.summary.clone();
+        let (mut open, mut change, mut exports) = (opened.enter, None, false);
+        let modal = egui::Modal::new(id)
+            .area(area)
+            .frame(frame)
+            .backdrop_color(Color32::TRANSPARENT)
+            .show(ctx, |ui| {
+                ui.set_width(WIDTH);
+                let button = Button::new("Open").shortcut_text("Enter");
+                open |= item(ui, true, button).clicked();
+                ui.separator();
+                change = marks(ui, panel.is_some(), summary.as_deref());
+                ui.separator();
+                let button = Button::new("Export tags to text files…");
+                exports = item(ui, export, button)
+                    .on_hover_text(EXPORT_HOVER)
+                    .clicked();
+            });
+
+        if let Some(change) = change
+            && let Some(panel) = &mut panel
+        {
+            panel.apply(change, targets);
+        }
+        let place = opened.place;
+        let outside = &modal.backdrop_response;
+        if open {
+            self.close();
+            return Some(Chosen::Open(place));
+        }
+        if exports {
+            self.close();
+            return Some(Chosen::Export);
+        }
+        if outside.secondary_clicked()
+            && let Some(at) = outside.interact_pointer_pos()
+        {
+            // On another picture, the menu moves there. Not through the window
+            // for managing tags.
+            let covered = panel.is_some_and(|panel| panel.managing());
+            match (!covered)
+                .then(|| grid.right_click(at, selection))
+                .flatten()
+            {
+                Some(place) => self.open(ctx, at, place, files),
+                None => self.close(),
+            }
+            ctx.request_repaint();
+        } else if outside.clicked() || outside.clicked_by(PointerButton::Middle) {
+            self.close();
+            ctx.request_repaint();
+        }
+        None
+    }
+}
+
+/// One line of the menu.
+fn item(ui: &mut Ui, enabled: bool, button: Button<'_>) -> egui::Response {
+    ui.scope(|ui| {
+        egui::containers::menu::menu_style(ui.style_mut());
+        ui.spacing_mut().button_padding = vec2(9.0, 2.0);
+        ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
+            ui.add_enabled(enabled, button.min_size(vec2(WIDTH, ROW)))
+        })
+        .inner
+    })
+    .inner
+}
+
+/// The row with a letter for each rating, and the heart. Returns what was
+/// asked for.
+fn marks(ui: &mut Ui, enabled: bool, summary: Option<&Summary>) -> Option<Change> {
+    let mut change = None;
+    let size = vec2(WIDTH, ROW);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().button_padding.x = 0.0;
+        if !enabled {
+            ui.disable();
+        }
+        for (_, rating, name, letter) in RATINGS {
+            let on = summary.is_some_and(|summary| summary.rating == Some(Some(rating)));
+            let button = Button::new(letter)
+                .selected(on)
+                .corner_radius(6)
+                .min_size(vec2(LETTER, ROW));
+            let response = ui.add(button);
+            response.widget_info(|| WidgetInfo::selected(egui::Role::Button, enabled, on, name));
+            if response.on_hover_text(name).clicked() {
+                change = Some(Change::Rating(rating));
+            }
+        }
+        ui.add(Separator::default().vertical());
+        let all = summary
+            .is_some_and(|summary| summary.pictures > 0 && summary.favorites == summary.pictures);
+        let mut heart = RichText::new(if all { "♥" } else { "♡" }).size(18.0);
+        if all {
+            heart = heart.color(rose(ui.visuals().dark_mode));
+        }
+        let button = Button::new(heart)
+            .frame_when_inactive(false)
+            .corner_radius(6)
+            .min_size(vec2(HEART, ROW));
+        let response = ui.add(button);
+        response
+            .widget_info(|| WidgetInfo::selected(egui::Role::CheckBox, enabled, all, "Favorite"));
+        if response.on_hover_text("Favorite").clicked() {
+            change = Some(Change::Favorite);
+        }
+    });
+    change
+}
+
+#[cfg(test)]
+mod tests;

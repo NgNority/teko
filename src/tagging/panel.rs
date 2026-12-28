@@ -37,7 +37,7 @@ const SHORT: f32 = 360.0;
 /// panel scrolls as a whole.
 const TAGS_HEIGHT: f32 = 96.0;
 /// The keys that rate, in the order of the ratings.
-const RATINGS: [(Key, Rating, &str, &str); 4] = [
+pub const RATINGS: [(Key, Rating, &str, &str); 4] = [
     (Key::G, Rating::General, "General", "G"),
     (Key::S, Rating::Sensitive, "Sensitive", "S"),
     (Key::Q, Rating::Questionable, "Questionable", "Q"),
@@ -189,9 +189,8 @@ impl Panel {
     }
 
     /// Acts on the keys, taking the ones it uses out of the input. Call before
-    /// anything else reads them, and only while the panel is shown or tags are
-    /// being managed. `shown` says whether the panel is: only undo and redo
-    /// work without it. Returns whether a tag is being typed, so that nothing
+    /// anything else reads them. `shown` says whether the panel is, or the menu
+    /// on a picture: only undo and redo work without them. Returns whether a tag is being typed, so that nothing
     /// else should act on keys.
     pub fn keys(&mut self, ctx: &egui::Context, targets: Targets, shown: bool) -> bool {
         if self.manager.confirming(ctx) {
@@ -267,7 +266,8 @@ impl Panel {
         self.focus
     }
 
-    fn apply(&mut self, change: Change, targets: Targets) {
+    /// Does `change` to the targets, as one step of the undo history.
+    pub fn apply(&mut self, change: Change, targets: Targets) {
         self.worker.ask(Request::Apply(change, targets.files()));
     }
 
@@ -294,12 +294,7 @@ impl Panel {
             self.recorded = recorded;
             self.refresh();
         }
-        let key = targets.key();
-        if self.asked != Some(key) {
-            self.asked = Some(key);
-            self.number += 1;
-            self.worker.ask(Request::Show(self.number, targets.files()));
-        }
+        self.ask_about(targets);
 
         let mut go = None;
         let (undoes, redoes) = {
@@ -341,6 +336,31 @@ impl Panel {
                     .show(ui, |ui| self.details(ui, targets, vocabulary));
             });
         go
+    }
+
+    fn ask_about(&mut self, targets: Targets) {
+        let key = targets.key();
+        if self.asked != Some(key) {
+            self.asked = Some(key);
+            self.number += 1;
+            self.worker.ask(Request::Show(self.number, targets.files()));
+        }
+    }
+
+    /// What the targets have, or `None` while the library has yet to say. It
+    /// is for the menu on a picture, which is there while the panel is hidden.
+    pub fn summary(&mut self, targets: Targets) -> Option<Arc<Summary>> {
+        self.ask_about(targets);
+        let news = self.worker.news();
+        let (number, summary) = news.summary.as_ref()?;
+        (*number == self.number).then(|| Arc::clone(summary))
+    }
+
+    /// Call in a frame that does not show the panel, so that its box for tags
+    /// no longer counts as being typed in.
+    pub fn hidden(&mut self) {
+        self.typing = false;
+        self.focus = false;
     }
 
     /// The file name or number of pictures, with undo and redo beside it.
@@ -782,7 +802,7 @@ fn gold(dark: bool) -> Color32 {
 }
 
 /// The colour of the heart of a favourite.
-fn rose(dark: bool) -> Color32 {
+pub fn rose(dark: bool) -> Color32 {
     if dark {
         Color32::from_rgb(255, 125, 146)
     } else {

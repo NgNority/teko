@@ -16,6 +16,7 @@ use crate::icons::{Icon, IconButton};
 use crate::indexer::Listing;
 use crate::library::Library;
 use crate::memory;
+use crate::picture_menu::{Around, Chosen, PictureMenu};
 use crate::preview::is_gif;
 use crate::readout::Readout;
 use crate::scan::Scan;
@@ -63,6 +64,8 @@ pub struct BooruManager {
     found: Option<Results>,
     grid: Grid,
     selection: Selection,
+    /// The menu on a right-clicked picture.
+    menu: PictureMenu,
     /// The file shown large, in place of the grid.
     viewer: Option<Viewer>,
     clock: Clock,
@@ -133,6 +136,7 @@ impl BooruManager {
             found: None,
             grid,
             selection: Selection::default(),
+            menu: PictureMenu::default(),
             viewer: None,
             moving: 0,
             sleep: None,
@@ -305,6 +309,7 @@ impl BooruManager {
         };
         let files = self.found.as_ref().map_or(all, |found| &found.files);
         if !self.settings.details || files.is_empty() {
+            panel.hidden();
             return;
         }
         let targets = Targets {
@@ -324,6 +329,43 @@ impl BooruManager {
             }
         }
         ui.ctx().request_repaint();
+    }
+
+    /// The menu on a right-clicked picture, and what was picked in it.
+    fn picture_menu(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        right_clicked: Option<(usize, egui::Pos2)>,
+    ) {
+        let Folder::Listed(all, _) = &self.folder else {
+            self.menu.close();
+            return;
+        };
+        let files = Arc::clone(self.found.as_ref().map_or(all, |found| &found.files));
+        let around = Around {
+            grid: &self.grid,
+            files: &files,
+            selection: &mut self.selection,
+            panel: self.tagging.as_mut(),
+            export: self.tag_files.as_ref().is_some_and(TagFiles::free),
+        };
+        match self.menu.show(ctx, around, right_clicked) {
+            Some(Chosen::Open(place)) => {
+                self.viewer = Some(Viewer::open(files, place, ctx));
+                ctx.request_repaint();
+            }
+            Some(Chosen::Export) => {
+                if let Some(tag_files) = &mut self.tag_files {
+                    let chosen = self.selection.chosen();
+                    let only = chosen
+                        .filter_map(|index| files.get(index).cloned())
+                        .collect();
+                    tag_files.export(only, frame, ctx);
+                }
+            }
+            None => {}
+        }
     }
 
     /// Goes back to the grid. If the arrows moved to another file, that one
@@ -472,9 +514,13 @@ impl eframe::App for BooruManager {
         let mut typing = false;
         // Nor are any for what a window is over.
         let covered = exporting || self.settings_window.is_open();
+        // The menu on a picture takes the keys that are not for what it has.
+        if covered || self.viewer.is_some() {
+            self.menu.close();
+        }
+        self.menu.keys(ui.ctx());
         if let Some(panel) = &mut self.tagging
             && !covered
-            && (self.settings.details || panel.managing())
             && let Folder::Listed(all, _) = &self.folder
         {
             let files = self.found.as_ref().map_or(all, |found| &found.files);
@@ -483,7 +529,8 @@ impl eframe::App for BooruManager {
                 viewing: self.viewer.as_ref().map(Viewer::index),
                 selection: &self.selection,
             };
-            typing = panel.keys(ui.ctx(), targets, self.settings.details);
+            let shown = self.settings.details || self.menu.is_open();
+            typing = panel.keys(ui.ctx(), targets, shown);
         }
         let mut close = !typing
             && !covered
@@ -529,19 +576,8 @@ impl eframe::App for BooruManager {
                         }
                         if let Some(folders) = &mut self.folders {
                             folders.menu(ui, frame);
-                            if let (Some(tag_files), Folder::Listed(files, _)) =
-                                (&mut self.tag_files, &self.folder)
-                            {
-                                // The selection counts places among what a search
-                                // found, when the grid shows that.
-                                let files = self.found.as_ref().map_or(files, |found| &found.files);
-                                let selected = self.selection.len();
-                                tag_files.menu(ui, frame, selected, || {
-                                    let chosen = self.selection.chosen();
-                                    chosen
-                                        .filter_map(|index| files.get(index).cloned())
-                                        .collect()
-                                });
+                            if let Some(tag_files) = &mut self.tag_files {
+                                tag_files.menu(ui, frame);
                             }
                             ui.separator();
                         }
@@ -627,6 +663,7 @@ impl eframe::App for BooruManager {
         self.details(ui);
 
         (self.moving, self.sleep, self.settled) = (0, None, false);
+        let mut right_clicked = None;
         egui::CentralPanel::default().show(ui, |ui| match &mut self.folder {
             Folder::Opening | Folder::Scanning(_) => {
                 ui.centered_and_justified(|ui| ui.spinner());
@@ -661,6 +698,7 @@ impl eframe::App for BooruManager {
                 let shown = self.grid.show(ui, files, &mut self.selection, |place| {
                     thumbnails.picture(order.as_ref().map_or(place, |o| o[place] as usize))
                 });
+                right_clicked = shown.menu;
                 if files.is_empty() {
                     ui.painter().text(
                         space.center(),
@@ -697,6 +735,7 @@ impl eframe::App for BooruManager {
                 (self.moving, self.sleep, self.settled) = (tick.moving, tick.wake, tick.settled);
             }
         });
+        self.picture_menu(ui.ctx(), frame, right_clicked);
     }
 }
 

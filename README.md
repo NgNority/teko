@@ -69,6 +69,22 @@ or takes one out, and Shift-click selects everything in between. The arrow keys
 move the selection, with Shift to extend it, Cmd or Ctrl+A selects everything
 and Esc selects nothing.
 
+### The menu on a picture
+
+Right-click a picture, or Ctrl-click it on a Mac, for a menu. A picture that was
+not selected becomes the only one selected, and on a selected one the menu acts
+on the whole selection.
+
+- **Open** shows the picture you clicked large, as Enter does.
+- **G, S, Q, E** and the heart rate the selected pictures and make them
+  favorites, as in the tags panel, also while the panel is hidden. Pointing at a
+  letter shows its full name. The menu stays open to show what you set, and one
+  undo takes each change back.
+- **Export tags to text files…** writes a text file for each selected picture,
+  as described under [Tags in text files](#tags-in-text-files).
+
+Esc or a click elsewhere closes the menu and leaves the selection as it is.
+
 ### Looking at one picture
 
 Double-click a picture or press Enter to see it large. The left and right arrow
@@ -113,7 +129,9 @@ shows how many, with a button to add it to the rest.
 | Cmd or Ctrl + Shift + Z, or Ctrl + Y | redo |
 
 The same rating, stars or favorite again takes it off. These keys work while the
-panel is shown. Undo lasts until the app is closed.
+panel is shown. Undo and redo work without it too, and G, S, Q, E and H also
+while the [menu on a picture](#the-menu-on-a-picture) is open. Undo lasts until
+the app is closed.
 
 ### Managing tags
 
@@ -217,8 +235,10 @@ in a tag become `_`. `artist:`, `character:`, `series:` (or `copyright:`) and
 `meta:` say what sort of tag it is, and `rating:g`, `s`, `q` or `e` gives the
 rating.
 
-"Export all to text files…" and "Export selected" write such files into a folder
-you choose, and never write over a file that is already there. They are laid out
+"Export all to text files…" in the "Text files" menu, and "Export tags to text
+files…" in the [menu on a picture](#the-menu-on-a-picture) for the selected ones,
+write such files into a folder you choose, and never write over a file that is
+already there. They are laid out
 as your pictures are, so choosing the pictures' own folder puts each one beside
 its picture. Pictures from several added folders each get a folder of their own
 inside the one you chose. Pictures without tags or a rating get no file.
