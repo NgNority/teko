@@ -12,6 +12,7 @@ use eframe::egui;
 use crate::dialog;
 use crate::indexer::{Activity, FolderStatus, Indexer, Listing, Status};
 use crate::library::FolderId;
+use crate::messages::{Message, Of};
 use crate::number::grouped;
 use crate::searcher::Changes;
 use crate::transfer::Transfer;
@@ -112,7 +113,7 @@ impl Folders {
         self.status.failed.as_deref()
     }
 
-    /// What the library is busy with, to show in the top bar.
+    /// What the library is busy with, to show in the bottom bar.
     pub fn activity(&self) -> Option<String> {
         match self.status.activity {
             Activity::Idle => None,
@@ -227,25 +228,15 @@ impl Folders {
         }
     }
 
-    /// Shows what could not be done, until it is dismissed.
-    pub fn notices(&mut self, ui: &mut egui::Ui) {
-        if self.notices.is_empty() {
-            return;
-        }
-        egui::Panel::top("notices").show(ui, |ui| {
-            let mut dismissed = None;
-            for (number, notice) in self.notices.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    if ui.button("Dismiss").clicked() {
-                        dismissed = Some(number);
-                    }
-                    ui.colored_label(ui.visuals().warn_fg_color, notice);
-                });
-            }
-            if let Some(number) = dismissed {
-                self.dismiss(number);
-            }
-        });
+    /// What could not be done, for the card, until it is dismissed.
+    pub fn messages(&self, messages: &mut Vec<Message>) {
+        let notices = self.notices.iter().enumerate();
+        messages.extend(notices.map(|(place, text)| Message::Notice {
+            text: text.clone(),
+            problem: true,
+            of: Of::Folders,
+            place,
+        }));
     }
 
     /// Opens the system's dialog for folders, without stopping the window.

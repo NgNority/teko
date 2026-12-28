@@ -17,6 +17,7 @@ use crate::history::History;
 use crate::indexer::Listing;
 use crate::library::Library;
 use crate::memory;
+use crate::messages::{Answer, Messages, Of};
 use crate::number::grouped;
 use crate::picture_menu::{Around, Chosen, PictureMenu};
 use crate::preview::is_gif;
@@ -71,6 +72,8 @@ pub struct BooruManager {
     menu: PictureMenu,
     /// Shows files in the system's file manager.
     reveal: Reveal,
+    /// The card with what the app has to say.
+    messages: Messages,
     /// The file shown large, in place of the grid.
     viewer: Option<Viewer>,
     clock: Clock,
@@ -143,6 +146,7 @@ impl BooruManager {
             selection: Selection::default(),
             menu: PictureMenu::default(),
             reveal: Reveal::default(),
+            messages: Messages::default(),
             viewer: None,
             moving: 0,
             sleep: None,
@@ -438,6 +442,44 @@ impl BooruManager {
         ui.ctx().request_repaint();
     }
 
+    /// The card over the bottom of `space` with what there is to say, and what
+    /// was clicked on it.
+    fn messages(&mut self, ctx: &egui::Context, space: egui::Rect) {
+        let mut messages = Vec::new();
+        if let Some(folders) = &self.folders {
+            folders.messages(&mut messages);
+        }
+        if let Some(tag_files) = &self.tag_files {
+            tag_files.messages(&mut messages);
+        }
+        let Some(answer) = self.messages.show(ctx, space, &messages) else {
+            return;
+        };
+        match answer {
+            Answer::Dismiss(Of::Folders, place) => {
+                if let Some(folders) = &mut self.folders {
+                    folders.dismiss(place);
+                }
+            }
+            Answer::Dismiss(Of::TagFiles, place) => {
+                if let Some(tag_files) = &mut self.tag_files {
+                    tag_files.dismiss(place);
+                }
+            }
+            Answer::Import => {
+                if let Some(tag_files) = &mut self.tag_files {
+                    tag_files.import_offer(ctx);
+                }
+            }
+            Answer::Decline => {
+                if let Some(tag_files) = &mut self.tag_files {
+                    tag_files.decline();
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
     /// The menu on a right-clicked picture, and what was picked in it.
     fn picture_menu(
         &mut self,
@@ -694,13 +736,6 @@ impl eframe::App for BooruManager {
             }
         }
 
-        if let Some(folders) = &mut self.folders {
-            folders.notices(ui);
-        }
-        if let Some(tag_files) = &mut self.tag_files {
-            tag_files.bar(ui);
-        }
-
         if chosen {
             self.apply_settings();
         }
@@ -739,7 +774,7 @@ impl eframe::App for BooruManager {
             central = central.inner_margin(0).fill(viewer::BACKDROP);
         }
         let central = egui::CentralPanel::default().frame(central);
-        central.show(ui, |ui| match &mut self.folder {
+        let central = central.show(ui, |ui| match &mut self.folder {
             Folder::Opening | Folder::Scanning(_) => {
                 ui.centered_and_justified(|ui| ui.spinner());
             }
@@ -810,6 +845,7 @@ impl eframe::App for BooruManager {
                 (self.moving, self.sleep, self.settled) = (tick.moving, tick.wake, tick.settled);
             }
         });
+        self.messages(ui.ctx(), central.response.rect);
         self.picture_menu(ui.ctx(), frame, right_clicked);
     }
 }

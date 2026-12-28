@@ -18,6 +18,7 @@ mod indexer;
 mod library;
 mod loader;
 mod memory;
+mod messages;
 mod number;
 mod picture_menu;
 mod playback;

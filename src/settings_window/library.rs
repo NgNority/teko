@@ -68,7 +68,7 @@ pub(super) fn folders(ui: &mut Ui, view: &LibraryView<'_>) -> Option<Asked> {
             ui.weak(activity);
         }
     });
-    // Also in the bar behind the window, where they cannot be read well.
+    // Also in the card behind the window, where they cannot be read well.
     for (number, notice) in view.notices.iter().enumerate() {
         ui.add_space(4.0);
         ui.horizontal(|ui| {

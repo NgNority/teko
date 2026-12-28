@@ -49,6 +49,16 @@ what is still being done with them, such as "adding 120 of 3,000", and at the
 right the slider for the size of the thumbnails. Both bars have other controls
 while [one picture](#looking-at-one-picture) is shown.
 
+## Messages
+
+What the app has to say is on a card over the bottom of the grid, or of the one
+picture shown: the offer to import tags from text files, how an import or export
+of text files went, and what could not be done, such as adding a folder. It
+takes no room from the pictures. With more than one message, the card shows the
+latest and says how many more there are. What went wrong stays until you press
+"Dismiss". What could not be done with a folder is also listed under Library in
+the settings.
+
 ## Folders
 
 Add a folder with "Add folder…", under Library in the settings, by dropping it
@@ -258,8 +268,9 @@ version of the app is upgraded, and one from a newer version is refused.
 
 Downloaders can save a picture's tags in a text file beside it. When the app
 finds `picture.jpg.txt`, or else `picture.txt`, with tags the library does not
-have, it says how many and offers to import them. "Import from text files…",
-under Import and export in the settings, looks again, also after "No thanks".
+have, it says how many and offers to import them on the
+[message card](#messages). "Import from text files…", under Import and export in
+the settings, looks again, also after "No thanks".
 Imported tags are marked as such, and never undo what you did by hand.
 
 A file holds one tag to a line, or several with commas between them, and spaces
