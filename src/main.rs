@@ -3,6 +3,9 @@
 
 mod animation;
 mod app;
+// The app does not tag in the background yet: only its own process is used.
+#[allow(dead_code, unused_imports)]
+mod autotag;
 mod bars;
 mod bench;
 mod cache;
@@ -79,7 +82,12 @@ struct Options {
 }
 
 fn main() -> ExitCode {
-    let options = match parse(std::env::args_os().skip(1)) {
+    // The app started again by itself, to run a tagger. It opens no window.
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == autotag::ARGUMENT).is_some() {
+        return autotag::serve(args);
+    }
+    let options = match parse(args) {
         Ok(options) => options,
         Err(message) => {
             eprintln!("{message}\n\n{USAGE}");

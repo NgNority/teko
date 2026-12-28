@@ -377,6 +377,29 @@ To time searches over 100,000 made-up pictures with about 35 tags each:
 cargo test --release search_speed -- --ignored --nocapture
 ```
 
+## Automatic tagging
+
+Not offered in the window yet. What is there runs a tagger, a neural network
+that gives a picture tags, in a process of its own: the app starts itself again
+for it, so a crash in a graphics driver cannot take the app down, and the
+tagger's memory is given back after a minute with nothing to do.
+
+A tagger is a folder holding an ONNX model, its list of tags and `tagger.txt`,
+which says how the model takes its pictures; `src/autotag/model.rs` describes
+the file. It runs on the graphics card through WebGPU, or on the processor where
+that fails.
+
+It runs on Apple silicon Macs, and on 64-bit x86 Windows and Linux. Intel Macs
+and ARM computers with Windows or Linux can run the app but not a tagger. On
+Linux the app needs glibc 2.38 or newer, such as Ubuntu 24.04.
+
+ONNX Runtime, which runs the models, makes the program 30 to 40 MB larger. It
+brings a library for WebGPU that has to stay in the same folder as the program,
+9 MB on a Mac and 12 MB on Linux (`libwebgpu_dawn.dylib`, `libwebgpu_dawn.so`,
+or on Windows `webgpu_dawn.dll` and the files beside it). `cargo build` puts it
+there, after downloading both from `cdn.pyke.io` the first time. On a Mac and on
+Linux what it puts there is a link, so a copy of the app needs the file itself.
+
 ## Benchmark
 
 ```sh

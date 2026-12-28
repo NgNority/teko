@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use super::store::SETTINGS;
 use super::*;
+use crate::autotag::{Model, SETTINGS};
 use crate::testing::TempDir;
 
 /// What the server does with one request instead of answering it properly.
@@ -679,5 +679,30 @@ fn real_download() {
             tagger.download_bytes(graphics),
             start.elapsed().as_secs_f32()
         );
+    }
+}
+
+/// The settings files that downloads write are ones the app can run.
+#[test]
+fn every_built_in_tagger_has_settings_that_are_read() {
+    for tagger in &BUILT_IN {
+        for graphics in [true, false] {
+            let dir = TempDir::new(&format!("built-in-{}-{graphics}", tagger.id));
+            for file in tagger.files(graphics) {
+                let text = match file.name {
+                    "selected_tags.csv" => "tag_id,name,category,count\n0,sky,0,1\n1,general,9,1\n",
+                    "ram_tag_list_threshold.txt" => "0.5\n0.5\n",
+                    _ => "sky\ncat\n",
+                };
+                fs::write(dir.path().join(file.name), text).unwrap();
+            }
+            let settings = tagger.settings_file(graphics);
+            fs::write(dir.path().join(SETTINGS), settings).unwrap();
+            let model = Model::open(dir.path()).unwrap();
+            assert_eq!(
+                (model.name(), model.version()),
+                (tagger.name, tagger.version)
+            );
+        }
     }
 }

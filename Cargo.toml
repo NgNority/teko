@@ -5,13 +5,13 @@ edition = "2024"
 rust-version = "1.96"
 publish = false
 
-# Only for the trial of the automatic taggers in examples/try-tagger.rs. The app
-# does not use them.
+# For the trial of the automatic taggers in examples/try-tagger.rs. The app has
+# WebGPU without any of these.
 [features]
-try-tagger = ["dep:ort"]
-webgpu = ["ort?/webgpu"]
-coreml = ["ort?/coreml"]
-directml = ["ort?/directml"]
+try-tagger = []
+webgpu = []
+coreml = ["ort/coreml"]
+directml = ["ort/directml"]
 
 [dependencies]
 # Default features include the wgpu renderer.
@@ -38,14 +38,6 @@ unicode-normalization = "0.1.26"
 # Certificates are checked the way the system does it.
 ureq = { version = "3.6.1", default-features = false, features = ["rustls", "platform-verifier"] }
 sha2 = "0.11.3"
-# ONNX Runtime, to try the automatic taggers.
-ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = [
-    "std",
-    "download-binaries",
-    "copy-dylibs",
-    "tls-native",
-    "api-31",
-] }
 
 # Asking the file manager to show a file. The accessibility support that comes
 # with eframe already builds it.
@@ -66,6 +58,20 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
+] }
+
+# ONNX Runtime, which runs the automatic taggers. There is a ready-made build of
+# it with the graphics card (WebGPU) for Apple silicon Macs and for 64-bit x86
+# Windows (MSVC) and Linux. build.rs names the same targets. `tls-rustls`
+# downloads it without OpenSSL, with what `ureq` above builds anyway.
+[target.'cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(windows, target_env = "msvc", target_arch = "x86_64"), all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = [
+    "std",
+    "download-binaries",
+    "copy-dylibs",
+    "tls-rustls",
+    "api-31",
+    "webgpu",
 ] }
 
 [[example]]

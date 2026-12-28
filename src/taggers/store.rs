@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::{BUILT_IN, Failure, Tagger, space};
 
 /// The settings file in a tagger's folder.
-pub(super) const SETTINGS: &str = "tagger.txt";
+pub(super) use crate::autotag::SETTINGS;
 
 /// How long to wait before each new try after a lost connection. Any progress
 /// starts it over.
