@@ -34,6 +34,10 @@ pollster = "1.0.3"
 jiff = "1"
 # Exports: two ways of writing a name are one file to a Mac.
 unicode-normalization = "0.1.26"
+# Downloading taggers, the only use of the internet, and checking what arrives.
+# Certificates are checked the way the system does it.
+ureq = { version = "3.6.1", default-features = false, features = ["rustls", "platform-verifier"] }
+sha2 = "0.11.3"
 # ONNX Runtime, to try the automatic taggers.
 ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = [
     "std",
@@ -49,13 +53,14 @@ ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, fea
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 # `libc`, and `windows-sys` but for showing files, are used to ask the system
-# how much memory the app is using.
-[target.'cfg(target_os = "macos")'.dependencies]
+# how much memory the app is using and how much disk space is free.
+[target.'cfg(unix)'.dependencies]
 libc = "0.2.192"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",

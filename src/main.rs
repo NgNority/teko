@@ -42,6 +42,9 @@ mod stats;
 mod suggest;
 mod tag_files;
 mod tag_menu;
+// The window has no use for it until the settings offer the taggers.
+#[allow(dead_code, unused_imports)]
+mod taggers;
 mod tagging;
 #[cfg(test)]
 mod testing;
