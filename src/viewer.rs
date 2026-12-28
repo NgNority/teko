@@ -6,12 +6,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Color32, Event, Key, MouseWheelUnit, PointerButton, Pos2, Rect, Sense, TextureHandle,
-    TextureOptions, Vec2, pos2, vec2,
+    self, Align, Atom, Color32, Event, IdSalt, Key, Layout, MouseWheelUnit, PointerButton, Pos2,
+    Rect, Role, Sense, TextureHandle, TextureOptions, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::animation::{Animation, Next};
 use crate::full::{AHEAD, Decoded, Decoders, Request};
+use crate::icons::Icon;
+use crate::number::grouped;
 use crate::thumbnails::Shown;
 use crate::tiles::Tiles;
 
@@ -24,6 +26,12 @@ const EARLY: Duration = Duration::from_millis(4);
 /// Later than this and a GIF carries on from now instead of hurrying to catch
 /// up.
 const STALLED: Duration = Duration::from_millis(250);
+/// What is behind the picture.
+pub const BACKDROP: Color32 = Color32::from_gray(0x14);
+/// The buttons to the previous and next file, over the sides of the picture.
+const ARROW: Vec2 = vec2(40.0, 56.0);
+/// How far in from the side they are.
+const INSET: f32 = 12.0;
 /// What the viewer does something with.
 const KEYS: [Key; 12] = [
     Key::Escape,
@@ -135,6 +143,29 @@ struct Playing {
     due: Instant,
 }
 
+/// One of the buttons over the sides of the picture.
+struct Arrow {
+    response: egui::Response,
+    icon: Icon,
+    /// There is a file that way.
+    enabled: bool,
+}
+
+impl Arrow {
+    fn paint(&self, ui: &egui::Ui) {
+        let hovered = self.enabled && self.response.hovered();
+        let fill = Color32::from_gray(if hovered { 0x46 } else { 0x2a });
+        let colour = if self.enabled {
+            Color32::WHITE
+        } else {
+            Color32::from_gray(0x6e)
+        };
+        let painter = ui.painter();
+        painter.rect_filled(self.response.rect, 8.0, fill);
+        self.icon.paint(painter, self.response.rect, 20.0, colour);
+    }
+}
+
 pub struct Viewer {
     files: Arc<[PathBuf]>,
     index: usize,
@@ -148,8 +179,6 @@ pub struct Viewer {
     playing: Option<Playing>,
     /// The size of the space in pixels, when last drawn.
     space: Vec2,
-    /// The scale the picture was last drawn at.
-    scale: f32,
     /// How long the last frame asked to sleep until the next GIF frame.
     pub sleep: Option<Duration>,
 }
@@ -166,7 +195,6 @@ impl Viewer {
             tiles: Tiles::default(),
             playing: None,
             space: ctx.content_rect().size() * ctx.pixels_per_point(),
-            scale: 1.0,
             sleep: None,
         }
     }
@@ -298,44 +326,118 @@ impl Viewer {
         close
     }
 
-    /// The controls in the top bar. Returns whether to close.
+    /// What the top bar has between its ends: the way back, the file's name
+    /// and place, and the zoom buttons. Returns whether to close.
     pub fn bar(&mut self, ui: &mut egui::Ui) -> bool {
-        let close = ui
-            .button("Back")
-            .on_hover_text("Back to the grid (Esc)")
-            .clicked();
-        if ui.button("Previous").on_hover_text("Left arrow").clicked() {
-            self.previous();
-        }
-        if ui.button("Next").on_hover_text("Right arrow").clicked() {
-            self.next();
-        }
-        ui.separator();
-        let fitted = self.placing.zoom == Zoom::Fit;
-        if ui
-            .selectable_label(fitted, "Fit")
-            .on_hover_text("F")
-            .clicked()
-        {
-            self.zoom_to(Zoom::Fit);
-        }
-        let actual = self.placing.zoom == Zoom::Scale(1.0);
-        if ui
-            .selectable_label(actual, "Actual size")
-            .on_hover_text("1")
-            .clicked()
-        {
-            self.zoom_to(Zoom::Scale(1.0));
-        }
-        if let Some(size) = self.size() {
-            ui.label(format!("{:.0}%", self.scale * 100.0));
-            ui.label(format!("{} × {}", size.x, size.y));
-        }
-        ui.separator();
-        ui.label(format!("{} of {}", self.index + 1, self.files.len()));
-        let name = self.files[self.index].file_name().unwrap_or_default();
-        ui.add(egui::Label::new(name.to_string_lossy()).truncate());
+        let gap = ui.spacing().item_spacing.x;
+        ui.spacing_mut().button_padding.x = 10.0;
+        let mut close = false;
+        // From the right, so that a narrow window cuts the name short and not
+        // the buttons.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // The two zoom buttons stand together.
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let actual = self.placing.zoom == Zoom::Scale(1.0);
+            let button = egui::Button::new("Actual size")
+                .selected(actual)
+                .frame_when_inactive(true);
+            let clicked = ui.add(button).on_hover_text("1").clicked();
+            if clicked {
+                self.zoom_to(Zoom::Scale(1.0));
+            }
+            ui.spacing_mut().item_spacing.x = gap;
+            let fitted = self.placing.zoom == Zoom::Fit;
+            let button = egui::Button::new("Fit")
+                .selected(fitted)
+                .frame_when_inactive(true);
+            if ui.add(button).on_hover_text("F").clicked() {
+                self.zoom_to(Zoom::Fit);
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                close = back_button(ui);
+                self.title(ui);
+            });
+        });
         close
+    }
+
+    /// The file's name and its place among the others, in the middle of what
+    /// is left of the top bar.
+    fn title(&self, ui: &mut egui::Ui) {
+        let name = self.files[self.index].file_name().unwrap_or_default();
+        let name = name.to_string_lossy();
+        let place = format!(
+            "{} of {}",
+            grouped(self.index + 1),
+            grouped(self.files.len())
+        );
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let width = |text: &str| {
+            let galley = ui
+                .painter()
+                .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE);
+            galley.size().x.ceil()
+        };
+        let gap = ui.spacing().item_spacing.x;
+        let rest = ui.available_width();
+        let place_width = width(&place);
+        let name_width = width(&name).min((rest - gap - place_width).max(0.0));
+        ui.add_space(((rest - name_width - gap - place_width) / 2.0).max(0.0));
+        let size = vec2(name_width, ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+            let name = egui::RichText::new(name).strong();
+            ui.add(egui::Label::new(name).truncate());
+        });
+        ui.label(place);
+    }
+
+    /// The picture's size in pixels and the zoom, for the bottom bar, once
+    /// known.
+    pub fn details(&self) -> Option<(String, String)> {
+        let size = self.size()?;
+        let scale = self.placing.scale(size, self.space);
+        Some((
+            format!("{} × {}", size.x, size.y),
+            format!("{:.0}%", scale * 100.0),
+        ))
+    }
+
+    /// The buttons to the previous and next file, unless there is only one.
+    /// Call after the picture's own space is allocated, so that they are over
+    /// it.
+    fn arrows(&self, ui: &mut egui::Ui, area: Rect) -> Option<[Arrow; 2]> {
+        if self.files.len() < 2 {
+            return None;
+        }
+        let top = area.center().y - ARROW.y / 2.0;
+        let sides = [
+            (
+                Icon::Previous,
+                "Previous picture",
+                "Left arrow",
+                area.left() + INSET,
+                self.index > 0,
+            ),
+            (
+                Icon::Next,
+                "Next picture",
+                "Right arrow",
+                area.right() - INSET - ARROW.x,
+                self.index + 1 < self.files.len(),
+            ),
+        ];
+        Some(sides.map(|(icon, name, key, left, enabled)| {
+            let rect = Rect::from_min_size(pos2(left, top).round(), ARROW);
+            // They sense drags too, or one that starts on them would move the
+            // picture beneath. For the same reason they are never disabled.
+            let response = ui.interact(rect, ui.scope_id().with(name), Sense::click_and_drag());
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+            Arrow {
+                response: response.on_hover_text(key),
+                icon,
+                enabled,
+            }
+        }))
     }
 
     /// Takes what has been decoded, and asks for what is wanted next.
@@ -380,8 +482,44 @@ impl Viewer {
         let ctx = ui.ctx().clone();
         let points = ctx.pixels_per_point();
         self.space = (area.size() * points).max(Vec2::splat(1.0));
+        // What the bars, drawn before this, were told.
+        let told = self.details();
+        let arrows = self.arrows(ui, area);
         self.receive();
         self.sleep = None;
+        if let Some(size) = self.size() {
+            let over_arrow = arrows
+                .iter()
+                .flatten()
+                .find_map(|arrow| arrow.response.hover_pos());
+            self.input(ui, &response, over_arrow, area, size);
+        }
+        self.picture(ui, area, placeholder);
+        for arrow in arrows.iter().flatten() {
+            arrow.paint(ui);
+        }
+        if let Some([previous, next]) = arrows {
+            // Once drawn, as `placeholder` is of the file they leave.
+            let before = self.index;
+            if previous.response.clicked() {
+                self.previous();
+            }
+            if next.response.clicked() {
+                self.next();
+            }
+            if self.index != before {
+                ctx.request_repaint();
+            }
+        }
+        if self.details() != told {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Draws the picture itself, or what stands in for it.
+    fn picture(&mut self, ui: &mut egui::Ui, area: Rect, placeholder: Option<Shown>) {
+        let ctx = ui.ctx().clone();
+        let points = ctx.pixels_per_point();
         let painter = ui.painter_at(area);
         // From the top left of the space in pixels, to points on screen.
         let on_screen = |rect: Rect| {
@@ -392,9 +530,6 @@ impl Viewer {
             )
         };
 
-        if let Some(size) = self.size() {
-            self.input(ui, &response, area, size);
-        }
         let Some(size) = self.size() else {
             if let Some(Decoded::Failed(error)) = self.decoded.get(&self.index) {
                 let text = format!("Could not show this file: {error}");
@@ -422,7 +557,6 @@ impl Viewer {
         };
 
         self.placing.settle(size, self.space);
-        self.scale = self.placing.scale(size, self.space);
         let whole = on_screen(self.placing.rect(size, self.space));
         match self.decoded.get(&self.index) {
             Some(Decoded::Still(still)) => {
@@ -445,7 +579,14 @@ impl Viewer {
     }
 
     /// Zooms and drags with the mouse or trackpad.
-    fn input(&mut self, ui: &egui::Ui, response: &egui::Response, area: Rect, size: Vec2) {
+    fn input(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        over_arrow: Option<Pos2>,
+        area: Rect,
+        size: Vec2,
+    ) {
         let points = ui.ctx().pixels_per_point();
         let from_middle = |at: Pos2| (at - area.center()) * points;
         if response.dragged_by(PointerButton::Primary) {
@@ -462,7 +603,8 @@ impl Viewer {
             self.placing
                 .zoom_to(zoom, from_middle(at), size, self.space);
         }
-        let Some(pointer) = response.hover_pos() else {
+        // The wheel and the pinch work over the arrows too.
+        let Some(pointer) = response.hover_pos().or(over_arrow) else {
             return;
         };
         let at = from_middle(pointer);
@@ -549,93 +691,20 @@ impl Viewer {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SPACE: Vec2 = Vec2::new(1000.0, 800.0);
-
-    #[test]
-    fn fitting_fills_the_space_and_keeps_the_proportions() {
-        let mut placing = Placing::default();
-        let picture = vec2(4000.0, 2000.0);
-        placing.settle(picture, SPACE);
-        assert_eq!(placing.scale(picture, SPACE), 0.25);
-        let expected = Rect::from_min_size(pos2(0.0, 150.0), vec2(1000.0, 500.0));
-        assert_eq!(placing.rect(picture, SPACE), expected);
+/// The button that goes back to the grid. Returns whether it was clicked.
+fn back_button(ui: &mut egui::Ui) -> bool {
+    let icon = IdSalt::new("back");
+    let button = egui::Button::new((Atom::custom(icon, Vec2::splat(14.0)), "Back"));
+    let drawn = button.atom_ui(ui);
+    if let Some(rect) = drawn.rect(icon) {
+        let colour = ui.style().interact(&drawn.response).fg_stroke.color;
+        Icon::Back.paint(ui.painter(), rect, 14.0, colour);
     }
-
-    #[test]
-    fn zooming_keeps_the_point_under_the_pointer() {
-        let picture = vec2(4000.0, 4000.0);
-        let mut placing = Placing::default();
-        placing.settle(picture, SPACE);
-        let at = vec2(100.0, -200.0);
-        let under = |placing: &Placing| placing.centre + at / placing.scale(picture, SPACE);
-        placing.zoom_to(Zoom::Scale(1.0), Vec2::ZERO, picture, SPACE);
-        let before = under(&placing);
-        placing.zoom_by(2.0, at, picture, SPACE);
-        assert_eq!(placing.zoom, Zoom::Scale(2.0));
-        assert!((under(&placing) - before).length() < 0.01);
-    }
-
-    #[test]
-    fn zoom_stays_between_fitted_and_the_most() {
-        let picture = vec2(4000.0, 4000.0);
-        let mut placing = Placing::default();
-        placing.zoom_by(0.5, Vec2::ZERO, picture, SPACE);
-        assert_eq!(placing.zoom, Zoom::Fit);
-        placing.zoom_by(1e6, Vec2::ZERO, picture, SPACE);
-        assert_eq!(placing.zoom, Zoom::Scale(LARGEST_SCALE));
-
-        // A small picture is fitted larger than it is, and can be zoomed out
-        // to its own size.
-        let small = vec2(100.0, 100.0);
-        let mut placing = Placing::default();
-        assert_eq!(placing.scale(small, SPACE), 8.0);
-        placing.zoom_by(0.01, Vec2::ZERO, small, SPACE);
-        assert_eq!(placing.zoom, Zoom::Scale(1.0));
-    }
-
-    #[test]
-    fn the_picture_cannot_be_dragged_away() {
-        let picture = vec2(3000.0, 500.0);
-        let mut placing = Placing {
-            zoom: Zoom::Scale(1.0),
-            centre: vec2(-50.0, 9000.0),
-        };
-        placing.settle(picture, SPACE);
-        // Against the left edge, and in the middle of the shorter side.
-        assert_eq!(placing.centre, vec2(500.0, 250.0));
-        placing.centre.x = 1e6;
-        placing.settle(picture, SPACE);
-        assert_eq!(placing.centre.x, 2500.0);
-    }
-
-    #[test]
-    fn keys_it_uses_go_no_further() {
-        let ctx = egui::Context::default();
-        let files: Arc<[PathBuf]> = ["a.png", "b.png"].map(PathBuf::from).into();
-        let mut viewer = Viewer::open(files, 0, &ctx);
-        let key = |key| Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
-        let input = egui::RawInput {
-            events: vec![key(Key::ArrowRight), key(Key::Escape), key(Key::Tab)],
-            ..Default::default()
-        };
-        let mut left = Vec::new();
-        let mut close = false;
-        let mut output = ctx.run_ui(input, |ui| {
-            close = viewer.keys(ui.ctx());
-            left = ui.input(|input| input.events.clone());
-        });
-        output.textures_delta.clear();
-        assert!(close && viewer.moved() && viewer.index() == 1);
-        assert_eq!(left, [key(Key::Tab)]);
-    }
+    drawn
+        .response
+        .on_hover_text("Back to the grid (Esc)")
+        .clicked()
 }
+
+#[cfg(test)]
+mod tests;

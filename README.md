@@ -46,7 +46,8 @@ for the settings, and the button that shows or hides the tags panel.
 
 Along the bottom: how many pictures the library has, how many are selected and
 what is still being done with them, such as "adding 120 of 3,000", and at the
-right the slider for the size of the thumbnails.
+right the slider for the size of the thumbnails. Both bars have other controls
+while [one picture](#looking-at-one-picture) is shown.
 
 ## Folders
 
@@ -107,8 +108,12 @@ Esc or a click elsewhere closes the menu and leaves the selection as it is.
 
 ### Looking at one picture
 
-Double-click a picture or press Enter to see it large. The left and right arrow
-keys go to the previous and next file, and Esc goes back to the grid.
+Double-click a picture or press Enter to see it large. The arrows over the left
+and right sides of the picture, and the left and right arrow keys, go to the
+previous and next file. "Back" at the left end of the top bar, or Esc, goes back
+to the grid. The top bar also has the file's name and its place, such as "12 of
+48", then "Fit", "Actual size", the gear and the tags panel button. The bottom
+bar shows the zoom and the picture's size in pixels.
 
 A picture starts fitted to the window. F or 0 fits it again, 1 shows it at its
 actual size, and + and - zoom. So do a mouse wheel and a pinch on a trackpad,

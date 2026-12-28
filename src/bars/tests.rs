@@ -32,6 +32,7 @@ fn controls(window: Vec2, label: &str) -> Vec<(String, Rect)> {
             let ends = Top {
                 sidebar: Some(&mut sidebar),
                 tags: Some(&mut tags),
+                viewing: false,
                 settings_open: false,
                 may_open_settings: true,
             };
@@ -43,7 +44,7 @@ fn controls(window: Vec2, label: &str) -> Vec<(String, Rect)> {
                 locked: false,
             };
             let readout = "60 fps    frame 16.7 ms, worst 20.1    memory 187 MB";
-            bottom(ui, &status, Some(readout), Some(size));
+            bottom(ui, &status, Some(readout), Some(End::Grid(size)));
         });
         // There is no GPU to give the font texture to.
         output.textures_delta.clear();

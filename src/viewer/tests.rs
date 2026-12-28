@@ -1,0 +1,338 @@
+use eframe::egui::accesskit::{self, Role};
+use eframe::egui::{Modifiers, MouseWheelUnit, TouchPhase};
+
+use super::*;
+use crate::bars::{self, Top};
+use crate::testing::TempDir;
+
+const SPACE: Vec2 = Vec2::new(1000.0, 800.0);
+
+#[test]
+fn fitting_fills_the_space_and_keeps_the_proportions() {
+    let mut placing = Placing::default();
+    let picture = vec2(4000.0, 2000.0);
+    placing.settle(picture, SPACE);
+    assert_eq!(placing.scale(picture, SPACE), 0.25);
+    let expected = Rect::from_min_size(pos2(0.0, 150.0), vec2(1000.0, 500.0));
+    assert_eq!(placing.rect(picture, SPACE), expected);
+}
+
+#[test]
+fn zooming_keeps_the_point_under_the_pointer() {
+    let picture = vec2(4000.0, 4000.0);
+    let mut placing = Placing::default();
+    placing.settle(picture, SPACE);
+    let at = vec2(100.0, -200.0);
+    let under = |placing: &Placing| placing.centre + at / placing.scale(picture, SPACE);
+    placing.zoom_to(Zoom::Scale(1.0), Vec2::ZERO, picture, SPACE);
+    let before = under(&placing);
+    placing.zoom_by(2.0, at, picture, SPACE);
+    assert_eq!(placing.zoom, Zoom::Scale(2.0));
+    assert!((under(&placing) - before).length() < 0.01);
+}
+
+#[test]
+fn zoom_stays_between_fitted_and_the_most() {
+    let picture = vec2(4000.0, 4000.0);
+    let mut placing = Placing::default();
+    placing.zoom_by(0.5, Vec2::ZERO, picture, SPACE);
+    assert_eq!(placing.zoom, Zoom::Fit);
+    placing.zoom_by(1e6, Vec2::ZERO, picture, SPACE);
+    assert_eq!(placing.zoom, Zoom::Scale(LARGEST_SCALE));
+
+    // A small picture is fitted larger than it is, and can be zoomed out
+    // to its own size.
+    let small = vec2(100.0, 100.0);
+    let mut placing = Placing::default();
+    assert_eq!(placing.scale(small, SPACE), 8.0);
+    placing.zoom_by(0.01, Vec2::ZERO, small, SPACE);
+    assert_eq!(placing.zoom, Zoom::Scale(1.0));
+}
+
+#[test]
+fn the_picture_cannot_be_dragged_away() {
+    let picture = vec2(3000.0, 500.0);
+    let mut placing = Placing {
+        zoom: Zoom::Scale(1.0),
+        centre: vec2(-50.0, 9000.0),
+    };
+    placing.settle(picture, SPACE);
+    // Against the left edge, and in the middle of the shorter side.
+    assert_eq!(placing.centre, vec2(500.0, 250.0));
+    placing.centre.x = 1e6;
+    placing.settle(picture, SPACE);
+    assert_eq!(placing.centre.x, 2500.0);
+}
+
+#[test]
+fn keys_it_uses_go_no_further() {
+    let ctx = egui::Context::default();
+    let files: Arc<[PathBuf]> = ["a.png", "b.png"].map(PathBuf::from).into();
+    let mut viewer = Viewer::open(files, 0, &ctx);
+    let key = |key| Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let input = egui::RawInput {
+        events: vec![key(Key::ArrowRight), key(Key::Escape), key(Key::Tab)],
+        ..Default::default()
+    };
+    let mut left = Vec::new();
+    let mut close = false;
+    let mut output = ctx.run_ui(input, |ui| {
+        close = viewer.keys(ui.ctx());
+        left = ui.input(|input| input.events.clone());
+    });
+    output.textures_delta.clear();
+    assert!(close && viewer.moved() && viewer.index() == 1);
+    assert_eq!(left, [key(Key::Tab)]);
+}
+
+const SCREEN: Vec2 = vec2(800.0, 600.0);
+/// The smallest the window can be, as set in `main.rs`.
+const SMALLEST: Vec2 = vec2(480.0, 320.0);
+/// Where the arrows are when the picture has all of `SCREEN`.
+const PREVIOUS: Pos2 = pos2(32.0, 300.0);
+const NEXT: Pos2 = pos2(768.0, 300.0);
+const MIDDLE: Pos2 = pos2(400.0, 300.0);
+
+/// The viewer alone in a window, over files on disk that are larger than it.
+struct Open {
+    ctx: egui::Context,
+    viewer: Viewer,
+    time: f64,
+    /// Whether the top bar is drawn too.
+    top: bool,
+    window: Vec2,
+    /// What the last frame told screen readers.
+    nodes: Vec<(accesskit::NodeId, accesskit::Node)>,
+    _dir: TempDir,
+}
+
+impl Open {
+    fn new(label: &str, files: usize) -> Self {
+        let dir = TempDir::new(label);
+        let files: Vec<PathBuf> = (0..files)
+            .map(|index| {
+                let path = dir
+                    .path()
+                    .join(format!("a rather long name for picture {index}.png"));
+                image::RgbImage::new(1600, 1200).save(&path).unwrap();
+                path
+            })
+            .collect();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let viewer = Viewer::open(files.into(), 0, &ctx);
+        let mut open = Self {
+            ctx,
+            viewer,
+            time: 0.0,
+            top: false,
+            window: SCREEN,
+            nodes: Vec::new(),
+            _dir: dir,
+        };
+        open.until_decoded();
+        open
+    }
+
+    fn run(&mut self, events: Vec<Event>) {
+        // Close enough together that a press and release are a click.
+        self.time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.window)),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let mut output = self.ctx.run_ui(input, |ui| {
+            if self.top {
+                let (mut tags, viewer) = (true, &mut self.viewer);
+                let ends = Top {
+                    sidebar: None,
+                    tags: Some(&mut tags),
+                    viewing: true,
+                    settings_open: false,
+                    may_open_settings: true,
+                };
+                bars::top(ui, ends, |ui| {
+                    viewer.bar(ui);
+                });
+            }
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| self.viewer.show(ui, None));
+        });
+        // There is no GPU to give the font texture to.
+        output.textures_delta.clear();
+        if let Some(update) = output.platform_output.accesskit_update {
+            self.nodes = update.nodes;
+        }
+    }
+
+    /// Runs frames until the file on screen is decoded, on its own thread.
+    fn until_decoded(&mut self) {
+        let start = Instant::now();
+        while self.viewer.size().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(10), "never decoded");
+            std::thread::sleep(Duration::from_millis(5));
+            self.run(Vec::new());
+        }
+        for _ in 0..3 {
+            self.run(Vec::new());
+        }
+    }
+
+    fn button(&mut self, at: Pos2, pressed: bool) {
+        self.run(vec![Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    fn click(&mut self, at: Pos2) {
+        // Not soon enough after the last to be a double one.
+        self.time += 1.0;
+        self.run(vec![Event::PointerMoved(at)]);
+        self.button(at, true);
+        self.button(at, false);
+        self.until_decoded();
+    }
+
+    fn drag(&mut self, from: Pos2, by: Vec2) {
+        self.time += 1.0;
+        self.run(vec![Event::PointerMoved(from)]);
+        self.button(from, true);
+        for step in 1..=4 {
+            let at = from + by * (step as f32 / 4.0);
+            self.run(vec![Event::PointerMoved(at)]);
+        }
+        self.button(from + by, false);
+        self.until_decoded();
+    }
+
+    /// The buttons drawn, with their names and places.
+    fn buttons(&self) -> Vec<(String, Rect)> {
+        self.nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Button)
+            .map(|(_, node)| {
+                let bounds = node.bounds().expect("a button without a place");
+                let rect = Rect::from_min_max(
+                    Pos2::new(bounds.x0 as f32, bounds.y0 as f32),
+                    Pos2::new(bounds.x1 as f32, bounds.y1 as f32),
+                );
+                (node.label().unwrap_or_default().to_owned(), rect)
+            })
+            .collect()
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.buttons().into_iter().map(|(name, _)| name).collect()
+    }
+}
+
+#[test]
+fn the_arrows_at_the_sides_go_to_the_files_beside() {
+    let mut open = Open::new("viewer-arrows", 3);
+    assert_eq!(open.names(), ["Previous picture", "Next picture"]);
+    // There is nothing before the first.
+    open.click(PREVIOUS);
+    assert_eq!(open.viewer.index(), 0);
+    open.click(NEXT);
+    open.click(NEXT);
+    assert_eq!(open.viewer.index(), 2);
+    open.click(NEXT);
+    assert_eq!(open.viewer.index(), 2);
+    open.click(PREVIOUS);
+    assert_eq!(open.viewer.index(), 1);
+}
+
+#[test]
+fn an_arrow_never_starts_a_drag_or_a_double_click() {
+    let mut open = Open::new("viewer-arrow-drag", 3);
+    open.click(NEXT);
+    open.viewer.zoom_to(Zoom::Scale(1.0));
+    open.run(Vec::new());
+    let before = open.viewer.placing;
+    // Both ways, on an arrow that leads somewhere and from one onto the
+    // picture.
+    for from in [PREVIOUS, NEXT] {
+        open.drag(from, (MIDDLE - from) * 0.5);
+        assert_eq!(open.viewer.placing, before);
+    }
+    // Nor does one that leads nowhere.
+    open.viewer.go(0);
+    open.until_decoded();
+    open.viewer.zoom_to(Zoom::Scale(1.0));
+    let before = open.viewer.placing;
+    open.drag(PREVIOUS, vec2(100.0, 60.0));
+    assert_eq!(open.viewer.placing, before);
+    // Two clicks close together are not a double click on the picture.
+    open.click(PREVIOUS);
+    open.button(PREVIOUS, true);
+    open.button(PREVIOUS, false);
+    assert_eq!(open.viewer.placing, before);
+    // The picture itself still drags and double-clicks.
+    open.drag(MIDDLE, vec2(100.0, 60.0));
+    assert_ne!(open.viewer.placing.centre, before.centre);
+    open.click(MIDDLE);
+    open.button(MIDDLE, true);
+    open.button(MIDDLE, false);
+    assert_eq!(open.viewer.placing.zoom, Zoom::Fit);
+}
+
+#[test]
+fn the_wheel_zooms_over_an_arrow_too() {
+    let mut open = Open::new("viewer-arrow-wheel", 2);
+    let fitted = open.viewer.details().expect("decoded");
+    assert_eq!(fitted, ("1600 × 1200".to_owned(), "50%".to_owned()));
+    open.run(vec![Event::PointerMoved(NEXT)]);
+    open.run(vec![Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: vec2(0.0, 1.0),
+        phase: TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    }]);
+    let (_, zoom) = open.viewer.details().expect("decoded");
+    assert_eq!(zoom, "62%");
+    assert_eq!(open.viewer.index(), 0);
+}
+
+#[test]
+fn one_picture_alone_has_no_arrows() {
+    let open = Open::new("viewer-one", 1);
+    assert_eq!(open.names(), Vec::<String>::new());
+}
+
+#[test]
+fn the_top_bar_fits_the_smallest_window() {
+    let mut open = Open::new("viewer-bar", 2);
+    (open.top, open.window) = (true, SMALLEST);
+    for _ in 0..4 {
+        open.run(Vec::new());
+    }
+    let buttons = open.buttons();
+    let names: Vec<&str> = buttons.iter().map(|(name, _)| name.as_str()).collect();
+    for name in ["Back", "Fit", "Actual size", "Settings"] {
+        assert!(names.contains(&name), "{name:?} is not in {names:?}");
+    }
+    assert_eq!(buttons.len(), 7, "{buttons:?}");
+    let window = Rect::from_min_size(Pos2::ZERO, SMALLEST);
+    for (place, (name, rect)) in buttons.iter().enumerate() {
+        assert!(window.contains_rect(*rect), "{name:?} at {rect}");
+        for (other, its) in &buttons[place + 1..] {
+            assert!(
+                !rect.shrink(0.5).intersects(*its),
+                "{name:?} at {rect} is over {other:?} at {its}"
+            );
+        }
+    }
+}

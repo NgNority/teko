@@ -1,5 +1,6 @@
 //! The two bars that frame the window: the controls along the top, and along the
-//! bottom how many pictures there are and how large they are shown.
+//! bottom how many pictures there are and how large they are shown, or how large
+//! the one picture on screen is.
 
 use std::ops::RangeInclusive;
 
@@ -21,6 +22,8 @@ pub struct Top<'a> {
     pub sidebar: Option<&'a mut bool>,
     /// The same for the tags panel.
     pub tags: Option<&'a mut bool>,
+    /// One picture is shown large, and the panel has its tags.
+    pub viewing: bool,
     pub settings_open: bool,
     pub may_open_settings: bool,
 }
@@ -49,7 +52,11 @@ pub fn top(ui: &mut Ui, top: Top, middle: impl FnOnce(&mut Ui)) -> Clicked {
         // The far end first, so that a narrow window does not push it out.
         ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
             if let Some(shown) = top.tags {
-                let name = "Show or hide the tags of the selected pictures";
+                let name = if top.viewing {
+                    "Show or hide the tags of this picture"
+                } else {
+                    "Show or hide the tags of the selected pictures"
+                };
                 clicked.panel |= panel_button(ui, Icon::TagsPanel, name, shown);
             }
             ui.add_enabled_ui(top.may_open_settings, |ui| {
@@ -101,20 +108,36 @@ pub struct Size<'a> {
     pub locked: bool,
 }
 
-/// Draws the bottom bar: `status` at the left, the slider at the right, and the
+/// What the bottom bar has at its right end.
+pub enum End<'a> {
+    /// Beside the grid, the thumbnail size.
+    Grid(Size<'a>),
+    /// Of the picture shown large, its size in pixels and the zoom.
+    Picture { pixels: String, zoom: String },
+}
+
+/// Draws the bottom bar: `status` at the left, `end` at the right, and the
 /// speed and memory numbers between them when they are on.
-pub fn bottom(ui: &mut Ui, status: &str, readout: Option<&str>, size: Option<Size>) {
+pub fn bottom(ui: &mut Ui, status: &str, readout: Option<&str>, end: Option<End>) {
     egui::Panel::bottom("status").show(ui, |ui| {
         ui.horizontal(|ui| {
-            // The slider first, so that long words do not push it out.
+            // The right end first, so that long words do not push it out.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(size) = size {
-                    ui.spacing_mut().slider_width = SLIDER;
-                    picture(ui, Icon::LargeCell, 15.0);
-                    let slider = egui::Slider::new(size.cell, size.sizes).show_value(false);
-                    ui.add_enabled(!size.locked, slider)
-                        .on_hover_text("Thumbnail size");
-                    picture(ui, Icon::SmallCells, 13.0);
+                match end {
+                    Some(End::Grid(size)) => {
+                        ui.spacing_mut().slider_width = SLIDER;
+                        picture(ui, Icon::LargeCell, 15.0);
+                        let slider = egui::Slider::new(size.cell, size.sizes).show_value(false);
+                        ui.add_enabled(!size.locked, slider)
+                            .on_hover_text("Thumbnail size");
+                        picture(ui, Icon::SmallCells, 13.0);
+                    }
+                    Some(End::Picture { pixels, zoom }) => {
+                        ui.label(pixels).on_hover_text("Size in pixels");
+                        ui.add_space(8.0);
+                        ui.label(zoom).on_hover_text("Zoom");
+                    }
+                    None => {}
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.shrink_clip_rect(ui.max_rect().expand(2.0));

@@ -15,8 +15,6 @@ const LINE: f32 = 1.4;
 /// The straight pieces that a quarter of a circle is drawn with.
 const QUARTER: usize = 6;
 
-// Some are for the view of one picture, which is still to come.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Settings,

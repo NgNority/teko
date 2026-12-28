@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use crate::bars::{self, Size, Top};
+use crate::bars::{self, End, Size, Top};
 use crate::bench::{Bench, Setup, Step};
 use crate::cache::Cache;
 use crate::folders::Folders;
@@ -33,7 +33,7 @@ use crate::stats::{Clock, Timing};
 use crate::tag_files::TagFiles;
 use crate::tagging::{Panel, Targets};
 use crate::thumbnails::{Picture, Thumbnails};
-use crate::viewer::Viewer;
+use crate::viewer::{self, Viewer};
 
 /// A sleep shorter than this is no longer than a frame of the screen.
 const SHORT_SLEEP: Duration = Duration::from_millis(20);
@@ -674,6 +674,7 @@ impl eframe::App for BooruManager {
             let top = Top {
                 sidebar: sidebar.then_some(&mut self.settings.sidebar),
                 tags: self.tagging.is_some().then_some(&mut self.settings.details),
+                viewing: self.viewer.is_some(),
                 settings_open: self.settings_window.is_open(),
                 may_open_settings: may_open,
             };
@@ -715,19 +716,30 @@ impl eframe::App for BooruManager {
             .settings
             .speed_and_memory
             .then(|| self.readout.text(now, textures, self.moving));
-        let size = self.viewer.is_none().then(|| Size {
-            cell: &mut self.grid.cell,
-            sizes: CELL_SIZES,
-            locked: self.bench.is_some(),
-        });
-        bars::bottom(ui, &status, readout, size);
+        let end = match &self.viewer {
+            Some(viewer) => viewer
+                .details()
+                .map(|(pixels, zoom)| End::Picture { pixels, zoom }),
+            None => Some(End::Grid(Size {
+                cell: &mut self.grid.cell,
+                sizes: CELL_SIZES,
+                locked: self.bench.is_some(),
+            })),
+        };
+        bars::bottom(ui, &status, readout, end);
 
         self.sidebar(ui);
         self.details(ui);
 
         (self.moving, self.sleep, self.settled) = (0, None, false);
         let mut right_clicked = None;
-        egui::CentralPanel::default().show(ui, |ui| match &mut self.folder {
+        // One picture fills its space to the edges.
+        let mut central = egui::Frame::central_panel(ui.style());
+        if self.viewer.is_some() {
+            central = central.inner_margin(0).fill(viewer::BACKDROP);
+        }
+        let central = egui::CentralPanel::default().frame(central);
+        central.show(ui, |ui| match &mut self.folder {
             Folder::Opening | Folder::Scanning(_) => {
                 ui.centered_and_justified(|ui| ui.spinner());
             }
