@@ -10,10 +10,10 @@ use jiff::tz::TimeZone;
 use crate::library::{Category, Kind, Rating};
 
 /// The names that make `name:value` a filter rather than a tag.
-pub const KEYS: [&str; 22] = [
+pub const KEYS: [&str; 25] = [
     "rating", "is", "tagcount", "gentags", "chartags", "copytags", "arttags", "metatags", "width",
     "height", "mpixels", "ratio", "filesize", "filetype", "duration", "date", "added", "age",
-    "folder", "name", "stars", "order",
+    "folder", "name", "stars", "tagger", "tagged", "unsure", "order",
 ];
 
 /// What may follow `key:`, to suggest, each with what it means. All that there
@@ -57,6 +57,18 @@ pub fn values(key: &str) -> &'static [(&'static str, &'static str)] {
             ("<1mo", "this month"),
         ],
         "stars" => &[(">=4", "4 or 5 stars"), ("5", ""), ("0", "not rated")],
+        // The names of the taggers are suggested too, which only the library
+        // knows.
+        "tagger" => &[
+            ("any", "tagged automatically"),
+            ("none", "not tagged automatically"),
+        ],
+        "tagged" => &[
+            ("<1d", "tagged today"),
+            ("<1w", "this week"),
+            ("<1mo", "this month"),
+        ],
+        "unsure" => &[(">0", "tags that only just passed"), (">5", "many of them")],
         "folder" | "name" => &[],
         _ => &[],
     }
@@ -87,6 +99,13 @@ pub enum Filter {
     Stars(Ranges),
     Folder(Pattern),
     Name(Pattern),
+    /// Whether a tagger has looked at it. Those of one name are
+    /// [`super::query::Node::Tagger`].
+    Looked(bool),
+    /// Seconds since a tagger looked at it.
+    Tagged(Ranges),
+    /// How many of its automatic tags only just passed.
+    Unsure(Ranges),
 }
 
 /// Lowercase text to find, in which `*` stands for any run of characters.
@@ -433,6 +452,13 @@ pub fn parse(key: &str, value: &str, zone: &TimeZone) -> Result<Filter, String> 
                 format!("*{text}*")
             }))
         }
+        "tagger" => match value {
+            "any" => Filter::Looked(true),
+            "none" => Filter::Looked(false),
+            _ => return Err(format!("`{value}` is not any or none")),
+        },
+        "tagged" => Filter::Tagged(ranges(value, age)?),
+        "unsure" => Filter::Unsure(ranges(value, whole)?),
         _ => return Err(format!("there is no filter called `{key}`")),
     })
 }

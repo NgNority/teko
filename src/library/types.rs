@@ -34,7 +34,9 @@ ids!(
     /// hash is what two libraries share.
     PictureId,
     TagId,
-    FolderId
+    FolderId,
+    /// A tagger that has looked at pictures in this library.
+    TaggerId
 );
 
 /// What a picture is known by.

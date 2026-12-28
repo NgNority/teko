@@ -18,7 +18,7 @@ use super::query::{self, Node, Problem};
 use super::sort::{By, Order};
 use crate::library::{
     Category, FileRecord, FolderId, Kind, Library, Picture, PictureId, Rating, Records,
-    RelativePath, Result, TagId,
+    RelativePath, Result, TagId, TaggerId, TaggerLook,
 };
 use crate::priority;
 
@@ -40,6 +40,9 @@ const CATEGORY: [Category; CATEGORIES] = [
 pub struct Vocabulary {
     /// The most used first.
     pub tags: Vec<Word>,
+    /// The taggers that pictures were tagged by, as `tagger:` takes them, with
+    /// how many, the most first.
+    pub taggers: Vec<(String, u32)>,
 }
 
 /// A tag and how many of some pictures have it.
@@ -105,6 +108,8 @@ struct Item {
     counts: [u32; CATEGORIES],
     /// Its files that are there, by folder and path.
     files: Vec<File>,
+    /// `None` if no tagger has looked at it.
+    look: Option<TaggerLook>,
 }
 
 /// The tags of one run of pictures, as [`Reading::part`] arranges them.
@@ -294,6 +299,8 @@ pub struct Index {
     names: HashMap<String, u32>,
     folders: HashMap<FolderId, PathBuf>,
     dirs: Dirs,
+    /// The names of the taggers, as `tagger:` takes them.
+    taggers: Vec<(TaggerId, String)>,
     /// Where each place comes when sorted by name. Worked out when first
     /// needed, and dropped when files change.
     name_ranks: OnceLock<Vec<u32>>,
@@ -337,6 +344,7 @@ impl Index {
             items,
             folders,
             dirs,
+            taggers,
             ..
         } = &mut index;
         // What a thread needs to read a run. The files go elsewhere, so they
@@ -349,6 +357,13 @@ impl Index {
         let mut files = || -> Result<()> {
             *folders = read_folders(library)?;
             attach(places, folders, dirs, items, library.files()?);
+            // Read after the pictures, so one added since is passed over.
+            for (picture, look) in library.tagger_looks()? {
+                if let Some(&place) = places.get(&picture) {
+                    items[place as usize].look = Some(look);
+                }
+            }
+            *taggers = read_taggers(library)?;
             Ok(())
         };
         let parts = if threads == 1 {
@@ -459,7 +474,36 @@ impl Index {
             })
             .collect();
         tags.sort_unstable_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
-        Vocabulary { tags }
+        Vocabulary {
+            tags,
+            taggers: self.tagger_counts(),
+        }
+    }
+
+    /// How many pictures a search finds for each tagger that has any.
+    fn tagger_counts(&self) -> Vec<(String, u32)> {
+        let mut counts = vec![0u32; self.taggers.len()];
+        for (place, item) in self.items.iter().enumerate() {
+            if let Some(look) = item.look
+                && self.shown.contains(place as u32)
+                && let Some(at) = self.taggers.iter().position(|&(id, _)| id == look.tagger)
+            {
+                counts[at] += 1;
+            }
+        }
+        // Two names that differ only in case or spaces are one in a search.
+        let mut named: HashMap<&str, u32> = HashMap::new();
+        for ((_, name), count) in self.taggers.iter().zip(counts) {
+            if count > 0 {
+                *named.entry(name).or_default() += count;
+            }
+        }
+        let mut named: Vec<(String, u32)> = named
+            .into_iter()
+            .map(|(name, count)| (name.to_owned(), count))
+            .collect();
+        named.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        named
     }
 
     /// The most common tags of these pictures, implied ones included.
@@ -504,22 +548,29 @@ impl Index {
     pub fn refresh(&mut self, records: &impl Records, pictures: &[PictureId]) -> Result<()> {
         // Everything is read before anything is changed.
         let folders = read_folders(records)?;
+        // A tagger may have looked for the first time.
+        let taggers = read_taggers(records)?;
         let mut seen = HashSet::new();
         let mut read = Vec::new();
         for &id in pictures.iter().filter(|&&id| seen.insert(id)) {
             let picture = records.picture(id)?;
-            let (tags, files) = match picture {
-                Some(_) => (records.tags_of(id)?, records.files_of(id)?),
+            let (tags, files, look) = match picture {
+                Some(_) => (
+                    records.tags_of(id)?,
+                    records.files_of(id)?,
+                    records.tagger_look(id)?,
+                ),
                 None => Default::default(),
             };
-            read.push((id, picture, tags, files));
+            read.push((id, picture, tags, files, look));
         }
         self.folders = folders;
+        self.taggers = taggers;
 
         // What each tag's list loses and gains, applied once at the end.
         let mut lost: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut gained: HashMap<u32, Vec<u32>> = HashMap::new();
-        for (id, picture, on, files) in read {
+        for (id, picture, on, files, look) in read {
             let mut tags: Vec<u32> = on
                 .into_iter()
                 .map(|on| match self.numbers.get(&on.tag.id) {
@@ -557,6 +608,7 @@ impl Index {
                 gained.entry(tag).or_default().push(place);
             }
             item.tags = tags;
+            item.look = look;
             item.files.clear();
             self.attach(files);
             self.shown
@@ -607,6 +659,7 @@ impl Index {
             tags: Vec::new(),
             counts: [0; CATEGORIES],
             files: Vec::new(),
+            look: None,
         });
         self.shown.grow(self.items.len());
         place
@@ -820,20 +873,38 @@ impl Index {
                 }
                 found
             }
+            Node::Tagger { name, span } => {
+                let named: Vec<TaggerId> = self
+                    .taggers
+                    .iter()
+                    .filter(|(_, tagger)| glob(name, tagger))
+                    .map(|&(id, _)| id)
+                    .collect();
+                if named.is_empty() {
+                    problems.push(Problem {
+                        span: span.clone(),
+                        message: unknown_tagger(name),
+                    });
+                }
+                self.by(|item| item.look.is_some_and(|look| named.contains(&look.tagger)))
+            }
             Node::Filter(filter) => self.filtered(filter, now),
         }
     }
 
-    fn filtered(&self, filter: &Filter, now: i64) -> Bits {
-        let by = |keeps: &dyn Fn(&Item) -> bool| {
-            let mut found = Bits::none(self.items.len());
-            for (place, item) in self.items.iter().enumerate() {
-                if keeps(item) {
-                    found.insert(place as u32);
-                }
+    /// The places of the items that `keeps` says yes to.
+    fn by(&self, keeps: impl Fn(&Item) -> bool) -> Bits {
+        let mut found = Bits::none(self.items.len());
+        for (place, item) in self.items.iter().enumerate() {
+            if keeps(item) {
+                found.insert(place as u32);
             }
-            found
-        };
+        }
+        found
+    }
+
+    fn filtered(&self, filter: &Filter, now: i64) -> Bits {
+        let by = |keeps: &dyn Fn(&Item) -> bool| self.by(keeps);
         match filter {
             Filter::Rating(ratings) => {
                 let wanted = |rating: Rating| ratings.contains(&rating);
@@ -880,6 +951,16 @@ impl Index {
             Filter::Name(pattern) => {
                 by(&|item| item.files.iter().any(|file| pattern.matches(&file.name)))
             }
+            Filter::Looked(looked) => by(&|item| item.look.is_some() == *looked),
+            Filter::Tagged(ranges) => by(&|item| {
+                let look = item.look;
+                look.is_some_and(|look| ranges.contains(now.saturating_sub(look.when)))
+            }),
+            // None did, of a picture that no tagger has looked at.
+            Filter::Unsure(ranges) => by(&|item| {
+                let unsure = item.look.map_or(0, |look| look.unsure);
+                ranges.contains(unsure.into())
+            }),
         }
     }
 
@@ -929,6 +1010,7 @@ impl Index {
                     .duration
                     .map_or(none, |length| length.as_millis() as i64),
                 By::Stars => picture.stars.into(),
+                By::Tagged => item.look.map_or(none, |look| look.when),
                 By::Random => shuffle(seed, picture.id.0 as u64) as i64,
             }
         };
@@ -952,6 +1034,26 @@ impl Index {
 fn read_folders(records: &impl Records) -> Result<HashMap<FolderId, PathBuf>> {
     let folders = records.folders()?.into_iter();
     Ok(folders.map(|folder| (folder.id, folder.path)).collect())
+}
+
+/// The taggers by their names, lowercase and with `_` for spaces, as tags are
+/// written, so that a search can name one.
+fn read_taggers(records: &impl Records) -> Result<Vec<(TaggerId, String)>> {
+    let taggers = records.taggers()?.into_iter();
+    Ok(taggers
+        .map(|(id, name)| {
+            let words: Vec<&str> = name.split_whitespace().collect();
+            (id, words.join("_").to_lowercase())
+        })
+        .collect())
+}
+
+fn unknown_tagger(name: &str) -> String {
+    if name.contains('*') {
+        format!("no tagger matching `{name}` has tagged anything here")
+    } else {
+        format!("no tagger called `{name}` has tagged anything here")
+    }
 }
 
 fn unknown(name: &str) -> String {

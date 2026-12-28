@@ -7,7 +7,7 @@ use super::filter::glob;
 use super::*;
 use crate::library::{
     Category, ContentHash, FolderId, Kind, Library, NewPicture, PictureId, Rating, Records,
-    RelativePath, Source, TagId,
+    RelativePath, Source, TagId, TagScore, TaggerResult,
 };
 use crate::testing::TempDir;
 
@@ -129,6 +129,31 @@ impl Fixture {
 
     fn index(&self) -> Index {
         Index::build(&self.library).unwrap()
+    }
+
+    /// Has the tagger called `tagger` find `scores` in a picture, when it
+    /// needs 0.5 for a tag, `ago` seconds before [`NOW`].
+    fn look(&mut self, path: &str, tagger: &str, scores: &[(&str, f32)], ago: i64) -> PictureId {
+        let picture = self.id(path);
+        let result = TaggerResult {
+            picture,
+            tags: scores
+                .iter()
+                .map(|&(name, score)| TagScore {
+                    name: name.to_owned(),
+                    category: Category::General,
+                    score,
+                })
+                .collect(),
+            ratings: Vec::new(),
+        };
+        self.library
+            .edit(|edit| {
+                edit.record_results(tagger, "1", &[result], |_, _| 0.5)?;
+                edit.set_tagged_when(picture, NOW - ago)
+            })
+            .unwrap();
+        picture
     }
 
     fn tag(&self, name: &str) -> TagId {
@@ -789,6 +814,227 @@ fn a_picture_needs_a_file_to_be_found_and_is_found_once() {
     }
     assert_eq!(index.search("red_eyes", &context()).unwrap(), []);
     assert_eq!(index.search("-hat", &context()).unwrap().len(), 2);
+}
+
+/// Four pictures: two that one tagger looked at, one that another did, and one
+/// that none has.
+fn looked_at(label: &str) -> Fixture {
+    let make = |path, added, tags| Make {
+        path,
+        added: NOW - added * DAY,
+        tags,
+        ..Make::default()
+    };
+    let mut fixture = Fixture::new(
+        label,
+        &[
+            make("a.png", 4, "hat"),
+            make("b.png", 3, ""),
+            make("c.png", 2, ""),
+            make("d.png", 1, "hat"),
+        ],
+    );
+    // How many of each only just passed: two, none and one.
+    let sure = 0.9;
+    let barely = 0.55;
+    fixture.look(
+        "a.png",
+        "WD EVA02 canary",
+        &[("sky", barely), ("tree", barely), ("sea", sure)],
+        3 * DAY,
+    );
+    fixture.look("b.png", "WD EVA02 canary", &[("sky", sure)], 60);
+    fixture.look("c.png", "PixAI Tagger 1.0", &[("tree", barely)], 40 * DAY);
+    fixture
+}
+
+#[test]
+fn pictures_are_found_by_the_tagger_that_looked_at_them() {
+    let fixture = looked_at("taggers");
+    let index = fixture.index();
+    let (a, b, c, d) = ("a.png", "b.png", "c.png", "d.png");
+    fixture.check(
+        &index,
+        &[
+            ("tagger:none", &[d]),
+            ("tagger:any", &[a, b, c]),
+            ("-tagger:none", &[a, b, c]),
+            ("-tagger:any", &[d]),
+            // By name, in any case, with `_` for its spaces.
+            ("tagger:wd_eva02_canary", &[a, b]),
+            ("tagger:PixAI_Tagger_1.0", &[c]),
+            ("tagger:pixai*", &[c]),
+            ("tagger:*canary", &[a, b]),
+            ("tagger:*a*", &[a, b, c]),
+            ("-tagger:wd*", &[c, d]),
+            ("tagger:pixai* or tagger:none", &[c, d]),
+            ("~tagger:pixai* ~tagger:none", &[c, d]),
+            ("(tagger:wd* or tagger:none) hat", &[a, d]),
+            ("-(tagger:wd* or tagger:none)", &[c]),
+            ("(tagger:pixai*)", &[c]),
+        ],
+    );
+}
+
+#[test]
+fn pictures_are_found_by_when_they_were_tagged() {
+    let fixture = looked_at("tagged");
+    let index = fixture.index();
+    let (a, b, c, d) = ("a.png", "b.png", "c.png", "d.png");
+    fixture.check(
+        &index,
+        &[
+            // Not the one that was added a day ago: it was never tagged.
+            ("tagged:<2d", &[b]),
+            ("tagged:<1w", &[a, b]),
+            ("tagged:>1mo", &[c]),
+            ("tagged:3d", &[a]),
+            ("tagged:1d..5d", &[a]),
+            // As with `age:`, the two are apart.
+            ("age:<2d", &[d]),
+            ("-tagged:<1w", &[c, d]),
+            ("tagged:<2d or tagged:>1mo", &[b, c]),
+            ("(tagged:<1w or tagger:none) -hat", &[b]),
+        ],
+    );
+    let order = |text| fixture.run(&index, text);
+    // The one no tagger has looked at comes last either way.
+    assert_eq!(order("order:tagged"), [b, a, c, d]);
+    assert_eq!(order("order:tagged_desc"), [b, a, c, d]);
+    assert_eq!(order("order:tagged_asc"), [c, a, b, d]);
+    assert_eq!(order("tagger:wd* order:tagged_asc"), [a, b]);
+}
+
+#[test]
+fn pictures_are_found_by_how_many_tags_only_just_passed() {
+    let fixture = looked_at("unsure");
+    let index = fixture.index();
+    let (a, b, c, d) = ("a.png", "b.png", "c.png", "d.png");
+    fixture.check(
+        &index,
+        &[
+            ("unsure:>0", &[a, c]),
+            ("unsure:>1", &[a]),
+            ("unsure:1", &[c]),
+            ("unsure:1..2", &[a, c]),
+            // None did, of one that was never tagged.
+            ("unsure:0", &[b, d]),
+            ("-unsure:>0", &[b, d]),
+            ("unsure:0 tagger:any", &[b]),
+            ("unsure:>1 or tagger:none", &[a, d]),
+            ("(unsure:>0 or hat) -tagger:pixai*", &[a, d]),
+        ],
+    );
+}
+
+#[test]
+fn mistakes_about_taggers_are_reported_where_they_are() {
+    let fixture = looked_at("tagger-mistakes");
+    let index = fixture.index();
+    for (text, at, says) in [
+        (
+            "tagger:joytag",
+            "tagger:joytag",
+            "no tagger called `joytag` has tagged anything here",
+        ),
+        ("tagger:wd", "tagger:wd", "no tagger called `wd`"),
+        (
+            "hat -tagger:joy*",
+            "-tagger:joy*",
+            "no tagger matching `joy*`",
+        ),
+        ("tagger:", "tagger:", "needs a value"),
+        ("tagged:", "tagged:", "needs a value"),
+        ("tagged:2", "tagged:2", "needs a unit"),
+        ("tagged:today", "tagged:today", "needs a unit"),
+        ("unsure:many", "unsure:many", "not a number"),
+        ("unsure:1.5", "unsure:1.5", "not a whole number"),
+        ("order:unsure", "order:unsure", "no order called"),
+    ] {
+        let found = problems(&index, text);
+        assert_eq!(found.len(), 1, "{text:?}: {found:?}");
+        assert_eq!(found[0].0, at, "{text:?}");
+        assert!(found[0].1.contains(says), "{text:?}: {}", found[0].1);
+    }
+}
+
+#[test]
+fn what_taggers_do_updates_the_index_without_building_it_again() {
+    let mut fixture = looked_at("tagger-updates");
+    let mut index = fixture.index();
+    let up_to_date = |fixture: &Fixture, index: &Index| {
+        let fresh = fixture.index();
+        for text in [
+            "tagger:any",
+            "tagger:none",
+            "tagged:<1w",
+            "unsure:>0",
+            "unsure:>1",
+            "order:tagged",
+        ] {
+            assert_eq!(
+                index.search(text, &context()),
+                fresh.search(text, &context()),
+                "{text:?}"
+            );
+        }
+        assert_eq!(index.vocabulary().taggers, fresh.vocabulary().taggers);
+    };
+    let named = |index: &Index| index.vocabulary().taggers;
+    let count = |name: &str, count| (name.to_owned(), count);
+    assert_eq!(
+        named(&index),
+        [count("wd_eva02_canary", 2), count("pixai_tagger_1.0", 1)]
+    );
+
+    // A tagger that had looked at nothing yet, on a picture no other had and
+    // on one that another had.
+    assert!(index.search("tagger:joytag", &context()).is_err());
+    let d = fixture.look("d.png", "JoyTag", &[("sea", 0.55)], 0);
+    let a = fixture.look("a.png", "JoyTag", &[("sea", 0.9)], 0);
+    index.refresh(&fixture.library, &[d, a]).unwrap();
+    up_to_date(&fixture, &index);
+    assert_eq!(fixture.find(&index, "tagger:joytag"), ["a.png", "d.png"]);
+    assert_eq!(fixture.find(&index, "unsure:>0"), ["c.png", "d.png"]);
+    assert_eq!(
+        named(&index),
+        [
+            count("joytag", 2),
+            count("pixai_tagger_1.0", 1),
+            count("wd_eva02_canary", 1)
+        ]
+    );
+
+    // A hand says a tag that only just passed is right: it is no longer the
+    // tagger's to be unsure of.
+    let sea = fixture.tag("sea");
+    let tree = fixture.tag("tree");
+    let c = fixture.id("c.png");
+    fixture
+        .library
+        .edit(|edit| {
+            edit.add_tag(d, sea, &Source::Hand, 1.0)?;
+            edit.remove_tag(c, tree)
+        })
+        .unwrap();
+    index.refresh(&fixture.library, &[c, d]).unwrap();
+    up_to_date(&fixture, &index);
+    assert_eq!(fixture.find(&index, "unsure:>0"), [""; 0]);
+
+    // Taken off again.
+    fixture
+        .library
+        .edit(|edit| edit.remove_automatic(Some(&[a, d]), true))
+        .unwrap();
+    index.refresh(&fixture.library, &[a, d]).unwrap();
+    up_to_date(&fixture, &index);
+    assert_eq!(fixture.find(&index, "tagger:none"), ["a.png", "d.png"]);
+    assert_eq!(
+        named(&index),
+        [count("pixai_tagger_1.0", 1), count("wd_eva02_canary", 1)]
+    );
+    // It has looked before, so it is no mistake to ask.
+    assert_eq!(fixture.find(&index, "tagger:joytag"), [""; 0]);
 }
 
 /// Searches that between them look at everything the index holds.

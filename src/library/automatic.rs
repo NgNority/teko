@@ -337,6 +337,16 @@ impl Edit<'_> {
         Ok(self.connection().execute(&query, [])?)
     }
 
+    /// Says a tagger looked at `picture` at another time than now.
+    #[cfg(test)]
+    pub(crate) fn set_tagged_when(&self, picture: PictureId, when: i64) -> Result<()> {
+        self.run(
+            "UPDATE autotags SET tagged = ?2 WHERE picture_id = ?1",
+            params![picture, when],
+        )?;
+        Ok(())
+    }
+
     /// Adds to `words` those of a tagger numbered past `newest`.
     fn read_words(
         &self,

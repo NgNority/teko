@@ -1,7 +1,7 @@
 //! The orders results can come in.
 
 /// What may follow `order:`, apart from `_asc` and `_desc`.
-pub const ORDERS: [&str; 13] = [
+pub const ORDERS: [&str; 14] = [
     "added",
     "date",
     "name",
@@ -14,6 +14,7 @@ pub const ORDERS: [&str; 13] = [
     "tagcount",
     "duration",
     "stars",
+    "tagged",
     "random",
 ];
 
@@ -31,6 +32,8 @@ pub enum By {
     Tagcount,
     Duration,
     Stars,
+    /// When a tagger last looked.
+    Tagged,
     Random,
 }
 
@@ -82,6 +85,7 @@ impl Order {
             "tagcount" => By::Tagcount,
             "duration" => By::Duration,
             "stars" => By::Stars,
+            "tagged" => By::Tagged,
             "random" if direction.is_none() => By::Random,
             _ => return Err(format!("there is no order called `{value}`")),
         };

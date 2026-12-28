@@ -10,7 +10,7 @@ use super::path::from_value;
 use super::{
     Alias, Automatic, ContentHash, Edit, FileRecord, Folder, FolderId, Implication, Library,
     Picture, PictureId, PictureTag, RelativePath, Result, SavedSearch, Tag, TagId, TaggedBy,
-    Tagging, tag_name,
+    TaggerId, Tagging, tag_name,
 };
 
 mod sealed {
@@ -120,6 +120,32 @@ pub trait Records: sealed::Database {
                 again: row.get(5)?,
             })
         })
+    }
+
+    /// Every tagger that has looked at a picture here, also one whose tags
+    /// have all gone since.
+    fn taggers(&self) -> Result<Vec<(TaggerId, String)>> {
+        let query = "SELECT id, name FROM taggers ORDER BY id";
+        all(self.database(), query, [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+    }
+
+    /// Every picture that a tagger has looked at, in order. One small record
+    /// for each, so that search stays quick to start.
+    fn tagger_looks(&self) -> Result<Vec<(PictureId, TaggerLook)>> {
+        let query = "SELECT picture_id, tagger_id, tagged, unsure FROM autotags \
+                     WHERE tagger_id IS NOT NULL ORDER BY picture_id";
+        all(self.database(), query, [], |row| {
+            Ok((row.get(0)?, tagger_look(row)?))
+        })
+    }
+
+    /// [`Self::tagger_looks`], of one picture.
+    fn tagger_look(&self, picture: PictureId) -> Result<Option<TaggerLook>> {
+        let query = "SELECT picture_id, tagger_id, tagged, unsure FROM autotags \
+                     WHERE picture_id = ?1 AND tagger_id IS NOT NULL";
+        one(self.database(), query, [picture], tagger_look)
     }
 
     /// The pictures that no tagger has looked at and that have a file, in
@@ -362,6 +388,25 @@ pub trait Records: sealed::Database {
             })
         })
     }
+}
+
+/// The last look a tagger had at a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaggerLook {
+    pub tagger: TaggerId,
+    /// Seconds since 1970.
+    pub when: i64,
+    /// How many of the picture's automatic tags only just passed.
+    pub unsure: u32,
+}
+
+/// Reads the columns of [`Records::tagger_looks`] after the picture's.
+fn tagger_look(row: &Row) -> rusqlite::Result<TaggerLook> {
+    Ok(TaggerLook {
+        tagger: row.get(1)?,
+        when: row.get(2)?,
+        unsure: row.get(3)?,
+    })
 }
 
 /// A picture that waits for a tagger.

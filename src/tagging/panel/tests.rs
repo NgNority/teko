@@ -419,6 +419,7 @@ fn the_list_scrolls_to_the_tag_to_edit() {
     };
     app.vocabulary = Arc::new(Vocabulary {
         tags: words.chain([hat]).collect(),
+        ..Vocabulary::default()
     });
     let ctx = app.ctx.clone();
     app.panel.open_manager(&ctx, Some("hat".to_owned()));

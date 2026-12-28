@@ -34,7 +34,7 @@ const LONG: f32 = 360.0;
 /// The most height of the list of suggestions.
 const LIST_HEIGHT: f32 = 340.0;
 /// What the sort picker offers, by name and by what follows `order:`.
-const SORTS: [(&str, &str); 12] = [
+const SORTS: [(&str, &str); 13] = [
     ("Date added", "added"),
     ("File date", "date"),
     ("Name", "name"),
@@ -46,6 +46,7 @@ const SORTS: [(&str, &str); 12] = [
     ("Tag count", "tagcount"),
     ("Length", "duration"),
     ("Stars", "stars"),
+    ("Date tagged", "tagged"),
     ("Random", "random"),
 ];
 /// The order without an `order:`.

@@ -686,6 +686,7 @@ mod tests {
         };
         let vocabulary = Vocabulary {
             tags: vec![word("rabbit_ears", &["bunny_ears"]), word("hat", &[])],
+            ..Vocabulary::default()
         };
         assert_eq!(fitting(&vocabulary, ""), [0, 1]);
         assert_eq!(fitting(&vocabulary, "ha"), [1]);

@@ -46,10 +46,11 @@ pub use automatic::{
 pub use edit::Edit;
 pub use path::RelativePath;
 pub use portable::{ExportedFile, ExportedFolder, Merged, UNVERIFIED};
-pub use read::{Records, TaggingRun, Waiting};
+pub use read::{Records, TaggerLook, TaggingRun, Waiting};
 pub use types::{
     Alias, Category, ContentHash, FileRecord, Folder, FolderId, Implication, Kind, NewPicture,
-    Picture, PictureId, PictureTag, Rating, SavedSearch, Source, Tag, TagId, Tagging, tag_name,
+    Picture, PictureId, PictureTag, Rating, SavedSearch, Source, Tag, TagId, TaggerId, Tagging,
+    tag_name,
 };
 
 /// How long a write waits for another connection to finish its own.

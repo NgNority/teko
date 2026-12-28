@@ -344,13 +344,18 @@ Numbers and dates take `10`, `>10`, `>=10`, `<10`, `<=10`, `5..20`, `..20`,
 | `age:<2w` | how long ago it was added: `s`, `mi`, `h`, `d`, `w`, `mo`, `y` |
 | `folder:wallpapers`, `name:blue`, `name:*.png` | where the file is, from the added folder down, and what it is called; put quotes round spaces: `name:"my cat"` |
 | `is:favorite`, `stars:>=4` | your own marks |
+| `tagger:none`, `tagger:any` | whether an [automatic tagger](#automatic-tagging) has looked |
+| `tagger:pixai*` | the tagger that looked, by name with `_` for spaces; `*` works as in tag names |
+| `tagged:<2d` | how long ago it was tagged automatically, as `age:` is written |
+| `unsure:>5` | how many of its automatic tags only just passed: scored less than 0.1 above what was needed |
 
 `mpixels:`, `filesize:` and `duration:` alone match all that rounds to what was
 typed, so `filesize:2mb` finds 1.5 to 2.5 MB and `filesize:2.0mb` 1.95 to 2.05.
 
 `order:` takes `added` (newest first), `date`, `name`, `filesize`,
 `width`, `height`, `mpixels`, `landscape`, `portrait`, `tagcount`, `duration`,
-`stars` and `random`. Add `_asc` or `_desc` to choose the direction.
+`stars`, `tagged` (the latest tagged first) and `random`. Add `_asc` or `_desc`
+to choose the direction.
 
 ### Recent searches and common tags
 

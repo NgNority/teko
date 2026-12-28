@@ -33,6 +33,12 @@ pub enum Node {
         name: String,
         span: Range<usize>,
     },
+    /// What `tagger:` names, other than `any` and `none`. A pattern with `*`
+    /// for several. Like a tag, it has to exist.
+    Tagger {
+        name: String,
+        span: Range<usize>,
+    },
     Filter(Filter),
 }
 
@@ -452,6 +458,10 @@ impl<'t> Parser<'t, '_> {
                 }
             }
             return None;
+        }
+        if key == "tagger" && !matches!(value, "" | "any" | "none") {
+            let name = value.to_owned();
+            return Some(Node::Tagger { name, span });
         }
         match filter::parse(key, value, self.zone) {
             Ok(filter) => Some(Node::Filter(filter)),

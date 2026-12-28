@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::library::{
     Category, ContentHash, Kind, Library, NewPicture, PictureId, Rating, Records, RelativePath,
-    Source, TagId,
+    Source, TagId, TaggerResult,
 };
 use crate::testing::TempDir;
 
@@ -78,6 +78,7 @@ pub(crate) fn generate(library: &mut Library, root: &Path, now: i64) {
             for number in (0..2000).step_by(4) {
                 edit.add_alias(&format!("alias{number}"), tags[number])?;
             }
+            let mut looked = Vec::with_capacity(PICTURES);
             for i in 0..PICTURES {
                 let gif = random.below(20) == 0;
                 let id = edit.add_picture(&NewPicture {
@@ -114,7 +115,17 @@ pub(crate) fn generate(library: &mut Library, root: &Path, now: i64) {
                 if random.below(20) == 0 {
                     edit.set_favorite(id, true)?;
                 }
+                looked.push(TaggerResult {
+                    picture: id,
+                    tags: Vec::new(),
+                    ratings: Vec::new(),
+                });
             }
+            // Most have been tagged: what search reads of that is the record,
+            // which holds no tags.
+            let (most, rest) = looked.split_at(PICTURES * 8 / 10);
+            edit.record_results("Speed Tagger", "1", most, |_, _| 0.5)?;
+            edit.record_results("Other", "1", &rest[..rest.len() / 2], |_, _| 0.5)?;
             Ok(())
         })
         .unwrap();
@@ -167,8 +178,12 @@ fn search_speed() {
         "date:2025 added:>2025-06 age:<1y".to_owned(),
         "folder:set1 name:*99*".to_owned(),
         "is:animated duration:>5 stars:>=4 is:favorite".to_owned(),
+        "tagger:any tagged:<1w".to_owned(),
+        "tagger:none or tagger:other".to_owned(),
+        "tagger:speed* -unsure:>5 order:tagged".to_owned(),
         "order:name".to_owned(),
         "order:date".to_owned(),
+        "order:tagged".to_owned(),
         "order:random".to_owned(),
         "order:landscape".to_owned(),
         format!("{first} order:filesize"),
@@ -180,7 +195,7 @@ fn search_speed() {
     let vocabulary = index.vocabulary();
     println!("listed the tags to suggest in {:.1?}", started.elapsed());
     for word in [
-        "t", "tag1", "hair", "_h", "alias1", "-tag19", "rating:", "nothing",
+        "t", "tag1", "hair", "_h", "alias1", "-tag19", "rating:", "tagger:", "nothing",
     ] {
         let started = Instant::now();
         let found = crate::suggest::for_search(&vocabulary, word).len();

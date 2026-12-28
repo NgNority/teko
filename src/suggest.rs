@@ -80,7 +80,7 @@ pub fn for_search(vocabulary: &Vocabulary, word: &str) -> Vec<Suggestion> {
 
     let filter = lower.split_once(':').filter(|(key, _)| KEYS.contains(key));
     let mut found = match filter {
-        Some((key, value)) => filter_values(key, value),
+        Some((key, value)) => filter_values(vocabulary, key, value),
         None => {
             let mut found = tags(vocabulary, bare, MOST);
             let keys: Vec<Suggestion> = KEYS
@@ -112,7 +112,7 @@ pub fn for_search(vocabulary: &Vocabulary, word: &str) -> Vec<Suggestion> {
 }
 
 /// The values of a filter that start with what is typed after its `:`.
-fn filter_values(key: &str, typed: &str) -> Vec<Suggestion> {
+fn filter_values(vocabulary: &Vocabulary, key: &str, typed: &str) -> Vec<Suggestion> {
     // Lists such as `rating:q,e`: the part after the last comma is being typed.
     let listed = matches!(key, "rating" | "filetype");
     let (before, typed) = match typed.rfind(',') {
@@ -124,14 +124,24 @@ fn filter_values(key: &str, typed: &str) -> Vec<Suggestion> {
     } else {
         values(key).to_vec()
     };
-    all.into_iter()
-        .filter(|(value, _)| value.starts_with(typed))
-        .map(|(value, note)| Suggestion {
+    let taggers: &[(String, u32)] = match key {
+        "tagger" => &vocabulary.taggers,
+        _ => &[],
+    };
+    let taggers = taggers
+        .iter()
+        .filter(|(name, _)| name.starts_with(typed))
+        .take(MOST - all.len().min(MOST))
+        .map(|(name, count)| (name.as_str(), "", Some(*count)));
+    let all = all.into_iter().map(|(value, note)| (value, note, None));
+    all.chain(taggers)
+        .filter(|(value, ..)| value.starts_with(typed))
+        .map(|(value, note, count)| Suggestion {
             insert: format!("{key}:{before}{value}"),
             text: format!("{key}:{before}{value}"),
             alias: None,
             category: None,
-            count: None,
+            count,
             note,
         })
         .collect()
@@ -192,6 +202,7 @@ mod tests {
                 word("hair", 5, &[]),
                 word("rat", 2, &[]),
             ],
+            taggers: vec![("joytag".to_owned(), 7), ("wd_eva02_canary".to_owned(), 3)],
         }
     }
 
@@ -232,10 +243,29 @@ mod tests {
     }
 
     #[test]
+    fn taggers_are_suggested_by_name_with_how_many_they_tagged() {
+        assert_eq!(
+            inserted("tagger:"),
+            [
+                "tagger:any ",
+                "tagger:none ",
+                "tagger:joytag ",
+                "tagger:wd_eva02_canary "
+            ]
+        );
+        assert_eq!(inserted("-tagger:WD"), ["-tagger:wd_eva02_canary "]);
+        let joytag = &for_search(&vocabulary(), "tagger:joy")[0];
+        assert_eq!(joytag.count, Some(7));
+        assert_eq!(inserted("tagg"), ["tagger:", "tagged:"]);
+        assert_eq!(inserted("uns"), ["unsure:"]);
+        assert_eq!(inserted("order:tagg"), ["order:tagged "]);
+    }
+
+    #[test]
     fn every_value_suggested_is_one_the_search_understands() {
         let mut problems = Vec::new();
         for key in KEYS {
-            for suggestion in filter_values(key, "") {
+            for suggestion in filter_values(&vocabulary(), key, "") {
                 let zone = jiff::tz::TimeZone::UTC;
                 search::parse_for_test(&suggestion.insert, &zone, &mut problems);
             }
