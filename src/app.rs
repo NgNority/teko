@@ -1,8 +1,7 @@
 //! The window contents: a bar at the top and one at the bottom, and between
 //! them the grid or one file shown large.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -219,12 +218,7 @@ impl BooruManager {
             return;
         };
         let before = before.unwrap_or_default();
-        let places: HashMap<&Path, usize> = files
-            .iter()
-            .enumerate()
-            .map(|(index, path)| (path.as_path(), index))
-            .collect();
-        let moved = |old: usize| places.get(before.files.get(old)?.as_path()).copied();
+        let moved = after.places_of(&before);
         // Not one whose contents changed.
         let kept = |old: usize| moved(old).filter(|&new| before.marks[old] == after.marks[new]);
         thumbnails.relist(
@@ -237,8 +231,8 @@ impl BooruManager {
         // What a search found stays, as far as it is still there, until the
         // search has been run on these files.
         let found = self.found.take();
-        self.found = found.as_ref().map(|found| found.moved(&files, moved));
-        self.rearrange(ctx, found, before.files.len(), moved, |old| {
+        self.found = found.as_ref().map(|found| found.moved(&files, &moved));
+        self.rearrange(ctx, found, before.files.len(), &moved, |old| {
             kept(old).is_some()
         });
     }
@@ -489,6 +483,7 @@ impl BooruManager {
             Asked::CheckForChanges => folders.rescan(),
             Asked::Locate(folder) => folders.locate(folder, frame, ctx),
             Asked::Remove(folder) => folders.remove(folder),
+            Asked::WatchFolder(folder, on) => folders.watch(folder, on),
             Asked::Dismiss(notice) => folders.dismiss(notice),
             Asked::ExportLibrary => folders.library_transfer().export(),
             Asked::ImportLibrary => folders.library_transfer().import(ctx),

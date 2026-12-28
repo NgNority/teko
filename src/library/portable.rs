@@ -39,6 +39,8 @@ pub struct ExportedFolder {
     pub path: String,
     /// "Tag new pictures automatically".
     pub tag_new: bool,
+    /// "Watch this folder for new pictures".
+    pub watch: bool,
     pub files: Vec<ExportedFile>,
 }
 
@@ -659,12 +661,13 @@ impl Edit<'_> {
         for ExportedFolder {
             path,
             tag_new,
+            watch,
             files,
         } in folders
         {
             db.execute(
-                "INSERT INTO folders (path, tag_new) VALUES (?1, ?2)",
-                params![to_value(path.as_ref()), tag_new],
+                "INSERT INTO folders (path, tag_new, watch) VALUES (?1, ?2, ?3)",
+                params![to_value(path.as_ref()), tag_new, watch],
             )?;
             let folder = FolderId(db.last_insert_rowid());
             for file in files {

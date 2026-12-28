@@ -34,6 +34,8 @@ pub struct OldFolder {
     pub files: Files,
     /// "Tag new pictures automatically".
     pub tag_new: bool,
+    /// "Watch this folder for new pictures".
+    pub watch: bool,
 }
 
 /// A folder's files: where each is inside it, and what was in it.
@@ -99,6 +101,7 @@ pub fn read(ours: &Path, source: &Path) -> Result<Incoming> {
         .collect();
     let mut old = Vec::with_capacity(folders.len());
     let tagged = library.tagged_folders()?;
+    let watched = library.watched_folders()?;
     for folder in folders {
         let files: Files = library
             .files_in(folder.id)?
@@ -118,6 +121,7 @@ pub fn read(ours: &Path, source: &Path) -> Result<Incoming> {
         let there = here.as_deref().map_or(0, |here| count_there(here, &files));
         old.push(OldFolder {
             tag_new: tagged.contains(&folder.id),
+            watch: watched.contains(&folder.id),
             path: folder.path,
             here,
             there,
@@ -161,16 +165,21 @@ pub fn apply(library: &mut Library, incoming: &Incoming, changes: &Changes) -> R
             }
         }
         found += there.len();
-        places.push((here, folder.tag_new, there));
+        places.push((here, [folder.tag_new, folder.watch], there));
     }
 
     let (merged, ()) = library.merge(&incoming.staged.file(), |edit| {
-        // A folder that is already here keeps its own switch.
+        // A folder that is already here keeps its own switches.
         let before: Vec<_> = edit.folders()?.iter().map(|folder| folder.id).collect();
-        for (here, tag_new, files) in &places {
+        for (here, [tag_new, watch], files) in &places {
             let placed = indexer::place(edit, here)?;
-            if !tag_new && !before.contains(&placed.folder) {
-                edit.set_tag_new(placed.folder, false)?;
+            if !before.contains(&placed.folder) {
+                if !tag_new {
+                    edit.set_tag_new(placed.folder, false)?;
+                }
+                if *watch {
+                    edit.set_watch(placed.folder, true)?;
+                }
             }
             for (path, hash) in files {
                 let Some(path) = RelativePath::new(&placed.inside.join(path)) else {

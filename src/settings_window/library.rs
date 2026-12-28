@@ -50,6 +50,8 @@ pub enum Asked {
     ExportTextFiles,
     /// Switch "Tag new pictures automatically" of this folder.
     TagFolder(FolderId, bool),
+    /// Switch "Watch this folder for new pictures" of this folder.
+    WatchFolder(FolderId, bool),
     Download(&'static Tagger),
     CancelDownload(&'static Tagger),
     DeleteTagger(&'static Tagger),
@@ -144,17 +146,22 @@ fn card(ui: &mut Ui, folder: &FolderStatus, view: &LibraryView<'_>) -> Option<As
                     asked
                 },
             );
-            if !view.tag_switch {
-                return asked;
-            }
             ui.separator();
-            let mut on = !view.folders_off.contains(&folder.id);
+            let mut tag = None;
+            if view.tag_switch {
+                let mut on = !view.folders_off.contains(&folder.id);
+                let switched = ui
+                    .checkbox(&mut on, "Tag new pictures automatically")
+                    .changed();
+                tag = switched.then_some(Asked::TagFolder(folder.id, on));
+            }
+            let mut watched = folder.watched;
             let switched = ui
-                .checkbox(&mut on, "Tag new pictures automatically")
+                .checkbox(&mut watched, "Watch this folder for new pictures")
+                .on_hover_text("Adds pictures as they appear in it, without checking for changes.")
                 .changed();
-            switched
-                .then_some(Asked::TagFolder(folder.id, on))
-                .or(asked)
+            let watch = switched.then_some(Asked::WatchFolder(folder.id, watched));
+            tag.or(watch).or(asked)
         })
         .inner
 }

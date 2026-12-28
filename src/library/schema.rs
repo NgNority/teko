@@ -288,6 +288,12 @@ pub const MIGRATIONS: &[&str] = &[
     -- scores are kept in. NULL until that is noted.
     ALTER TABLE tagger_words ADD COLUMN needed INTEGER;
     ",
+    // 9
+    "
+    -- \"Watch this folder for new pictures\".
+    ALTER TABLE folders ADD COLUMN watch INTEGER NOT NULL DEFAULT 0
+        CHECK (watch IN (0, 1));
+    ",
 ];
 
 /// How many migrations the database has had: 0 for a new one. Refuses a file

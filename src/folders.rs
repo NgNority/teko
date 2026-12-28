@@ -172,6 +172,12 @@ impl Folders {
         self.indexer.rescan();
     }
 
+    /// Switches "Watch this folder for new pictures".
+    pub fn watch(&mut self, folder: FolderId, on: bool) {
+        self.indexer.watch(folder, on);
+        self.status = self.indexer.status();
+    }
+
     /// Takes `folder` out of the library. Its files are not touched.
     pub fn remove(&self, folder: FolderId) {
         self.indexer.remove(folder);

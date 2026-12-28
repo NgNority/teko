@@ -136,6 +136,7 @@ fn fill(library: &Library, part: &Path, progress: &Progress) -> Result<Option<Ex
     let (mut copied, mut unread) = (0, 0);
     let mut exported = Vec::new();
     let tagged = copy.tagged_folders()?;
+    let watched = copy.watched_folders()?;
     for (folder, mut files) in folders {
         let name = folder.path.file_name().unwrap_or(PICTURES.as_ref());
         let top = names.folder(PICTURES, name);
@@ -184,6 +185,7 @@ fn fill(library: &Library, part: &Path, progress: &Progress) -> Result<Option<Ex
         exported.push(ExportedFolder {
             path: top,
             tag_new: tagged.contains(&folder.id),
+            watch: watched.contains(&folder.id),
             files: kept,
         });
     }

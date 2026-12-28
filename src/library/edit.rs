@@ -65,6 +65,15 @@ impl<'a> Edit<'a> {
         )
     }
 
+    /// Switches "Watch this folder for new pictures" of a folder.
+    pub fn set_watch(&self, folder: FolderId, on: bool) -> Result<()> {
+        self.change_one(
+            "UPDATE folders SET watch = ?2 WHERE id = ?1",
+            params![folder, on],
+            "folder",
+        )
+    }
+
     /// Forgets a folder and where its files were. The pictures and their tags
     /// stay, and come back if the files are added again.
     pub fn remove_folder(&self, folder: FolderId) -> Result<()> {

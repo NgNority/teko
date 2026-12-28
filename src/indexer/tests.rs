@@ -408,3 +408,175 @@ fn a_library_that_cannot_be_opened_says_why() {
     indexer.add(vec![Path::new("anything").to_owned()]);
     indexer.close();
 }
+
+/// Waits until `done`, without having asked for anything.
+fn until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "timed out: {what}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+impl Test {
+    /// A folder `pictures` with one file, added and watched.
+    fn watching(label: &str) -> (Self, Indexer, FolderId) {
+        let test = Self::new(label);
+        test.write("pictures/a.png", "a");
+        let indexer = test.start(&["pictures"]);
+        let folder = indexer.status().folders[0].id;
+        assert!(!indexer.status().folders[0].watched);
+        indexer.watch(folder, true);
+        assert!(indexer.status().folders[0].watched);
+        until("the switch", || {
+            test.library().watched_folders().unwrap() == [folder]
+        });
+        (test, indexer, folder)
+    }
+
+    /// Waits until these are listed and recorded.
+    fn arrives(&self, indexer: &Indexer, files: &[&str]) {
+        until(&format!("{files:?}"), || {
+            self.listed(indexer) == files && files.iter().all(|file| self.record(file).is_some())
+        });
+    }
+}
+
+#[test]
+fn a_watched_folder_takes_in_what_appears_and_notices_what_goes() {
+    let (test, indexer, folder) = Test::watching("watch-new");
+
+    test.write("pictures/b.png", "b");
+    test.arrives(&indexer, &["pictures/a.png", "pictures/b.png"]);
+    test.write("pictures/sub/deeper/c.png", "c");
+    let all = [
+        "pictures/a.png",
+        "pictures/b.png",
+        "pictures/sub/deeper/c.png",
+    ];
+    test.arrives(&indexer, &all);
+    // Also into a folder that appeared while it was watched.
+    test.write("pictures/sub/deeper/d.png", "d");
+    test.arrives(
+        &indexer,
+        &[all[0], all[1], all[2], "pictures/sub/deeper/d.png"],
+    );
+
+    test.tag("pictures/b.png", "kept");
+    test.rename("pictures/b.png", "pictures/sub/b.png");
+    test.arrives(
+        &indexer,
+        &[
+            "pictures/a.png",
+            "pictures/sub/b.png",
+            "pictures/sub/deeper/c.png",
+            "pictures/sub/deeper/d.png",
+        ],
+    );
+    assert_eq!(test.tags("pictures/sub/b.png"), ["kept"]);
+
+    fs::remove_dir_all(test.path("pictures/sub")).unwrap();
+    until("removal", || test.listed(&indexer) == ["pictures/a.png"]);
+    assert_eq!(indexer.status().folders[0].missing, 3);
+
+    // Off again, it takes a check.
+    indexer.watch(folder, false);
+    until("the switch", || {
+        test.library().watched_folders().unwrap().is_empty()
+    });
+    test.write("pictures/e.png", "e");
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(test.listed(&indexer), ["pictures/a.png"]);
+    indexer.rescan();
+    settle(&indexer);
+    assert_eq!(test.listed(&indexer), ["pictures/a.png", "pictures/e.png"]);
+    indexer.close();
+}
+
+#[test]
+fn a_file_still_being_written_is_not_taken_in_until_it_is_whole() {
+    use std::io::Write;
+
+    let (test, indexer, _) = Test::watching("watch-half");
+    let mut file = fs::File::create(test.path("pictures/b.png")).unwrap();
+    for _ in 0..12 {
+        file.write_all(b"more").unwrap();
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(test.listed(&indexer), ["pictures/a.png"]);
+        assert!(test.record("pictures/b.png").is_none());
+    }
+    drop(file);
+    test.arrives(&indexer, &["pictures/a.png", "pictures/b.png"]);
+    assert_eq!(indexer.status().read, 2, "read once it was whole");
+    indexer.close();
+}
+
+#[test]
+fn watching_is_kept_between_starts_and_outlasts_the_folder() {
+    let (test, indexer, _) = Test::watching("watch-again");
+    indexer.close();
+
+    let indexer = test.start(&[]);
+    assert!(indexer.status().folders[0].watched);
+    test.write("pictures/b.png", "b");
+    test.arrives(&indexer, &["pictures/a.png", "pictures/b.png"]);
+
+    test.rename("pictures", "elsewhere");
+    until("gone", || !indexer.status().folders[0].found);
+    assert!(test.listed(&indexer).is_empty());
+    test.rename("elsewhere", "pictures");
+    until("back", || indexer.status().folders[0].found);
+    test.arrives(&indexer, &["pictures/a.png", "pictures/b.png"]);
+    test.write("pictures/c.png", "c");
+    test.arrives(
+        &indexer,
+        &["pictures/a.png", "pictures/b.png", "pictures/c.png"],
+    );
+    indexer.close();
+}
+
+#[test]
+fn a_folder_that_takes_in_a_watched_one_is_watched() {
+    let (test, indexer, _) = Test::watching("watch-absorb");
+    indexer.close();
+    let indexer = test.start(&["."]);
+    assert_eq!(indexer.status().folders.len(), 1);
+    assert!(indexer.status().folders[0].watched);
+    indexer.close();
+}
+
+#[test]
+fn files_are_found_again_in_a_new_listing() {
+    let listing = |names: &str| Listing {
+        files: names.chars().map(|name| name.to_string().into()).collect(),
+        marks: Vec::new(),
+    };
+    for (before, after) in [
+        ("", "ab"),
+        ("ab", ""),
+        ("abc", "abc"),
+        ("abc", "xabc"),
+        ("abc", "abxc"),
+        ("abc", "abcx"),
+        ("abcd", "acd"),
+        ("abcd", "abc"),
+        ("abcde", "xbdacey"),
+        ("aaa", "aa"),
+    ] {
+        let (old, new) = (listing(before), listing(after));
+        let places = new.places_of(&old);
+        for place in 0..=before.len() {
+            let file = before.chars().nth(place);
+            let there = file.and_then(|file| after.find(file));
+            // The same name twice does not happen, so either will do.
+            if before != "aaa" {
+                assert_eq!(places(place), there, "{before} {after} {place}");
+            } else {
+                assert!(places(place).is_none_or(|place| place < after.len()));
+            }
+        }
+    }
+}

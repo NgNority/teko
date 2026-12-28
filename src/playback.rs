@@ -195,7 +195,7 @@ pub struct Playback {
 impl Playback {
     pub fn new(files: Arc<[PathBuf]>, cache: Option<PathBuf>, ctx: egui::Context) -> Self {
         Self {
-            player: Player::start(Arc::clone(&files), cache, ctx),
+            player: Player::start(cache, ctx),
             files,
             atlas: Atlas::default(),
             playing: HashMap::new(),
@@ -204,6 +204,24 @@ impl Playback {
             made_for: (0, 0),
             epoch: Instant::now(),
         }
+    }
+
+    /// The list of files changed. `kept` says where each file that did not
+    /// change is now, and it goes on playing from where it was.
+    pub fn relist(&mut self, files: Arc<[PathBuf]>, kept: impl Fn(usize) -> Option<usize>) {
+        self.files = files;
+        for (index, playing) in std::mem::take(&mut self.playing) {
+            if let Some(index) = kept(index) {
+                self.playing.insert(index, playing);
+            } else if let Some(shown) = playing.shown {
+                self.atlas.give_back(shown.slot);
+            }
+        }
+        self.still = self.still.iter().filter_map(|&index| kept(index)).collect();
+        self.missing = std::mem::take(&mut self.missing)
+            .into_iter()
+            .filter_map(|(index, ready)| Some((kept(index)?, ready)))
+            .collect();
     }
 
     /// The moving picture of a file, if it is playing.
@@ -241,7 +259,7 @@ impl Playback {
         });
         for index in chosen {
             self.playing.entry(index).or_insert_with(|| Playing {
-                stream: self.player.open(index, scene.fps, scene.size),
+                stream: self.player.open(&self.files[index], scene.fps, scene.size),
                 ready: scene.previews.ready(),
                 shown: None,
             });
@@ -571,5 +589,24 @@ mod tests {
         assert_eq!(shown.size, vec2(60.0, 30.0));
         assert_eq!(shown.uv.width() * PAGE as f32, 59.0);
         ctx.tex_manager().write().take_delta().clear();
+    }
+
+    #[test]
+    fn gifs_that_are_still_listed_go_on_playing() {
+        let mut test = Test::new("relist", 3, &[1, 2]);
+        test.settle();
+        let before = test.playback.picture(1).unwrap();
+        // The first went, and another came between the other two.
+        let mut files: Vec<PathBuf> = test.playback.files.to_vec();
+        files.remove(0);
+        files.insert(1, test._dir.path().join("new.png"));
+        test.playback
+            .relist(files.into(), |old| [None, Some(0), Some(2)][old]);
+        // At once, with the same picture, from the same place on the card.
+        assert_eq!(test.moving(), [0, 2]);
+        let after = test.playback.picture(0).unwrap();
+        assert_eq!((after.texture, after.uv), (before.texture, before.uv));
+        test.view.visible = 0..3;
+        assert_eq!(test.settle().moving, 2);
     }
 }

@@ -13,6 +13,7 @@ mod probe;
 #[cfg(test)]
 mod tests;
 pub mod walk;
+mod watch;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
@@ -30,6 +31,7 @@ use crate::library::{
 };
 use crate::searcher::Changes;
 pub use walk::Mark;
+use watch::Watching;
 
 /// The most files recorded in one change to the database, and the longest one
 /// waits to be recorded.
@@ -46,6 +48,34 @@ pub struct Listing {
     pub marks: Vec<Mark>,
 }
 
+impl Listing {
+    /// Where each file of `before` is in this listing. Mostly only a few files
+    /// differ, so only what is between the first and the last change is looked
+    /// up one by one.
+    pub fn places_of<'a>(&'a self, before: &'a Self) -> impl Fn(usize) -> Option<usize> + 'a {
+        let (old, new) = (&before.files, &self.files);
+        // Byte for byte, which is much quicker than comparing paths in parts.
+        let same = |(a, b): &(&PathBuf, &PathBuf)| a.as_os_str() == b.as_os_str();
+        let start = old.iter().zip(new.iter()).take_while(same).count();
+        let ends = old[start..].iter().rev().zip(new[start..].iter().rev());
+        let end = ends.take_while(same).count();
+        let between: HashMap<&Path, usize> = (start..new.len() - end)
+            .map(|place| (new[place].as_path(), place))
+            .collect();
+        move |place| {
+            if place < start {
+                Some(place)
+            } else if place >= old.len() {
+                None
+            } else if place >= old.len() - end {
+                Some(place + new.len() - old.len())
+            } else {
+                between.get(old[place].as_path()).copied()
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FolderStatus {
     pub id: FolderId,
@@ -56,6 +86,8 @@ pub struct FolderStatus {
     pub missing: usize,
     /// Whether the folder itself could be listed.
     pub found: bool,
+    /// "Watch this folder for new pictures".
+    pub watched: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -97,8 +129,14 @@ enum Command {
     Remove(FolderId),
     Relocate(FolderId, PathBuf),
     Rescan,
+    Watch(FolderId, bool),
     /// Work on the library that has to wait its turn.
     Run(Task),
+    /// A watched folder changed, and whether its watch may have been lost.
+    /// Unlike the rest, this asks for nothing to be done at once.
+    Changed(FolderId, bool),
+    /// The window has gone.
+    Close,
 }
 
 type Task = Box<dyn FnOnce(&mut Library, &Changes) + Send>;
@@ -120,7 +158,7 @@ impl Shared {
 
 /// The thread that looks after the folders. It stops when this is dropped.
 pub struct Indexer {
-    commands: Option<Sender<Command>>,
+    commands: Sender<Command>,
     shared: Arc<Shared>,
     #[cfg(test)]
     thread: Option<JoinHandle<()>>,
@@ -141,14 +179,19 @@ impl Indexer {
         let (commands, received) = mpsc::channel();
         let shared = Arc::new(Shared::default());
         let theirs = Arc::clone(&shared);
+        let watchers = commands.clone();
+        let watching = Watching::new(move |folder, lost| {
+            // Nobody is listening if the window has closed.
+            let _ = watchers.send(Command::Changed(folder, lost));
+        });
         let thread = thread::Builder::new()
             .name("library".to_owned())
-            .spawn(move || run(&file, add, &theirs, received, changes, &wake))
+            .spawn(move || run(&file, add, &theirs, received, watching, changes, &wake))
             .expect("the system can start a thread");
         #[cfg(not(test))]
         drop(thread);
         Self {
-            commands: Some(commands),
+            commands,
             shared,
             #[cfg(test)]
             thread: Some(thread),
@@ -181,6 +224,19 @@ impl Indexer {
         self.send(Command::Relocate(folder, to));
     }
 
+    /// Switches "Watch this folder for new pictures" of a folder.
+    pub fn watch(&self, folder: FolderId, on: bool) {
+        // Shown at once, though the thread may be busy.
+        let mut status = self.shared.status();
+        let mut folders = status.folders.to_vec();
+        for status in folders.iter_mut().filter(|status| status.id == folder) {
+            status.watched = on;
+        }
+        status.folders = folders.into();
+        drop(status);
+        self.send(Command::Watch(folder, on));
+    }
+
     /// Looks at every folder again.
     pub fn rescan(&self) -> usize {
         self.send(Command::Rescan)
@@ -205,10 +261,8 @@ impl Indexer {
     /// Returns the request's number, for [`Status::has_done`].
     fn send(&self, command: Command) -> usize {
         self.sent.set(self.sent.get() + 1);
-        if let Some(commands) = &self.commands {
-            // The thread is only gone if the library could not be opened.
-            let _ = commands.send(command);
-        }
+        // The thread is only gone if the library could not be opened.
+        let _ = self.commands.send(command);
         self.sent.get()
     }
 }
@@ -218,7 +272,8 @@ impl Drop for Indexer {
         // Not waited for: a huge file or a drive that has stopped answering
         // must not keep the window open. A change cut short is not made at all.
         self.shared.closing.store(true, Ordering::Relaxed);
-        self.commands = None;
+        // The watchers can still send, so the channel does not close by itself.
+        let _ = self.commands.send(Command::Close);
     }
 }
 
@@ -255,6 +310,7 @@ struct Worker<'a> {
     /// Pictures found at a path that did not hold them, since the last whole
     /// pass.
     arrived: HashSet<PictureId>,
+    watching: Watching,
 }
 
 fn run(
@@ -262,6 +318,7 @@ fn run(
     add: Vec<PathBuf>,
     shared: &Shared,
     commands: Receiver<Command>,
+    watching: Watching,
     changes: Changes,
     wake: &dyn Fn(),
 ) {
@@ -283,7 +340,10 @@ fn run(
         received: 0,
         views: BTreeMap::new(),
         arrived: HashSet::new(),
+        watching,
     };
+    let wanted = worker.want_watched();
+    worker.report(wanted);
     // What was there last time is shown before any folder is looked at.
     let shown = worker.show_recorded();
     worker.report(shown);
@@ -292,28 +352,40 @@ fn run(
         let added = worker.add(add);
         worker.report(added);
     }
+    // Whether every folder is to be looked at.
+    let mut everything = true;
     while !shared.closing.load(Ordering::Relaxed) {
-        let whole = match worker.pass() {
-            Ok(whole) => whole,
-            Err(error) => {
-                worker.report(Err(error));
-                true
+        if everything {
+            // Watched before they are looked at, so that nothing falls between.
+            worker.start_watching();
+            let whole = match worker.pass() {
+                Ok(whole) => whole,
+                Err(error) => {
+                    worker.report(Err(error));
+                    true
+                }
+            };
+            // One that came in as the pass ended must not wait for another.
+            if whole && worker.waiting.is_empty() {
+                everything = false;
+                worker.watching.looked_at_everything();
+                let mut status = shared.status();
+                status.activity = Activity::Idle;
+                status.settled = worker.received + 1;
+                drop(status);
+                wake();
             }
-        };
-        // One that came in as the pass ended must not wait for another.
-        if whole && worker.waiting.is_empty() {
-            let mut status = shared.status();
-            status.activity = Activity::Idle;
-            status.settled = worker.received + 1;
-            drop(status);
-            wake();
-            match worker.commands.recv() {
-                Ok(command) => worker.take(command),
-                Err(_) => break,
-            }
+        } else {
+            let looked = worker.look_at_changed();
+            worker.report(looked);
+        }
+        if !everything && worker.waiting.is_empty() && !worker.sleep() {
+            break;
         }
         worker.interrupted();
         while let Some(command) = worker.waiting.pop_front() {
+            // A switch for watching has its folder looked at by itself.
+            everything |= !matches!(command, Command::Watch(..));
             let done = worker.act(command);
             worker.report(done);
         }
@@ -333,8 +405,104 @@ fn back_up(file: PathBuf) -> JoinHandle<()> {
 
 impl Worker<'_> {
     fn take(&mut self, command: Command) {
-        self.received += 1;
-        self.waiting.push_back(command);
+        match command {
+            Command::Changed(folder, lost) => {
+                self.watching.changed(folder, lost, Instant::now());
+            }
+            Command::Close => {}
+            command => {
+                self.received += 1;
+                self.waiting.push_back(command);
+            }
+        }
+    }
+
+    /// Waits for something to do. Returns whether the window is still there.
+    fn sleep(&mut self) -> bool {
+        let received = match self.watching.next_wake() {
+            Some(at) => {
+                let wait = at.saturating_duration_since(Instant::now());
+                match self.commands.recv_timeout(wait) {
+                    Ok(command) => Some(command),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return false,
+                }
+            }
+            None => match self.commands.recv() {
+                Ok(command) => Some(command),
+                Err(_) => return false,
+            },
+        };
+        if let Some(command) = received {
+            self.take(command);
+        }
+        true
+    }
+
+    /// Takes from the library which folders are to be watched.
+    fn want_watched(&mut self) -> Result<()> {
+        let watched = self.library.watched_folders()?;
+        let mut folders = self.library.folders()?;
+        folders.retain(|folder| watched.contains(&folder.id));
+        self.watching.want(folders);
+        Ok(())
+    }
+
+    fn start_watching(&mut self) {
+        let wanted = self.want_watched();
+        self.report(wanted);
+        for problem in self.watching.start() {
+            self.report(refused(problem));
+        }
+    }
+
+    /// Looks at the watched folders that have changed.
+    fn look_at_changed(&mut self) -> Result<()> {
+        self.watching.tick(Instant::now());
+        for problem in self.watching.start() {
+            self.report(refused(problem));
+        }
+        let due = self.watching.take_due(Instant::now());
+        let looked = if due.is_empty() {
+            Ok(true)
+        } else {
+            self.look_again(&due)
+        };
+        if matches!(looked, Ok(false)) {
+            let now = Instant::now();
+            for &folder in &due {
+                self.watching.look_at(folder, now);
+            }
+        }
+        // Whatever happened, it is over, also when the folder it was cut short
+        // for is no longer watched.
+        if self.shared.status().activity != Activity::Idle && self.waiting.is_empty() {
+            self.activity(Activity::Idle);
+        }
+        looked.map(drop)
+    }
+
+    /// [`Self::pass`] for only these folders, taking in only what has settled.
+    /// Returns whether it got to the end.
+    fn look_again(&mut self, due: &[FolderId]) -> Result<bool> {
+        let mut jobs = Vec::new();
+        for folder in self.library.folders()? {
+            if !due.contains(&folder.id) {
+                continue;
+            }
+            if self.interrupted() {
+                return Ok(false);
+            }
+            let began = Instant::now();
+            let walked = walk::walk(&folder.path, || ()).ok();
+            if walked.is_none() {
+                self.watching.away(folder.id);
+            }
+            self.look(folder.id, folder.path, walked, &mut jobs, true)?;
+            self.watching.looked(folder.id, began, Instant::now());
+        }
+        self.publish();
+        self.read_and_count(&jobs)
     }
 
     /// Whether to leave the pass, to do something that was asked for.
@@ -375,6 +543,7 @@ impl Worker<'_> {
                 files: view.files.len(),
                 missing: view.missing,
                 found: view.found,
+                watched: self.watching.has(id),
             });
         }
         let before = self.shared.status().listing.clone();
@@ -432,8 +601,17 @@ impl Worker<'_> {
                 self.publish();
             }
             Command::Relocate(folder, to) => self.relocate(folder, &to)?,
-            Command::Rescan => {}
+            Command::Rescan => self.watching.retry(),
+            Command::Watch(folder, on) => {
+                self.library.edit(|edit| edit.set_watch(folder, on))?;
+                self.start_watching();
+                // For what came before it was watched.
+                self.watching.look_at(folder, Instant::now());
+                self.publish();
+            }
             Command::Run(task) => task(&mut self.library, &self.changes),
+            // Not kept waiting. See `take`.
+            Command::Changed(..) | Command::Close => {}
         }
         Ok(())
     }
@@ -511,10 +689,15 @@ impl Worker<'_> {
                     self.activity(Activity::Looking { found });
                 }
             });
-            self.look(folder.id, folder.path, walked.ok(), &mut jobs)?;
+            self.look(folder.id, folder.path, walked.ok(), &mut jobs, false)?;
             self.publish();
         }
-        let whole = self.read(&jobs)?;
+        self.read_and_count(&jobs)
+    }
+
+    /// [`Self::read`], then counts again what is missing.
+    fn read_and_count(&mut self, jobs: &[Job]) -> Result<bool> {
+        let whole = self.read(jobs)?;
         if whole {
             // What moved is no longer counted as missing from where it was.
             for (&id, view) in &mut self.views {
@@ -530,12 +713,15 @@ impl Worker<'_> {
 
     /// Takes in what a folder holds now, without opening any file, and notes
     /// which have to be read. `walked` is `None` if it could not be listed.
+    /// With `wait`, a new or changed file is left as it was until it has
+    /// settled.
     fn look(
         &mut self,
         id: FolderId,
         root: PathBuf,
         walked: Option<walk::Walked>,
         jobs: &mut Vec<Job>,
+        wait: bool,
     ) -> Result<()> {
         let records = self.library.files_in(id)?;
         let Some(mut walked) = walked else {
@@ -557,6 +743,7 @@ impl Worker<'_> {
             .map(|record| (record.path.clone(), record))
             .collect();
         let (mut back, mut gone, mut missing) = (Vec::new(), Vec::new(), 0);
+        let mut changed = Vec::new();
         for (path, mark) in &walked.files {
             let record = known.remove(path);
             let unchanged = record
@@ -568,18 +755,56 @@ impl Worker<'_> {
                         back.push(record);
                     }
                 }
-                record => jobs.push(Job {
-                    folder: id,
-                    path: path.clone(),
-                    file: path.under(&root),
-                    mark: *mark,
-                    // One taken on trust from another library was never read
-                    // here, so a different picture was not edited into it.
-                    before: record
-                        .filter(|record| record.modified != UNVERIFIED)
-                        .map(|record| record.picture),
-                }),
+                record => changed.push((path.clone(), *mark, record)),
             }
+        }
+        // A file that only moved is whole: one that is gone had its size and
+        // date.
+        let moved: HashSet<_> = known
+            .values()
+            .filter(|record| !record.missing)
+            .map(|record| (record.size, record.modified))
+            .collect();
+        // Not yet taken in, with what is shown of them meanwhile.
+        let mut unsettled: HashMap<RelativePath, Option<Mark>> = HashMap::new();
+        let now = Instant::now();
+        for (path, mark, record) in changed {
+            let file = path.under(&root);
+            if wait
+                && !moved.contains(&(mark.size, mark.modified))
+                && record
+                    .as_ref()
+                    .is_none_or(|record| record.modified != UNVERIFIED)
+                && !self.watching.settled(id, &path, &file, mark, now)
+            {
+                let before = record.filter(|record| !record.missing).map(|record| Mark {
+                    size: record.size,
+                    modified: record.modified,
+                });
+                unsettled.insert(path, before);
+                continue;
+            }
+            jobs.push(Job {
+                folder: id,
+                path,
+                file,
+                mark,
+                // One taken on trust from another library was never read here,
+                // so a different picture was not edited into it.
+                before: record
+                    .filter(|record| record.modified != UNVERIFIED)
+                    .map(|record| record.picture),
+            });
+        }
+        if !unsettled.is_empty() {
+            walked.files.retain_mut(|(path, mark)| {
+                match unsettled.get(path) {
+                    Some(Some(before)) => *mark = *before,
+                    Some(None) => return false,
+                    None => {}
+                }
+                true
+            });
         }
         for record in known.into_values() {
             if record.missing {
@@ -808,6 +1033,11 @@ pub fn place(edit: &Edit, folder: &Path) -> Result<Placed> {
     let tagged = edit.tagged_folders()?;
     if within.iter().any(|(other, _)| !tagged.contains(other)) {
         edit.set_tag_new(id, false)?;
+    }
+    // And what was watched still is.
+    let watched = edit.watched_folders()?;
+    if within.iter().any(|(other, _)| watched.contains(other)) {
+        edit.set_watch(id, true)?;
     }
     for (other, inside) in &within {
         for record in edit.files_in(*other)? {

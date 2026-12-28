@@ -478,6 +478,7 @@ fn folder(id: i64, path: &str, files: usize, missing: usize, found: bool) -> Fol
         files,
         missing,
         found,
+        watched: false,
     }
 }
 

@@ -128,12 +128,9 @@ impl Thumbnails {
         kept: impl Fn(usize) -> Option<usize>,
         ctx: egui::Context,
     ) {
-        let playback = Playback::new(Arc::clone(&files), cache.clone(), ctx.clone());
+        self.playback.relist(Arc::clone(&files), &kept);
         let loader = Loader::start(files, cache, self.preview_fps, ctx);
-        let old = (
-            std::mem::replace(&mut self.loader, loader),
-            std::mem::replace(&mut self.playback, playback),
-        );
+        let old = std::mem::replace(&mut self.loader, loader);
         // Stopping the old threads can mean waiting for them.
         thread::spawn(move || drop(old));
         self.textures = std::mem::take(&mut self.textures)

@@ -182,6 +182,12 @@ pub trait Records: sealed::Database {
         all(self.database(), query, [], |row| row.get(0))
     }
 
+    /// The folders with "Watch this folder for new pictures" on.
+    fn watched_folders(&self) -> Result<Vec<FolderId>> {
+        let query = "SELECT id FROM folders WHERE watch ORDER BY id";
+        all(self.database(), query, [], |row| row.get(0))
+    }
+
     /// The queue of [`super::queue`](crate::library): those the user asked for
     /// first, then the rest, the oldest first.
     fn waiting_for_tagger(&self) -> Result<Vec<Waiting>> {

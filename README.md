@@ -88,6 +88,12 @@ and removed files. A file whose size and date are unchanged is not read again.
 - A folder that cannot be found, such as one on an unplugged drive, is left as
   it was.
 
+A folder with "Watch this folder for new pictures" ticked in Settings > Library
+is checked by itself, a second or two after something changes in it. A file that
+is still being copied or downloaded is added once it stops changing. It is off
+until ticked. A network drive may not tell of changes made from another
+computer, which "Check for changes" still finds.
+
 Library in the settings lists each folder with how many pictures it has, and how
 many are missing. If a whole folder moved, or its drive has another name, use
 "Locate…" beside it to say where it is now. "Remove" takes a folder out of the

@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -70,7 +70,7 @@ struct State {
 }
 
 struct Track {
-    index: usize,
+    path: PathBuf,
     /// The frame cap the preview was made with.
     fps: u8,
     /// The longest side the picture should at least have, if it is that large.
@@ -95,7 +95,6 @@ struct Jobs {
 }
 
 struct Shared {
-    files: Arc<[PathBuf]>,
     cache: Option<Cache>,
     jobs: Mutex<Jobs>,
     work: Condvar,
@@ -121,9 +120,8 @@ pub struct Player {
 
 impl Player {
     /// `ctx` is redrawn when a stream that had run out has a frame again.
-    pub fn start(files: Arc<[PathBuf]>, cache: Option<PathBuf>, ctx: egui::Context) -> Self {
+    pub fn start(cache: Option<PathBuf>, ctx: egui::Context) -> Self {
         let shared = Arc::new(Shared {
-            files,
             cache: cache.map(Cache::new),
             jobs: Mutex::new(Jobs {
                 waiting: VecDeque::new(),
@@ -143,11 +141,11 @@ impl Player {
         Self { shared }
     }
 
-    /// Starts reading the preview of file `index` made with the frame cap
+    /// Starts reading the preview of the file at `path` made with the frame cap
     /// `fps`, shrunk for cells that want pictures of `size`.
-    pub fn open(&self, index: usize, fps: u8, size: u32) -> Stream {
+    pub fn open(&self, path: &Path, fps: u8, size: u32) -> Stream {
         let track = Arc::new(Track {
-            index,
+            path: path.to_owned(),
             fps,
             size,
             closed: AtomicBool::new(false),
@@ -281,7 +279,7 @@ fn run(shared: &Shared, ctx: &egui::Context) {
 }
 
 fn open(shared: &Shared, track: &Track) -> Result<Source> {
-    let path = &shared.files[track.index];
+    let path = &track.path;
     let cache = shared.cache.as_ref().ok_or("no cache folder")?;
     let reader = cache
         .preview(path, Stamp::of(path)?, track.fps)
@@ -441,9 +439,9 @@ pub mod tests {
         }
     }
 
-    fn player(dir: &TempDir, files: Vec<PathBuf>) -> Player {
+    fn player(dir: &TempDir) -> Player {
         let cache = Some(dir.path().join("cache"));
-        Player::start(files.into(), cache, egui::Context::default())
+        Player::start(cache, egui::Context::default())
     }
 
     #[test]
@@ -453,8 +451,8 @@ pub mod tests {
         write_gif(&path, [8, 4], 10, &[1, 2, 3]);
         store_preview(&dir.path().join("cache"), &path, 20);
 
-        let player = player(&dir, vec![path]);
-        let stream = player.open(0, 20, 64);
+        let player = player(&dir);
+        let stream = player.open(&path, 20, 64);
         let mut seen = Vec::new();
         for _ in 0..7 {
             let frame = wait(&stream).unwrap();
@@ -480,8 +478,8 @@ pub mod tests {
         write_gif(&path, [8, 4], 10, &[1, 2, 3, 1, 2, 3, 1, 2]);
         store_preview(&dir.path().join("cache"), &path, 20);
 
-        let player = player(&dir, vec![path]);
-        let stream = player.open(0, 20, 64);
+        let player = player(&dir);
+        let stream = player.open(&path, 20, 64);
         let start = Instant::now();
         while stream.track.state().queued {
             assert!(start.elapsed() < Duration::from_secs(60), "timed out");
@@ -495,11 +493,11 @@ pub mod tests {
         let dir = TempDir::new("player-missing");
         let path = dir.path().join("a.gif");
         write_gif(&path, [8, 4], 10, &[1, 2]);
-        let player = player(&dir, vec![path.clone()]);
-        assert!(wait(&player.open(0, 20, 64)).is_none());
+        let player = player(&dir);
+        assert!(wait(&player.open(&path, 20, 64)).is_none());
         store_preview(&dir.path().join("cache"), &path, 20);
-        assert!(wait(&player.open(0, 20, 64)).is_some());
-        assert!(wait(&player.open(0, 30, 64)).is_none());
+        assert!(wait(&player.open(&path, 20, 64)).is_some());
+        assert!(wait(&player.open(&path, 30, 64)).is_none());
     }
 
     #[test]
@@ -508,9 +506,9 @@ pub mod tests {
         let path = dir.path().join("a.gif");
         write_gif(&path, [256, 130], 10, &[1, 2]);
         store_preview(&dir.path().join("cache"), &path, 20);
-        let player = player(&dir, vec![path]);
+        let player = player(&dir);
 
-        let stream = player.open(0, 20, 64);
+        let stream = player.open(&path, 20, 64);
         let first = wait(&stream).unwrap();
         // A quarter, with the last row of the picture only half covered.
         assert_eq!(stream.shape().unwrap().size, [64, 33]);
@@ -519,7 +517,7 @@ pub mod tests {
         let second = wait(&stream).unwrap();
         assert!(second.picture.pixels().iter().all(|&p| p == Color32::GREEN));
 
-        let stream = player.open(0, 20, 256);
+        let stream = player.open(&path, 20, 256);
         assert_eq!(wait(&stream).unwrap().picture.resolution(), [256, 130]);
     }
 
