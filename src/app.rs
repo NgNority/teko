@@ -5,23 +5,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui;
+use eframe::egui::{self, Align, Layout};
 
 use crate::bench::{Bench, Setup, Step};
 use crate::cache::Cache;
 use crate::folders::Folders;
 use crate::grid::{CELL_SIZES, Grid};
 use crate::history::History;
+use crate::icons::{Icon, IconButton};
 use crate::indexer::Listing;
 use crate::library::Library;
 use crate::memory;
-use crate::preview::{FPS, is_gif};
+use crate::preview::is_gif;
 use crate::readout::Readout;
 use crate::scan::Scan;
 use crate::search_bar::{Change, SearchBar};
 use crate::searcher::Results;
 use crate::selection::Selection;
-use crate::settings::{MOVING, Settings};
+use crate::settings::Settings;
+use crate::settings_window::SettingsWindow;
 use crate::sidebar::Sidebar;
 use crate::stats::{Clock, Timing};
 use crate::tag_files::TagFiles;
@@ -67,6 +69,7 @@ pub struct BooruManager {
     readout: Readout,
     bench: Option<Bench>,
     settings: Settings,
+    settings_window: SettingsWindow,
     /// Where the settings are kept. `None` if the system has no such folder.
     settings_file: Option<PathBuf>,
     /// GIFs moving in the last frame.
@@ -118,6 +121,7 @@ impl BooruManager {
             .unwrap_or_default();
         Self {
             settings,
+            settings_window: SettingsWindow::default(),
             settings_file,
             path,
             folder,
@@ -455,13 +459,19 @@ impl eframe::App for BooruManager {
         let path = self.path.clone().unwrap_or_default();
         let path = path.display();
 
+        // The settings window comes first: while it is open, no keys are anyone
+        // else's. It does not open over another window, or in the benchmark.
+        let exporting = self.folders.as_ref().is_some_and(Folders::covered);
+        let may_open = !exporting && self.bench.is_none();
         // Applied after the bar, which borrows what this needs.
-        let mut chosen = false;
-        // The keys for tags come first, and none are anyone else's while a tag
-        // is being typed.
+        let mut chosen = self
+            .settings_window
+            .show(ui.ctx(), &mut self.settings, may_open);
+        // The keys for tags come first of the rest, and none are anyone else's
+        // while a tag is being typed.
         let mut typing = false;
         // Nor are any for what a window is over.
-        let covered = self.folders.as_ref().is_some_and(Folders::covered);
+        let covered = exporting || self.settings_window.is_open();
         if let Some(panel) = &mut self.tagging
             && !covered
             && (self.settings.details || panel.managing())
@@ -483,98 +493,102 @@ impl eframe::App for BooruManager {
                 .is_some_and(|viewer| viewer.keys(ui.ctx()));
         egui::Panel::top("bar").show(ui, |ui| {
             ui.horizontal(|ui| {
-                if self.sidebar.is_some() && self.viewer.is_none() {
-                    let shown = ui.toggle_value(&mut self.settings.sidebar, "Sidebar");
-                    chosen |= shown.changed();
-                }
-                if let Some(panel) = &mut self.tagging {
-                    let shown = ui.toggle_value(&mut self.settings.details, "Tags");
-                    chosen |= shown.changed();
-                    panel.manage_button(ui);
-                    ui.separator();
-                }
-                if let Some(viewer) = &mut self.viewer {
-                    close |= viewer.bar(ui);
-                    return;
-                }
-                if let Some(folders) = &mut self.folders {
-                    folders.menu(ui, frame);
-                    if let (Some(tag_files), Folder::Listed(files, _)) =
-                        (&mut self.tag_files, &self.folder)
-                    {
-                        // The selection counts places among what a search
-                        // found, when the grid shows that.
-                        let files = self.found.as_ref().map_or(files, |found| &found.files);
-                        let selected = self.selection.len();
-                        tag_files.menu(ui, frame, selected, || {
-                            let chosen = self.selection.chosen();
-                            chosen
-                                .filter_map(|index| files.get(index).cloned())
-                                .collect()
-                        });
-                    }
-                    ui.separator();
-                }
-                // The benchmark keeps the size it started with.
-                let slider = egui::Slider::new(&mut self.grid.cell, CELL_SIZES).show_value(false);
-                ui.add_enabled(self.bench.is_none(), slider);
-                ui.label("Size");
-                ui.separator();
-                ui.label("GIF previews up to");
-                let value = egui::DragValue::new(&mut self.settings.preview_fps)
-                    .range(FPS)
-                    .speed(0.2)
-                    .suffix(" fps")
-                    // Not while typing, or "30" would pass through 3.
-                    .update_while_editing(false);
-                let response = ui.add_enabled(self.bench.is_none(), value);
-                // Once chosen, not at every step of a drag, because each new
-                // value makes the previews again.
-                chosen |= response.drag_stopped() || (response.changed() && !response.dragged());
-                ui.label("moving at once");
-                let value = egui::DragValue::new(&mut self.settings.moving_gifs)
-                    .range(MOVING)
-                    .update_while_editing(false);
-                let response = ui
-                    .add_enabled(self.bench.is_none(), value)
-                    .on_hover_text("The rest move when the pointer is over them.");
-                chosen |= response.drag_stopped() || (response.changed() && !response.dragged());
-                ui.separator();
-                let status = match &self.folder {
-                    Folder::Failed(_) => String::new(),
-                    Folder::Opening => "Opening the library…".to_owned(),
-                    Folder::Scanning(scan) => format!("Scanning… {} found", scan.found()),
-                    Folder::Listed(files, thumbnails) => {
-                        let files = match files.len() {
-                            1 => "1 file".to_owned(),
-                            count => format!("{count} files"),
+                // At the far end first, so that a narrow window does not push
+                // it out.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_enabled_ui(may_open, |ui| {
+                        let gear = IconButton {
+                            icon: Icon::Settings,
+                            name: "Settings",
+                            size: egui::vec2(24.0, ui.spacing().interact_size.y),
+                            icon_size: 15.0,
+                            selected: self.settings_window.is_open(),
+                            frame: true,
                         };
-                        let (progress, previews) = (thumbnails.progress(), thumbnails.previews());
-                        let activity = self.folders.as_ref().and_then(Folders::activity);
-                        if let Some(activity) = activity {
-                            format!("{files}, {activity}")
-                        } else if progress.ready() < progress.total {
-                            format!(
-                                "{files}, {} of {} thumbnails ready",
-                                progress.ready(),
-                                progress.total
-                            )
-                        } else if previews.ready() < previews.total {
-                            format!(
-                                "{files}, {} of {} GIF previews ready",
-                                previews.ready(),
-                                previews.total
-                            )
-                        } else {
-                            files
+                        if gear.show(ui).clicked() {
+                            self.settings_window.open(ui.ctx());
                         }
-                    }
-                };
-                ui.label(status);
-                if self.selection.len() > 0 {
-                    ui.label(format!("{} selected", self.selection.len()));
-                }
-                ui.add(egui::Label::new(path.to_string()).truncate());
+                    });
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        // What does not fit is cut off, not drawn over the
+                        // gear.
+                        ui.shrink_clip_rect(ui.max_rect().expand(2.0));
+                        if self.sidebar.is_some() && self.viewer.is_none() {
+                            let shown = ui.toggle_value(&mut self.settings.sidebar, "Sidebar");
+                            chosen |= shown.changed();
+                        }
+                        if let Some(panel) = &mut self.tagging {
+                            let shown = ui.toggle_value(&mut self.settings.details, "Tags");
+                            chosen |= shown.changed();
+                            panel.manage_button(ui);
+                            ui.separator();
+                        }
+                        if let Some(viewer) = &mut self.viewer {
+                            close |= viewer.bar(ui);
+                            return;
+                        }
+                        if let Some(folders) = &mut self.folders {
+                            folders.menu(ui, frame);
+                            if let (Some(tag_files), Folder::Listed(files, _)) =
+                                (&mut self.tag_files, &self.folder)
+                            {
+                                // The selection counts places among what a search
+                                // found, when the grid shows that.
+                                let files = self.found.as_ref().map_or(files, |found| &found.files);
+                                let selected = self.selection.len();
+                                tag_files.menu(ui, frame, selected, || {
+                                    let chosen = self.selection.chosen();
+                                    chosen
+                                        .filter_map(|index| files.get(index).cloned())
+                                        .collect()
+                                });
+                            }
+                            ui.separator();
+                        }
+                        // The benchmark keeps the size it started with.
+                        let slider =
+                            egui::Slider::new(&mut self.grid.cell, CELL_SIZES).show_value(false);
+                        ui.add_enabled(self.bench.is_none(), slider);
+                        ui.label("Size");
+                        ui.separator();
+                        let status = match &self.folder {
+                            Folder::Failed(_) => String::new(),
+                            Folder::Opening => "Opening the library…".to_owned(),
+                            Folder::Scanning(scan) => format!("Scanning… {} found", scan.found()),
+                            Folder::Listed(files, thumbnails) => {
+                                let files = match files.len() {
+                                    1 => "1 file".to_owned(),
+                                    count => format!("{count} files"),
+                                };
+                                let (progress, previews) =
+                                    (thumbnails.progress(), thumbnails.previews());
+                                let activity = self.folders.as_ref().and_then(Folders::activity);
+                                if let Some(activity) = activity {
+                                    format!("{files}, {activity}")
+                                } else if progress.ready() < progress.total {
+                                    format!(
+                                        "{files}, {} of {} thumbnails ready",
+                                        progress.ready(),
+                                        progress.total
+                                    )
+                                } else if previews.ready() < previews.total {
+                                    format!(
+                                        "{files}, {} of {} GIF previews ready",
+                                        previews.ready(),
+                                        previews.total
+                                    )
+                                } else {
+                                    files
+                                }
+                            }
+                        };
+                        ui.label(status);
+                        if self.selection.len() > 0 {
+                            ui.label(format!("{} selected", self.selection.len()));
+                        }
+                        ui.add(egui::Label::new(path.to_string()).truncate());
+                    });
+                });
             });
         });
 
@@ -602,10 +616,12 @@ impl eframe::App for BooruManager {
             self.close_viewer(ui.ctx());
         }
 
-        egui::Panel::bottom("readout").show(ui, |ui| {
-            let text = self.readout.text(now, textures, self.moving);
-            ui.add(egui::Label::new(egui::RichText::new(text).monospace()).truncate());
-        });
+        if self.settings.speed_and_memory {
+            egui::Panel::bottom("readout").show(ui, |ui| {
+                let text = self.readout.text(now, textures, self.moving);
+                ui.add(egui::Label::new(egui::RichText::new(text).monospace()).truncate());
+            });
+        }
 
         self.sidebar(ui);
         self.details(ui);

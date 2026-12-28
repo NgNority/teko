@@ -386,7 +386,12 @@ fn draw(
     // Not the pointer resting over the bars around the grid.
     let pointer = ui
         .input(|input| input.pointer.hover_pos())
-        .filter(|&at| ui.clip_rect().contains(at));
+        .filter(|&at| ui.clip_rect().contains(at))
+        // Nor over a window or a list that covers the grid.
+        .filter(|&at| {
+            let top = ui.ctx().layer_id_at(at);
+            top.is_none_or(|layer| layer == ui.layer_id())
+        });
     let mut hovered = None;
     for row in rows {
         let y = origin.y + row as f32 * layout.pitch();
@@ -761,6 +766,38 @@ mod tests {
         let (offset, height) = (window.grid.offset, window.grid.view_height);
         assert!(offset <= top && top + layout.cell <= offset + height + 0.5);
         assert!(offset > 0.0);
+    }
+
+    #[test]
+    fn a_picture_under_a_window_is_not_under_the_pointer() {
+        let ctx = egui::Context::default();
+        let mut grid = Grid::default();
+        let files = files(1_000);
+        let hovered = |grid: &mut Grid, covered: bool| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+                events: vec![egui::Event::PointerMoved(pos2(400.0, 300.0))],
+                ..Default::default()
+            };
+            let mut hovered = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                if covered {
+                    egui::Modal::new(egui::Id::unique("cover")).show(ui.ctx(), |ui| {
+                        ui.allocate_space(vec2(400.0, 300.0));
+                    });
+                }
+                let shown = grid.show(ui, &files, &mut Selection::default(), |_| Picture::Loading);
+                hovered = shown.view.hovered;
+            });
+            output.textures_delta.clear();
+            hovered
+        };
+        hovered(&mut grid, false);
+        assert!(hovered(&mut grid, false).is_some());
+        for _ in 0..2 {
+            hovered(&mut grid, true);
+        }
+        assert_eq!(hovered(&mut grid, true), None);
     }
 
     #[test]

@@ -14,6 +14,24 @@ cargo run --release -- [<folder>...]
 Shows the JPEG, PNG, WebP and GIF files in your library as a grid, folder by
 folder, sorted by name. Folders given on the command line are added to it.
 
+## Settings
+
+The gear at the right of the top bar, or Cmd or Ctrl+`,`, opens the settings in
+a window over the grid. Each change is in use at once. The cross, Esc or a click
+outside closes it.
+
+- **General:** "Show speed and memory" puts a line of numbers at the bottom. It
+  is off unless you turn it on.
+- **Viewport:** the two limits for GIFs in the grid, described under
+  [GIFs in the grid](#gifs-in-the-grid).
+- **Shortcuts:** a list of the app's keys.
+
+They are kept in `booru-manager/settings.txt` inside:
+
+- macOS: `~/Library/Application Support`
+- Linux: `$XDG_CONFIG_HOME`, or `~/.config`
+- Windows: `%APPDATA%`
+
 ## Folders
 
 Add a folder with "Add folder…" (in the "Folders" menu), by dropping it on the
@@ -113,13 +131,14 @@ back changes made here and tagging done by hand, newest first.
 
 ### GIFs in the grid
 
-GIFs move in the grid. "moving at once" in the top bar limits how many do, 100
-unless changed. The rest show their first frame and move while the pointer is
-over them.
+GIFs move in the grid. "GIFs moving at once", under Viewport in the settings,
+limits how many do, from 0 to 500, 100 unless changed. The rest show their first
+frame and move while the pointer is over them.
 
-What plays is a small animated preview made from each GIF. It keeps the GIF's speed, at no more than 20 frames a second. To change that
-cap, drag or click "GIF previews up to" in the top bar, from 1 to 50. The
-previews are then made again.
+What plays is a small animated preview made from each GIF. It keeps the GIF's
+speed, at no more than 20 frames a second. To change that cap, from 1 to 50, use
+"GIF preview frame rate" there. The previews are made again once the slider is
+let go. Both numbers can also be typed, after a click on them.
 
 Each file gets a small thumbnail, made in the background and kept in the app's
 cache folder until the file changes, and so does each preview. Your own files are only read. The cache is
@@ -131,17 +150,11 @@ in `booru-manager/thumbnails` inside:
 
 It can be deleted at any time, and is then made again.
 
-The frame cap and the number of moving GIFs are kept in `booru-manager/settings.txt` inside:
-
-- macOS: `~/Library/Application Support`
-- Linux: `$XDG_CONFIG_HOME`, or `~/.config`
-- Windows: `%APPDATA%`
-
-The line at the bottom shows the frame rate, the average and worst frame time
-and CPU time per frame, the memory the app is using, the memory in textures and
-how many GIFs are moving. While only GIFs move, the window redraws no more often
-than they change, and the waits between their frames are not counted against the
-frame rate.
+With "Show speed and memory" on, the line at the bottom shows the frame rate,
+the average and worst frame time and CPU time per frame, the memory the app is
+using, the memory in textures and how many GIFs are moving. While only GIFs move,
+the window redraws no more often than they change, and the waits between their
+frames are not counted against the frame rate.
 
 ## Library
 

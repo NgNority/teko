@@ -9,6 +9,7 @@ mod folders;
 mod full;
 mod grid;
 mod history;
+mod icons;
 mod indexer;
 // Not all of it has a use in the window yet, such as changing tags.
 #[cfg_attr(not(test), allow(dead_code, unused_imports))]
@@ -27,6 +28,7 @@ mod search_bar;
 mod searcher;
 mod selection;
 mod settings;
+mod settings_window;
 mod sidebar;
 mod stats;
 mod suggest;

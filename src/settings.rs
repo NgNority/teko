@@ -24,6 +24,8 @@ pub struct Settings {
     pub details: bool,
     /// Whether the saved searches and the list of tags are shown.
     pub sidebar: bool,
+    /// Whether frame times and memory use are shown at the bottom.
+    pub speed_and_memory: bool,
 }
 
 impl Default for Settings {
@@ -33,6 +35,7 @@ impl Default for Settings {
             moving_gifs: DEFAULT_MOVING,
             details: true,
             sidebar: true,
+            speed_and_memory: false,
         }
     }
 }
@@ -56,11 +59,13 @@ impl Settings {
             fs::create_dir_all(folder)?;
         }
         let text = format!(
-            "preview_fps = {}\nmoving_gifs = {}\ndetails = {}\nsidebar = {}\n",
+            "preview_fps = {}\nmoving_gifs = {}\ndetails = {}\nsidebar = {}\n\
+             speed_and_memory = {}\n",
             self.preview_fps,
             self.moving_gifs,
             u8::from(self.details),
-            u8::from(self.sidebar)
+            u8::from(self.sidebar),
+            u8::from(self.speed_and_memory)
         );
         fs::write(file, text)
     }
@@ -84,6 +89,7 @@ impl Settings {
                 }
                 "details" => settings.details = number != 0,
                 "sidebar" => settings.sidebar = number != 0,
+                "speed_and_memory" => settings.speed_and_memory = number != 0,
                 _ => {}
             }
         }
@@ -106,6 +112,7 @@ mod tests {
             moving_gifs: 7,
             details: false,
             sidebar: false,
+            speed_and_memory: true,
         };
         chosen.save(&file).unwrap();
         assert_eq!(Settings::load(&file), chosen);
@@ -124,5 +131,16 @@ mod tests {
         assert_eq!(moving("preview_fps = 12"), DEFAULT_MOVING);
         assert_eq!(moving("moving_gifs = 0"), 0);
         assert_eq!(moving("moving_gifs = 100000"), 500);
+    }
+
+    #[test]
+    fn a_file_from_before_still_loads() {
+        let old = "preview_fps = 30\nmoving_gifs = 7\ndetails = 0\nsidebar = 1\n";
+        let settings = Settings::read(old);
+        assert_eq!(settings.preview_fps, 30);
+        assert_eq!(settings.moving_gifs, 7);
+        assert!(!settings.details && settings.sidebar);
+        // Off until it is asked for.
+        assert!(!settings.speed_and_memory);
     }
 }
