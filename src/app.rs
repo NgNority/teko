@@ -19,6 +19,7 @@ use crate::library::Library;
 use crate::memory;
 use crate::messages::{Answer, Messages, Of};
 use crate::number::grouped;
+use crate::panels::Panels;
 use crate::picture_menu::{Around, Chosen, PictureMenu};
 use crate::preview::is_gif;
 use crate::readout::Readout;
@@ -63,6 +64,8 @@ pub struct BooruManager {
     search: Option<SearchBar>,
     /// Past searches and the common tags. `None` in a benchmark.
     sidebar: Option<Sidebar>,
+    /// How wide the sidebar and the tags panel are.
+    panels: Panels,
     /// What a search found, shown in place of all the files. The grid, the
     /// selection and the viewer count places among these.
     found: Option<Results>,
@@ -141,6 +144,7 @@ impl BooruManager {
             tagging,
             search,
             sidebar,
+            panels: Panels::default(),
             found: None,
             grid,
             selection: Selection::default(),
@@ -352,15 +356,25 @@ impl BooruManager {
         bars::status(files.len(), self.selection.len(), busy)
     }
 
+    /// Whether the sidebar and the tags panel are to be drawn.
+    fn open_panels(&self) -> [bool; 2] {
+        let Folder::Listed(all, _) = &self.folder else {
+            return [false; 2];
+        };
+        let files = self.found.as_ref().map_or(all, |found| &found.files);
+        let sidebar = self.sidebar.is_some() && self.settings.sidebar && self.viewer.is_none();
+        let tags = self.tagging.is_some() && self.settings.details && !files.is_empty();
+        [sidebar, tags]
+    }
+
     /// Past searches and the common tags, beside the grid.
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        if let (Some(sidebar), Some(search)) = (&mut self.sidebar, &mut self.search)
-            && self.settings.sidebar
-            && self.viewer.is_none()
-            && matches!(self.folder, Folder::Listed(..))
+        if self.open_panels()[0]
+            && let (Some(sidebar), Some(search)) = (&mut self.sidebar, &mut self.search)
         {
             let found = self.found.as_ref().map(|found| &*found.tags);
-            if let Some(manage) = sidebar.show(ui, search, found, self.settings.recent_searches)
+            let recent = self.settings.recent_searches;
+            if let Some(manage) = sidebar.show(ui, search, found, recent, &mut self.panels)
                 && let Some(panel) = &mut self.tagging
             {
                 let tag = match manage {
@@ -401,6 +415,7 @@ impl BooruManager {
 
     /// The panel with the tags of what is selected or shown large.
     fn details(&mut self, ui: &mut egui::Ui) {
+        let open = self.open_panels()[1];
         let Some(panel) = &mut self.tagging else {
             return;
         };
@@ -408,7 +423,7 @@ impl BooruManager {
             return;
         };
         let files = self.found.as_ref().map_or(all, |found| &found.files);
-        if !self.settings.details || files.is_empty() {
+        if !open {
             panel.hidden();
             return;
         }
@@ -423,7 +438,7 @@ impl BooruManager {
             .as_ref()
             .map(SearchBar::vocabulary)
             .unwrap_or_default();
-        let asked = panel.show(ui, targets, &vocabulary, recorded);
+        let asked = panel.show(ui, targets, &vocabulary, recorded, &mut self.panels);
         if let Some((tag, exclude)) = asked.search
             && let Some(search) = &mut self.search
         {
@@ -763,6 +778,8 @@ impl eframe::App for BooruManager {
         };
         bars::bottom(ui, &status, readout, end);
 
+        self.panels
+            .lay_out(ui.available_width(), self.open_panels());
         self.sidebar(ui);
         self.details(ui);
 

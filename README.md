@@ -49,6 +49,10 @@ what is still being done with them, such as "adding 120 of 3,000", and at the
 right the slider for the size of the thumbnails. Both bars have other controls
 while [one picture](#looking-at-one-picture) is shown.
 
+The sidebar and the tags panel can be dragged wider or narrower. In a narrow
+window they give up some width to leave room for the pictures, and take it back
+when the window is wider again.
+
 ## Messages
 
 What the app has to say is on a card over the bottom of the grid, or of the one

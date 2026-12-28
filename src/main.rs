@@ -20,6 +20,7 @@ mod loader;
 mod memory;
 mod messages;
 mod number;
+mod panels;
 mod picture_menu;
 mod playback;
 mod player;

@@ -11,6 +11,7 @@ use eframe::egui::{
 
 use crate::icons::{Icon, IconButton};
 use crate::library::{Category, Rating, TagId};
+use crate::panels::{Panels, Side};
 use crate::search::Vocabulary;
 use crate::selection::Selection;
 use crate::suggest::{self, colour};
@@ -21,8 +22,6 @@ use super::manager::Manager;
 use super::typed::{self, Wanted};
 use super::worker::{Files, Request, Worker};
 
-const WIDTH: f32 = 260.0;
-const WIDTHS: std::ops::RangeInclusive<f32> = 200.0..=480.0;
 /// The space between the panel's edges and what is in it.
 const MARGIN: i8 = 10;
 /// The height of the panel's top row, and of the rows for stars and favourite.
@@ -300,6 +299,7 @@ impl Panel {
         targets: Targets,
         vocabulary: &Arc<Vocabulary>,
         recorded: Option<usize>,
+        panels: &mut Panels,
     ) -> Asked {
         // What was not in the library may be now.
         if let Some(recorded) = recorded
@@ -335,22 +335,17 @@ impl Panel {
 
         let frame =
             egui::Frame::side_top_panel(ui.style()).inner_margin(Margin::symmetric(MARGIN, 4));
-        egui::Panel::right("details")
-            .resizable(true)
-            .default_size(WIDTH)
-            .size_range(WIDTHS)
-            .frame(frame)
-            .show(ui, |ui| {
-                self.header(ui, targets, undoes, redoes);
-                ui.separator();
-                self.footer(ui, targets);
-                egui::ScrollArea::vertical()
-                    .id_salt("details")
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        asked.search = self.details(ui, targets, vocabulary);
-                    });
-            });
+        panels.show(ui, Side::Tags, Some(frame), |ui| {
+            self.header(ui, targets, undoes, redoes);
+            ui.separator();
+            self.footer(ui, targets);
+            egui::ScrollArea::vertical()
+                .id_salt("details")
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    asked.search = self.details(ui, targets, vocabulary);
+                });
+        });
         asked
     }
 

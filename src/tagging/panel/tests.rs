@@ -5,6 +5,7 @@ use eframe::egui::{Modifiers, PointerButton, Pos2, Rect, Shape, pos2};
 
 use crate::testing::TempDir;
 
+use crate::panels::{Panels, Side};
 use crate::search::Word;
 
 use super::super::tests::library;
@@ -16,6 +17,7 @@ const SCREEN: egui::Vec2 = vec2(1280.0, 800.0);
 struct App {
     ctx: egui::Context,
     panel: Panel,
+    panels: Panels,
     files: Arc<[PathBuf]>,
     selection: Selection,
     time: f64,
@@ -40,6 +42,7 @@ impl App {
         Self {
             ctx,
             panel,
+            panels: Panels::default(),
             files: Arc::from(files),
             selection: Selection::default(),
             time: 0.0,
@@ -71,7 +74,9 @@ impl App {
             if !self.panel.managing() {
                 self.panel.keys(ui.ctx(), targets, true);
             }
-            let asked = self.panel.show(ui, targets, &vocabulary, None);
+            let asked = self
+                .panel
+                .show(ui, targets, &vocabulary, None, &mut self.panels);
             self.search = asked.search.or(self.search.take());
         });
         // There is no GPU to give the font texture to.
@@ -281,9 +286,9 @@ fn everything_fits_at_the_narrowest_width() {
     app.selection.toggle(1);
     app.until("showed both", |app| app.shows("1 of 2") && app.shows("1/2"));
 
-    let edge = SCREEN.x - WIDTH;
+    let edge = SCREEN.x - Side::Tags.starting();
     app.drag(pos2(edge, 400.0), pos2(SCREEN.x - 20.0, 400.0));
-    let narrow = SCREEN.x - *WIDTHS.start();
+    let narrow = SCREEN.x - Side::Tags.narrowest();
     for (word, rect) in &app.words {
         assert!(
             rect.left() >= narrow && rect.right() <= SCREEN.x,

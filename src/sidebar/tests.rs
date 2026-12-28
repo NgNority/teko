@@ -7,6 +7,7 @@ use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2}
 use super::*;
 use crate::indexer::Listing;
 use crate::library::{ContentHash, Edit, Kind, Library, NewPicture, RelativePath, Source};
+use crate::panels::Panels;
 use crate::testing::TempDir;
 
 /// The search bar and the sidebar in a window, driven by events, as the app
@@ -96,7 +97,7 @@ impl Window {
         let manage = &mut self.manage;
         let mut output = self.ctx.run_ui(input, |ui| {
             egui::Panel::top("search").show(ui, |ui| bar.show(ui, None));
-            if let Some(asked) = sidebar.show(ui, bar, None, recent) {
+            if let Some(asked) = sidebar.show(ui, bar, None, recent, &mut Panels::default()) {
                 *manage = Some(asked);
             }
         });

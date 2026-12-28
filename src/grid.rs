@@ -50,6 +50,9 @@ struct Layout {
 
 impl Layout {
     fn new(count: usize, width: f32, cell: f32) -> Self {
+        // In a grid narrower than a cell, the pictures are shown smaller, so
+        // that they are seen whole.
+        let cell = cell.min(width.max(*CELL_SIZES.start()));
         // A float to integer cast saturates, so a negative width gives 0.
         let columns = (((width + GAP) / (cell + GAP)).floor() as usize).max(1);
         Self {
@@ -503,6 +506,14 @@ mod tests {
         assert_eq!(Layout::new(10, 395.0, 96.0).columns, 3);
         assert_eq!(Layout::new(10, 20.0, 96.0).columns, 1);
         assert_eq!(Layout::new(10, -5.0, 96.0).columns, 1);
+    }
+
+    #[test]
+    fn a_cell_is_never_wider_than_the_grid() {
+        assert_eq!(Layout::new(10, 80.0, 128.0).cell, 80.0);
+        assert_eq!(Layout::new(10, 200.0, 128.0).cell, 128.0);
+        // Down to the smallest there is.
+        assert_eq!(Layout::new(10, -5.0, 128.0).cell, *CELL_SIZES.start());
     }
 
     #[test]

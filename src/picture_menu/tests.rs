@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{Modifiers, Rect, Shape};
 
 use crate::library::{Library, PictureId, Rating, Records};
+use crate::panels::Panels;
 use crate::search::Vocabulary;
 use crate::tagging::tests::library;
 use crate::testing::TempDir;
@@ -80,7 +81,8 @@ impl App {
             let shown = self.details || self.menu.is_open();
             self.panel.keys(ui.ctx(), targets, shown);
             if self.details {
-                self.panel.show(ui, targets, &vocabulary, None);
+                self.panel
+                    .show(ui, targets, &vocabulary, None, &mut Panels::default());
             } else {
                 self.panel.hidden();
             }

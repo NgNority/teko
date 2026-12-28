@@ -6,13 +6,12 @@ use std::sync::Arc;
 use eframe::egui::{self, Align, Id, Layout, RichText, vec2};
 
 use crate::library::Category;
+use crate::panels::{Panels, Side};
 use crate::search::{Counted, Vocabulary, most_common};
 use crate::search_bar::SearchBar;
 use crate::suggest::colour;
 use crate::tag_menu::{self, Choice};
 
-const WIDTH: f32 = 220.0;
-const WIDTHS: std::ops::RangeInclusive<f32> = 170.0..=420.0;
 /// How many past searches are listed.
 const RECENT: usize = 5;
 
@@ -47,6 +46,7 @@ impl Sidebar {
         search: &mut SearchBar,
         found: Option<&[Counted]>,
         recent: bool,
+        panels: &mut Panels,
     ) -> Option<Manage> {
         let vocabulary = search.vocabulary();
         // A new one means the library changed.
@@ -55,11 +55,7 @@ impl Sidebar {
             let common = most_common(tags.map(|tag| (&*tag.name, tag.category, tag.count)));
             self.everything = (vocabulary, common);
         }
-        let panel = egui::Panel::left("sidebar")
-            .resizable(true)
-            .default_size(WIDTH)
-            .size_range(WIDTHS);
-        let shown = panel.show(ui, |ui| {
+        panels.show(ui, Side::Sidebar, None, |ui| {
             if recent {
                 recent_searches(ui, search);
                 ui.separator();
@@ -67,8 +63,7 @@ impl Sidebar {
             let manage = tags(ui, search, found.unwrap_or(&self.everything.1));
             ui.take_available_space();
             manage
-        });
-        shown.inner
+        })
     }
 }
 
