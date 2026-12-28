@@ -2,7 +2,8 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Pos2, Rect, vec2};
+use eframe::egui::accesskit::{Node, NodeId, Role};
+use eframe::egui::{PointerButton, Pos2, Rect, vec2};
 
 use super::*;
 use crate::library::{Category, ContentHash, Kind, Library, NewPicture, RelativePath, Source};
@@ -16,6 +17,8 @@ struct Window {
     /// What the grid was last told to show: `None` for all.
     shown: Option<Vec<String>>,
     time: f64,
+    /// What a screen reader was last told of.
+    nodes: Vec<(NodeId, Node)>,
     _dir: TempDir,
 }
 
@@ -51,6 +54,7 @@ impl Window {
             .unwrap();
 
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         let mut bar = SearchBar::new(database, Some(dir.path().join("searches.txt")), &ctx);
         bar.listing(Arc::new(Listing {
             files: pictures.map(|(name, _)| root.join(name)).into(),
@@ -61,6 +65,7 @@ impl Window {
             bar,
             shown: None,
             time: 0.0,
+            nodes: Vec::new(),
             _dir: dir,
         };
         window.until(|window| window.bar.searcher.vocabulary().tags.len() == 3);
@@ -90,6 +95,40 @@ impl Window {
         });
         // There is no GPU to give the font texture to.
         output.textures_delta.clear();
+        if let Some(update) = output.platform_output.accesskit_update {
+            self.nodes = update.nodes;
+        }
+    }
+
+    /// The button called `name`.
+    #[track_caller]
+    fn button(&self, name: &str) -> &Node {
+        let mut nodes = self.nodes.iter().map(|(_, node)| node);
+        nodes
+            .find(|node| node.role() == Role::Button && node.label() == Some(name))
+            .unwrap_or_else(|| panic!("no button {name:?}"))
+    }
+
+    fn click(&mut self, name: &str) {
+        let bounds = self
+            .button(name)
+            .bounds()
+            .expect("a button without a place");
+        let pos = Pos2::new(
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.run(vec![Event::PointerMoved(pos)]);
+        // Together, as frames here are a second apart and a press held that
+        // long is not a click.
+        self.run(vec![button(true), button(false)]);
+        self.run(Vec::new());
     }
 
     #[track_caller]
@@ -192,6 +231,42 @@ fn up_and_down_go_through_past_searches() {
     window.key(Key::ArrowDown);
     assert_eq!(window.bar.text, "");
     window.until(|window| window.shown.is_none());
+}
+
+#[test]
+fn the_button_empties_the_box_and_remembers_what_was_in_it() {
+    let mut window = Window::new("bar-clear");
+    window.run(Vec::new());
+    assert!(window.button("Clear search").is_disabled());
+
+    window.run(vec![Event::Text("/".to_owned())]);
+    window.typed("dog");
+    window.shows(&["b.png"]);
+    assert!(!window.button("Clear search").is_disabled());
+
+    window.click("Clear search");
+    assert_eq!(window.bar.text, "");
+    window.until(|window| window.shown.is_none());
+    // Ready for the next search, with the last one an arrow away.
+    assert!(window.focused());
+    assert!(window.button("Clear search").is_disabled());
+    assert_eq!(window.bar.past().collect::<Vec<_>>(), ["dog"]);
+    window.key(Key::ArrowUp);
+    assert_eq!(window.bar.text, "dog");
+    window.shows(&["b.png"]);
+}
+
+#[test]
+fn clearing_leaves_past_searches_in_their_order() {
+    let mut window = Window::new("bar-clear-past");
+    let ctx = window.ctx.clone();
+    window.bar.history.push("cat");
+    window.bar.history.push("dog");
+    window.bar.run_past(&ctx, "cat".to_owned());
+    window.shows(&["a.png"]);
+    window.click("Clear search");
+    window.until(|window| window.shown.is_none());
+    assert_eq!(window.bar.past().collect::<Vec<_>>(), ["dog", "cat"]);
 }
 
 #[test]

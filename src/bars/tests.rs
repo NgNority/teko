@@ -78,9 +78,9 @@ fn controls(window: Vec2, label: &str) -> Vec<(String, Rect)> {
 #[test]
 fn every_control_can_be_reached_in_the_smallest_window() {
     let controls = controls(SMALLEST, "bars-smallest");
-    // The sidebar, the box, saved searches, the picker, its direction,
-    // settings, tags, the job's button and the slider.
-    assert_eq!(controls.len(), 9, "{controls:?}");
+    // The sidebar, the box, its clear button, saved searches, the picker, its
+    // direction, settings, tags, the job's button and the slider.
+    assert_eq!(controls.len(), 10, "{controls:?}");
     let window = Rect::from_min_size(Pos2::ZERO, SMALLEST);
     for (place, (name, rect)) in controls.iter().enumerate() {
         assert!(window.contains_rect(*rect), "{name:?} at {rect}");

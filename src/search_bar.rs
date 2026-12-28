@@ -1,6 +1,6 @@
 //! The search in the top bar: a box for what is searched for, with suggestions
-//! while typing and how many were found, then the saved searches and the order.
-//! What is wrong with a search is said under the box.
+//! while typing and how many were found, then the button that empties it, the
+//! saved searches and the order. What is wrong with a search is said under the box.
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -279,19 +279,44 @@ impl SearchBar {
         self.shortcuts(ui.ctx(), id);
         let narrow = ui.available_width() < NARROW;
         let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
+        let mut clear = false;
         // From the far end, so that the box has what the buttons leave.
         let field = ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
             self.sort_picker(ui, narrow);
             if let Some(saved) = self.saved.show(ui, self.text.trim()) {
                 self.put(ui.ctx(), saved);
             }
+            clear = self.clear_button(ui);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 self.field(ui, id, found)
             })
             .inner
         });
+        // Only now that the box has been drawn, so that what was typed in it is
+        // remembered as on any other click out of it.
+        if clear {
+            self.replace(ui.ctx(), String::new());
+            ui.memory_mut(|memory| memory.request_focus(id));
+        }
         self.note(ui, field.inner, found);
         self.ask(ui.ctx());
+    }
+
+    /// The button that empties the box, dimmed while there is nothing in it.
+    /// Returns whether it was clicked.
+    fn clear_button(&self, ui: &mut egui::Ui) -> bool {
+        ui.add_enabled_ui(!self.text.is_empty(), |ui| {
+            let button = IconButton {
+                icon: Icon::Close,
+                name: "Clear search",
+                size: vec2(32.0, ui.spacing().interact_size.y),
+                icon_size: 16.0,
+                selected: false,
+                frame: true,
+            };
+            button.show(ui).clicked()
+        })
+        .inner
     }
 
     /// `/` or Cmd or Ctrl+F gives the field the keys.

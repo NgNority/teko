@@ -42,9 +42,10 @@ They are kept in `booru-manager/settings.txt` inside:
 ## The two bars
 
 Along the top, from the left: the button that shows or hides the sidebar, the
-search box with the number of results at its right end, the bookmark button for
-[saved searches](#saved-searches), the sort picker and its direction, the gear
-for the settings, and the button that shows or hides the tags panel.
+search box with the number of results at its right end, the button that clears
+it, the bookmark button for [saved searches](#saved-searches), the sort picker
+and its direction, the gear for the settings, and the button that shows or hides
+the tags panel.
 
 Along the bottom: how many pictures the library has, how many are selected and
 what is still being done with them, such as "adding 120 of 3,000", how far
@@ -324,6 +325,7 @@ chose. Pictures without tags or a rating get no file.
 Type in the box in the top bar, which `/` or Cmd or Ctrl+F goes to. The grid
 follows as you type, with the number of results at the right end of the box.
 What is wrong with a search is said under the box, which is outlined in red.
+The X button beside the box clears it.
 
 While you type a word, tags and filters that fit it are listed, tags in the
 colour of their category and with how many pictures have them, found by their
