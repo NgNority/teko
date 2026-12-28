@@ -1,6 +1,6 @@
 //! The window with the app's settings, over the dimmed grid. Each change is in
-//! use at once. The library's folders, and importing and exporting, are here
-//! too.
+//! use at once. The library's folders, importing and exporting, and the
+//! automatic taggers are here too.
 
 use eframe::egui::{
     self, Align, Key, Layout, Modifiers, Rect, RichText, Slider, Ui, UiBuilder, pos2, vec2,
@@ -11,8 +11,10 @@ use crate::preview::FPS;
 use crate::settings::{MOVING, Settings};
 
 mod library;
+mod tagging;
 
 pub use library::{Asked, LibraryView};
+pub use tagging::TaggingView;
 
 /// The size of the window, where the app's window has room for it.
 const SIZE: egui::Vec2 = vec2(760.0, 500.0);
@@ -36,14 +38,18 @@ enum Section {
     General,
     Viewport,
     ImportExport,
+    AutomaticTagging,
+    DownloadedModels,
     Shortcuts,
 }
 
-const SECTION_NAMES: [(Section, &str); 5] = [
+const SECTION_NAMES: [(Section, &str); 7] = [
     (Section::Library, "Library"),
     (Section::General, "General"),
     (Section::Viewport, "Viewport"),
     (Section::ImportExport, "Import and export"),
+    (Section::AutomaticTagging, "Automatic tagging"),
+    (Section::DownloadedModels, "Downloaded models"),
     (Section::Shortcuts, "Shortcuts"),
 ];
 
@@ -60,6 +66,8 @@ pub struct SettingsWindow {
     open: bool,
     /// The one last looked at.
     section: Section,
+    /// Where the threshold slider is while it is dragged.
+    threshold: Option<u8>,
 }
 
 impl SettingsWindow {
@@ -81,6 +89,7 @@ impl SettingsWindow {
         ctx: &egui::Context,
         settings: &mut Settings,
         library: &LibraryView<'_>,
+        tagging: &TaggingView<'_>,
         may_open: bool,
     ) -> Shown {
         let asked =
@@ -129,7 +138,7 @@ impl SettingsWindow {
                                 ))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    shown = self.contents(ui, settings, library);
+                                    shown = self.contents(ui, settings, library, tagging);
                                 });
                         });
                 });
@@ -154,7 +163,9 @@ impl SettingsWindow {
     /// The list of sections at the left.
     fn sections(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.spacing_mut().interact_size.y = 32.0;
+        // Lower in a small window, so that all of them are in it.
+        let each = ui.available_height() / SECTION_NAMES.len() as f32 - 2.0;
+        ui.spacing_mut().interact_size.y = each.clamp(20.0, 32.0);
         ui.spacing_mut().button_padding.x = 10.0;
         ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
             for (section, name) in SECTION_NAMES {
@@ -166,7 +177,13 @@ impl SettingsWindow {
     }
 
     /// What the chosen section shows.
-    fn contents(&self, ui: &mut Ui, settings: &mut Settings, library: &LibraryView<'_>) -> Shown {
+    fn contents(
+        &mut self,
+        ui: &mut Ui,
+        settings: &mut Settings,
+        library: &LibraryView<'_>,
+        tagging: &TaggingView<'_>,
+    ) -> Shown {
         let name = SECTION_NAMES
             .iter()
             .find(|(section, _)| *section == self.section)
@@ -179,6 +196,12 @@ impl SettingsWindow {
             Section::General => shown.changed = general(ui, settings),
             Section::Viewport => shown.changed = viewport(ui, settings),
             Section::ImportExport => shown.asked = library::import_export(ui, library),
+            Section::AutomaticTagging => {
+                let outcome =
+                    tagging::automatic(ui, settings, tagging, library, &mut self.threshold);
+                (shown.changed, shown.asked) = (outcome.changed, outcome.asked);
+            }
+            Section::DownloadedModels => shown.asked = tagging::downloaded(ui, settings, tagging),
             Section::Shortcuts => shortcuts(ui),
         }
         shown

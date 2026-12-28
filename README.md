@@ -29,6 +29,8 @@ section you last looked at.
   [GIFs in the grid](#gifs-in-the-grid).
 - **Import and export:** [moving a library](#moving-a-library-to-another-computer)
   to another computer, and [tags in text files](#tags-in-text-files).
+- **Automatic tagging** and **Downloaded models:** choosing, downloading and
+  running a tagger, described under [Automatic tagging](#automatic-tagging).
 - **Shortcuts:** a list of the app's keys.
 
 They are kept in `booru-manager/settings.txt` inside:
@@ -381,28 +383,42 @@ cargo test --release search_speed -- --ignored --nocapture
 ## Automatic tagging
 
 A tagger is a neural network that looks at each picture and gives it booru tags
-and a rating, on your own computer. The settings do not offer one yet. To try
-it, put a tagger's folder where the app keeps them,
-`booru-manager/taggers/wd-canary` beside the [library](#library), and add these
-lines to `settings.txt` while the app is closed:
+and a rating, on your own computer. Choose one under Automatic tagging in the
+settings, in one of two boxes:
 
-```
-tagger = wd-canary
-finish_tagging = 1
-```
+| Box | Model | Download | Good at |
+| --- | --- | --- | --- |
+| Anime and illustrations | WD EVA02 canary | 0.7 GB | faster; general tags, characters and ratings |
+| Anime and illustrations | PixAI Tagger 1.0 | 1 GB | most accurate; also series and artists |
+| General | RAM++ | 1.9 GB | photos and everything else, in everyday words |
+| General | JoyTag | 0.4 GB | photos and everything else, in booru tags |
 
-`tagger` is one of `wd-canary`, `pixai-v1`, `ram-plus` and `joytag`. Their files
-are listed in [`docs/tagger-results.md`](docs/tagger-results.md). With `tagger`
-set, pictures that are added from then on are tagged by themselves.
-`finish_tagging` also tags, at each start, those that no tagger has looked at.
+Press the download button beside the model. It shows how far the download has
+got, and pressing that cancels it. The app uses the internet for nothing else. A
+download that was cut off by a lost connection or by closing the app carries on
+from there when you press the button again.
+
+Once the chosen model is here, pictures that are added from then on are tagged
+by themselves, in the folders that have "Tag new pictures automatically" on,
+under Library. "Finish tagging" tags the pictures that no tagger has looked at
+yet. "Retag all" tags every picture in those folders again, with the chosen
+model: it replaces automatic tags and keeps your own.
+
+"Tag threshold" sets how sure a tagger must be of a tag. In the middle, "Normal",
+it is what the tagger's makers advise. Lower gives more tags, and more wrong
+ones. Each model has its own, and changing it also applies to everything that
+model has tagged, without looking at the pictures again.
+
+Downloaded models lists what is on this computer and how much room it takes.
+"Delete" removes a model and keeps the tags it gave.
 
 Tagging runs in the background: the pictures on screen first, then the rest. The
 bottom bar says how far it has got and about how long is left, with "Pause" or
-"Resume" beside it. A pause lasts until you resume, also after the app is
-closed, and a run that is cut short goes on at the next start. A tagger never
-changes a tag or a rating that you gave, imported or removed. A picture that
-cannot be read is skipped, and the [message card](#messages) says how many
-were.
+"Resume" beside it, and so does Automatic tagging in the settings. A pause lasts
+until you resume, also after the app is closed, and a run that is cut short goes
+on at the next start. A tagger never changes a tag or a rating that you gave,
+imported or removed. A picture that cannot be read is skipped, and the [message
+card](#messages) says how many were.
 
 The tagger runs in a process of its own: the app starts itself again for it, so
 a crash in a graphics driver cannot take the app down, and the tagger's memory

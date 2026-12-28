@@ -125,6 +125,16 @@ impl Edit<'_> {
         Ok(())
     }
 
+    /// Gives up the run that is going on: nothing waits any more, and the
+    /// pictures that were waiting keep what they have.
+    pub fn stop_run(&self) -> Result<()> {
+        self.run(
+            "UPDATE autotags SET again = 0, asked = 0 WHERE again OR asked",
+            [],
+        )?;
+        self.end_run()
+    }
+
     /// The queue has been emptied: the next run counts from nothing.
     pub fn end_run(&self) -> Result<()> {
         self.run(

@@ -31,6 +31,8 @@ pub struct Tagger {
     /// What to call it.
     pub name: &'static str,
     pub kind: Kind,
+    /// A line for under the choice of it.
+    pub description: &'static str,
     /// On Hugging Face, as `owner/name`.
     pub repository: &'static str,
     /// The repository's commit.
@@ -82,6 +84,7 @@ pub static BUILT_IN: [Tagger; 4] = [
         id: "wd-canary",
         name: "WD EVA02 canary",
         kind: Kind::Anime,
+        description: "Faster. Knows general tags, characters and ratings.",
         repository: "craftingmod/wd-eva02-tagger-2026-canary-onnx",
         version: "adba8a81c1f24427148be7223b86429953baa03b",
         model: File {
@@ -112,6 +115,7 @@ threshold = 0.6094
         id: "pixai-v1",
         name: "PixAI Tagger 1.0",
         kind: Kind::Anime,
+        description: "Most accurate. Also knows series and artists.",
         repository: "Mexes/pixai-tagger-v1.0-onnx-fp32-fp16-int8",
         version: "3b3ba424e3eff2ef07eb30ea145db22e594cea21",
         model: File {
@@ -151,6 +155,7 @@ threshold.character = 0.27
         id: "ram-plus",
         name: "RAM++",
         kind: Kind::General,
+        description: "For photos and everything else, in everyday words.",
         repository: "imagent/ram-plus-onnx",
         version: "ceffc7a263e5d9cb24cec8216541c7b3c2221162",
         model: File {
@@ -187,6 +192,7 @@ sigmoid = yes
         id: "joytag",
         name: "JoyTag",
         kind: Kind::General,
+        description: "For photos and everything else, in booru tags.",
         repository: "imagent/joytag-onnx",
         version: "81ab41f7b064cbb222016b1622cacb7a93819400",
         model: File {

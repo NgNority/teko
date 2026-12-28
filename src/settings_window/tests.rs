@@ -4,8 +4,11 @@ use eframe::egui::{
 
 use super::library::shortened;
 use super::*;
+use crate::auto_tagging::Progress;
 use crate::indexer::FolderStatus;
 use crate::library::FolderId;
+use crate::settings::NORMAL;
+use crate::taggers::{BUILT_IN, Downloaded, Kind, Tagger};
 
 const SCREEN: egui::Vec2 = vec2(1280.0, 800.0);
 
@@ -27,6 +30,18 @@ struct App {
     left: Vec<Event>,
     /// The words the last frame drew, and where.
     words: Vec<(String, Rect)>,
+    /// The controls of the last frame by what they are called, and where.
+    named: Vec<(String, Rect)>,
+    /// The taggers that the window is shown.
+    downloaded: Vec<Downloaded>,
+    downloading: Vec<(&'static Tagger, u8)>,
+    failures: Vec<(&'static Tagger, String)>,
+    untagged: Option<usize>,
+    run: Option<Progress>,
+    slow: bool,
+    available: bool,
+    tag_switch: bool,
+    folders_off: Vec<FolderId>,
 }
 
 impl App {
@@ -44,7 +59,18 @@ impl App {
             may_open: true,
             left: Vec::new(),
             words: Vec::new(),
+            named: Vec::new(),
+            downloaded: Vec::new(),
+            downloading: Vec::new(),
+            failures: Vec::new(),
+            untagged: Some(0),
+            run: None,
+            slow: false,
+            available: true,
+            tag_switch: false,
+            folders_off: Vec::new(),
         };
+        app.ctx.enable_accesskit();
         app.ctx.set_os(egui::os::OperatingSystem::Nix);
         app.run(Vec::new());
         app
@@ -74,11 +100,29 @@ impl App {
             can_transfer: !self.busy,
             can_read_text: !self.busy,
             can_write_text: !self.busy,
+            tag_switch: self.tag_switch,
+            folders_off: &self.folders_off,
+        };
+        let tagging = TaggingView {
+            available: self.available,
+            slow: self.slow,
+            downloaded: &self.downloaded,
+            downloading: self.downloading.clone(),
+            deleting: &[],
+            failures: &self.failures,
+            notices: &[],
+            untagged: self.untagged,
+            run: self.run,
+            applying: None,
         };
         let mut output = self.ctx.run_ui(input, |ui| {
-            let shown = self
-                .window
-                .show(ui.ctx(), &mut self.settings, &library, self.may_open);
+            let shown = self.window.show(
+                ui.ctx(),
+                &mut self.settings,
+                &library,
+                &tagging,
+                self.may_open,
+            );
             commit = shown.changed;
             self.asked.extend(shown.asked);
             self.left = ui.input(|input| {
@@ -93,6 +137,20 @@ impl App {
         });
         // There is no GPU to give the font texture to.
         output.textures_delta.clear();
+        if let Some(update) = output.platform_output.accesskit_update {
+            self.named = update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let bounds = node.bounds()?;
+                    let rect = Rect::from_min_max(
+                        pos2(bounds.x0 as f32, bounds.y0 as f32),
+                        pos2(bounds.x1 as f32, bounds.y1 as f32),
+                    );
+                    Some((node.label()?.to_owned(), rect))
+                })
+                .collect();
+        }
         self.words = output
             .shapes
             .iter()
@@ -124,6 +182,18 @@ impl App {
         found
             .unwrap_or_else(|| panic!("{word:?} is not shown: {:?}", self.words))
             .1
+    }
+
+    /// The controls of this name, from the top.
+    fn called(&self, name: &str) -> Vec<Rect> {
+        let mut found: Vec<Rect> = self
+            .named
+            .iter()
+            .filter(|(label, _)| label == name)
+            .map(|(_, rect)| *rect)
+            .collect();
+        found.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        found
     }
 
     fn shows(&self, word: &str) -> bool {
@@ -377,6 +447,8 @@ fn it_fits_the_smallest_window() {
         "General",
         "Viewport",
         "Import and export",
+        "Automatic tagging",
+        "Downloaded models",
         "Shortcuts",
     ];
     for word in words {
@@ -565,5 +637,250 @@ fn it_closes_for_text_files_so_that_how_they_go_can_be_seen() {
         assert!(app.click(app.find(word).center()));
         assert_eq!(app.asked, [asked]);
         assert!(!app.window.is_open());
+    }
+}
+
+/// A tagger of [`BUILT_IN`] as downloaded, at so many bytes.
+fn downloaded(at: usize, bytes: u64) -> Downloaded {
+    Downloaded {
+        tagger: &BUILT_IN[at],
+        folder: Default::default(),
+        bytes,
+    }
+}
+
+/// The window on "Automatic tagging", with a folder of 36 pictures of which 29
+/// are not tagged.
+fn tagging() -> App {
+    let mut app = App::new();
+    app.folders = vec![folder(1, "/pictures/illustrations", 36, 0, true)];
+    app.untagged = Some(29);
+    app.open_at("Automatic tagging");
+    app
+}
+
+#[test]
+fn a_tagger_is_chosen_by_its_box_or_its_list() {
+    let mut app = tagging();
+    for words in [
+        "Anime and illustrations",
+        "Faster. Knows general tags, characters and ratings.",
+        "WD EVA02 canary (0.7 GB)",
+        "RAM++ (1.9 GB)",
+        "Tag threshold",
+        "Normal",
+        "29 pictures are not tagged yet",
+        "Download the chosen model first.",
+        "Retag all pictures",
+    ] {
+        assert!(app.shows(words), "{words}");
+    }
+    // The second: the first is the section of that name.
+    assert!(app.click(app.find_nth("General", 1).center()));
+    assert_eq!(app.settings.tag_with, Kind::General);
+    // Its description chooses it too.
+    let anime = app.find("Anime and illustrations");
+    assert!(app.click(anime.center()));
+    assert_eq!(app.settings.tag_with, Kind::Anime);
+
+    // From a list, which also chooses that list's box.
+    app.settings.tag_with = Kind::General;
+    app.settle();
+    app.click(app.find("WD EVA02 canary (0.7 GB)").center());
+    app.settle();
+    assert!(app.click(app.find("PixAI Tagger 1.0 (1 GB)").center()));
+    assert_eq!(app.settings.tagger().id, "pixai-v1");
+    assert_eq!(app.settings.general_tagger.id, "ram-plus");
+}
+
+#[test]
+fn a_model_is_downloaded_from_beside_it_and_the_percentage_cancels() {
+    let mut app = tagging();
+    let buttons = app.called("Download");
+    assert_eq!(buttons.len(), 2);
+    app.asked.clear();
+    app.click(buttons[1].center());
+    assert_eq!(app.asked, [Asked::Download(&BUILT_IN[2])]);
+    // Choosing what to tag with is left to the box.
+    assert_eq!(app.settings.tag_with, Kind::Anime);
+
+    app.downloading = vec![(&BUILT_IN[2], 45)];
+    app.settle();
+    assert_eq!(app.called("Download").len(), 1);
+    assert_eq!(app.ask("45%"), [Asked::CancelDownload(&BUILT_IN[2])]);
+
+    app.downloading.clear();
+    app.downloaded = vec![downloaded(2, 1_900_000_000)];
+    app.settle();
+    assert_eq!(app.called("Downloaded").len(), 1);
+
+    app.failures = vec![(&BUILT_IN[0], "Not enough free disk space.".to_owned())];
+    app.settle();
+    assert!(app.shows("Not enough free disk space."));
+}
+
+#[test]
+fn tagging_is_finished_and_paused_from_here() {
+    let mut app = tagging();
+    // Not without the model.
+    assert_eq!(app.ask("Finish tagging"), []);
+    assert_eq!(app.ask("Retag all"), []);
+    app.downloaded = vec![downloaded(0, 655_000_000)];
+    app.settle();
+    assert!(!app.shows("Download the chosen model first."));
+    assert_eq!(app.ask("Finish tagging"), [Asked::FinishTagging]);
+    assert_eq!(app.ask("Retag all"), [Asked::RetagAll]);
+
+    app.run = Some(Progress {
+        done: 9,
+        total: 29,
+        ..Progress::default()
+    });
+    app.untagged = Some(20);
+    app.settle();
+    assert!(app.shows("20 pictures are not tagged yet"));
+    assert_eq!(app.ask("Pause"), [Asked::PauseTagging]);
+    assert_eq!(app.ask("Retag all"), []);
+    app.settings.tagging_paused = true;
+    app.settle();
+    assert_eq!(app.ask("Resume"), [Asked::PauseTagging]);
+
+    app.run = app.run.map(|run| Progress {
+        retagging: true,
+        ..run
+    });
+    app.settle();
+    assert!(app.shows("Retagging, 20 pictures left"));
+}
+
+#[test]
+fn only_folders_that_are_on_count() {
+    let mut app = tagging();
+    app.downloaded = vec![downloaded(0, 1)];
+    app.folders_off = vec![FolderId(1)];
+    app.untagged = Some(0);
+    app.settle();
+    assert!(app.shows("No folder is set to be tagged. Choose folders under Library."));
+    assert_eq!(app.ask("Finish tagging"), []);
+    assert_eq!(app.ask("Retag all"), []);
+
+    app.folders_off.clear();
+    app.settle();
+    assert!(app.shows("No pictures are waiting to be tagged."));
+    assert_eq!(app.ask("Finish tagging"), []);
+    assert_eq!(app.ask("Retag all"), [Asked::RetagAll]);
+
+    app.folders.clear();
+    app.settle();
+    assert!(app.shows("Add a folder under Library first."));
+}
+
+#[test]
+fn the_threshold_is_taken_when_the_slider_is_let_go() {
+    let mut app = tagging();
+    let word = app.find("Normal");
+    // The slider ends left of the word.
+    let middle = pos2(word.center().x - 38.0 - 8.0 - 75.0, word.center().y);
+    app.run(vec![Event::PointerMoved(middle)]);
+    app.run(vec![button(middle, true)]);
+    let further = middle + vec2(50.0, 0.0);
+    assert!(!app.run(vec![Event::PointerMoved(further)]));
+    app.run(Vec::new());
+    assert!(app.shows("Fewer tags"));
+    // Not until it is let go.
+    assert_eq!(app.settings.threshold(&BUILT_IN[0]), NORMAL);
+    assert!(app.run(vec![button(further, false)]));
+    assert!(app.settings.threshold(&BUILT_IN[0]) > 65);
+    assert!(app.settings.unapplied(&BUILT_IN[0]));
+    // Only the chosen tagger's.
+    assert_eq!(app.settings.threshold(&BUILT_IN[1]), NORMAL);
+}
+
+#[test]
+fn only_without_a_graphics_card_is_tagging_said_to_be_slow() {
+    let slow = "No graphics card to use was found, so tagging will be slow.";
+    let mut app = tagging();
+    assert!(!app.shows(slow));
+    app.slow = true;
+    app.settle();
+    assert!(app.shows(slow));
+    app.available = false;
+    app.settle();
+    assert!(app.shows("Not available on this computer"));
+    assert!(!app.shows("Tag threshold"));
+}
+
+#[test]
+fn downloaded_models_are_listed_and_deleted() {
+    let mut app = App::new();
+    app.open_at("Downloaded models");
+    let nothing = "Nothing is downloaded yet. Choose a model under Automatic tagging.";
+    assert!(app.shows(nothing));
+    app.downloaded = vec![downloaded(0, 655_000_000), downloaded(3, 366_000_000)];
+    app.settle();
+    for words in [
+        "2 models, 1 GB on this computer.",
+        "WD EVA02 canary (0.7 GB)",
+        "Anime and illustrations, in use",
+        "JoyTag (0.4 GB)",
+        "General",
+        "Deleting a model keeps the tags it gave. You can download it again at any time.",
+    ] {
+        assert!(app.shows(words), "{words}");
+    }
+    app.asked.clear();
+    app.click(app.find_nth("Delete", 1).center());
+    assert_eq!(app.asked, [Asked::DeleteTagger(&BUILT_IN[3])]);
+}
+
+#[test]
+fn each_folder_has_a_switch_for_tagging_new_pictures() {
+    let mut app = App::new();
+    app.folders = vec![
+        folder(1, "/pictures/illustrations", 36, 0, true),
+        folder(2, "/pictures/wallpapers", 12, 0, true),
+    ];
+    app.tag_switch = true;
+    app.folders_off = vec![FolderId(2)];
+    app.open();
+    let words = "Tag new pictures automatically";
+    app.asked.clear();
+    app.click(app.find_nth(words, 0).center());
+    assert_eq!(app.asked, [Asked::TagFolder(FolderId(1), false)]);
+    app.asked.clear();
+    app.click(app.find_nth(words, 1).center());
+    assert_eq!(app.asked, [Asked::TagFolder(FolderId(2), true)]);
+}
+
+#[test]
+fn a_download_moves_nothing_and_the_smallest_window_is_wide_enough() {
+    let small = vec2(480.0, 320.0);
+    for screen in [SCREEN, small] {
+        let mut app = tagging();
+        for _ in 0..3 {
+            app.run_on(screen, Vec::new());
+        }
+        let places = |app: &App| {
+            [
+                app.find("Settings"),
+                app.find("WD EVA02 canary (0.7 GB)"),
+                app.find("RAM++ (1.9 GB)"),
+            ]
+            .map(|at| at.left())
+        };
+        let before = places(&app);
+        // The two lists of models stand in line.
+        assert_eq!(before[1], before[2]);
+        // As wide as it is beside the other sections.
+        let cross = app.called("Close settings (Esc)")[0];
+        let button = app.called("Download")[1];
+        assert!(button.right() < cross.right(), "{screen}: {button} {cross}");
+
+        app.downloading = vec![(&BUILT_IN[2], 100)];
+        for _ in 0..3 {
+            app.run_on(screen, Vec::new());
+        }
+        assert_eq!(places(&app), before, "{screen}");
+        assert_eq!(app.called("Close settings (Esc)")[0], cross, "{screen}");
     }
 }

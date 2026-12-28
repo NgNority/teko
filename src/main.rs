@@ -46,8 +46,7 @@ mod stats;
 mod suggest;
 mod tag_files;
 mod tag_menu;
-// The window has no use for downloading until the settings offer the taggers.
-#[allow(dead_code, unused_imports)]
+mod tagger_setup;
 mod taggers;
 mod tagging;
 #[cfg(test)]

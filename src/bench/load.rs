@@ -38,7 +38,7 @@ impl Load {
             ctx,
         );
         let tagging = AutoTagging::start(library.clone(), search.changes(), ctx);
-        tagging.use_tagger(Some(tagger));
+        tagging.use_tagger(Some(tagger), crate::settings::NORMAL, false);
         Self {
             folders,
             search,

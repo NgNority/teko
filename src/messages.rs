@@ -31,6 +31,8 @@ pub enum Of {
     Folders,
     TagFiles,
     Tagging,
+    /// Downloading and deleting taggers.
+    Taggers,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

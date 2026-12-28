@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use super::download::Progress;
 use super::*;
 use crate::autotag::{Model, SETTINGS};
 use crate::testing::TempDir;
@@ -203,6 +204,7 @@ fn tagger() -> &'static Tagger {
         id: "test",
         name: "Test tagger",
         kind: Kind::Anime,
+        description: "",
         repository: "someone/test",
         version: "abc123",
         model: file(MODEL, &model()),
@@ -705,4 +707,16 @@ fn every_built_in_tagger_has_settings_that_are_read() {
             );
         }
     }
+}
+
+#[test]
+fn sizes_are_given_in_gigabytes() {
+    let sizes: Vec<String> = BUILT_IN
+        .iter()
+        .map(|tagger| gigabytes(tagger.download_bytes(true)))
+        .collect();
+    assert_eq!(sizes, ["0.7 GB", "1 GB", "1.9 GB", "0.4 GB"]);
+    assert_eq!(gigabytes(0), "0 GB");
+    assert_eq!(gigabytes(1), "0.1 GB");
+    assert_eq!(gigabytes(12_345_000_000), "12.3 GB");
 }

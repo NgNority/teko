@@ -18,6 +18,19 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-pub use download::{Download, Failure, Progress, State};
+pub use download::{Download, Failure, State};
 pub use list::{BUILT_IN, File, Kind, Tagger};
 pub use store::{Downloaded, Store};
+
+/// A size as the settings give it, to a tenth of a gigabyte: "1 GB", "0.7 GB".
+/// Anything there is counts as at least "0.1 GB".
+pub fn gigabytes(bytes: u64) -> String {
+    let mut tenths = (bytes + 50_000_000) / 100_000_000;
+    if bytes > 0 {
+        tenths = tenths.max(1);
+    }
+    match tenths % 10 {
+        0 => format!("{} GB", tenths / 10),
+        rest => format!("{}.{rest} GB", tenths / 10),
+    }
+}

@@ -37,6 +37,9 @@ pub enum Icon {
     Back,
     Previous,
     Next,
+    Download,
+    /// Something that is there already.
+    Check,
 }
 
 impl Icon {
@@ -121,6 +124,12 @@ impl Icon {
             Self::Back => line(&[(9.5, 3.0), (4.5, 8.0), (9.5, 13.0)]),
             Self::Previous => line(&[(10.0, 2.5), (4.5, 8.0), (10.0, 13.5)]),
             Self::Next => line(&[(6.0, 2.5), (11.5, 8.0), (6.0, 13.5)]),
+            Self::Download => {
+                line(&[(8.0, 2.5), (8.0, 10.0)]);
+                line(&[(4.8, 7.0), (8.0, 10.2), (11.2, 7.0)]);
+                line(&[(3.0, 13.3), (13.0, 13.3)]);
+            }
+            Self::Check => line(&[(3.5, 8.5), (6.5, 11.5), (12.5, 4.5)]),
         }
     }
 }
@@ -200,6 +209,8 @@ mod tests {
             Icon::Back,
             Icon::Previous,
             Icon::Next,
+            Icon::Download,
+            Icon::Check,
         ] {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 icon.paint(ui.painter(), square, 32.0, Color32::WHITE);

@@ -13,9 +13,11 @@ mod queue;
 mod reader;
 #[cfg(test)]
 mod tests;
+mod threshold;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -23,15 +25,18 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use crate::autotag::{Model, Prepared, Runner, Scores};
+use crate::autotag::{Device, Model, Prepared, Runner, Scores};
 use crate::library::{FolderId, Library, PictureId, Records, Result, TaggerResult, TaggingRun};
 use crate::messages::{Message, Of};
 use crate::number::grouped;
 use crate::searcher::Changes;
+use crate::settings::NORMAL;
+use crate::taggers::{Store, Tagger as Offered};
 use crate::tagging::pictures_in;
 
 use queue::Queue;
 use reader::{Job, Reader, Unread};
+use threshold::adjusted;
 
 /// Results are written after this many pictures, or this long after the last
 /// time, whichever comes first.
@@ -48,21 +53,40 @@ const TIMED: usize = 20;
 const TOO_FEW: usize = 3;
 /// How soon the window shows news.
 const NEWS: Duration = Duration::from_millis(200);
+/// While it tags, the pictures still to tag are counted this often.
+const COUNT_AGE: Duration = Duration::from_secs(1);
 
 /// Runs the tagger on one picture. An error is the tagger's.
 pub type Tag = Box<dyn FnMut(&Prepared) -> std::result::Result<Scores, String>>;
 /// Gets a tagger ready.
 pub type Start = Box<dyn FnMut(&Arc<Model>) -> std::result::Result<Tag, String> + Send>;
 
-/// The tagger in a process of its own.
-fn run_in_a_process(model: &Arc<Model>) -> std::result::Result<Tag, String> {
-    let runner = Runner::new(Arc::clone(model))
-        .map_err(|error| format!("the tagger could not be started: {error}"))?;
-    Ok(Box::new(move |picture| runner.tag(picture)))
+/// The tagger in a process of its own. `processor` is told whether it had to
+/// run without the graphics card.
+fn run_in_a_process(processor: Arc<AtomicBool>) -> Start {
+    Box::new(move |model| {
+        let runner = Runner::new(Arc::clone(model))
+            .map_err(|error| format!("the tagger could not be started: {error}"))?;
+        let processor = Arc::clone(&processor);
+        Ok(Box::new(move |picture| {
+            let scores = runner.tag(picture);
+            processor.store(
+                runner.device() == Some(Device::Processor),
+                Ordering::Relaxed,
+            );
+            scores
+        }))
+    })
 }
 
 enum Command {
-    Use(Option<PathBuf>),
+    Use {
+        folder: Option<PathBuf>,
+        threshold: u8,
+        apply: bool,
+    },
+    Threshold(u8),
+    Delete(Store, &'static Offered),
     Changed,
     Finish,
     RetagAll,
@@ -74,6 +98,10 @@ enum Command {
     Resume,
     Close,
 }
+
+/// What a tagger that was asked to be deleted came to: why it could not be, if
+/// it could not.
+pub type Deleted = (&'static Offered, Option<String>);
 
 /// How far the run that is going on has got.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -125,6 +153,15 @@ struct News {
     /// Tags have been written since this was last taken.
     written: bool,
     notices: Vec<String>,
+    /// How many pictures in folders that are on no tagger has looked at.
+    untagged: Option<usize>,
+    /// The folders whose new pictures are not to be tagged.
+    folders_off: Vec<FolderId>,
+    /// How far a new threshold has got through what was tagged before.
+    applying: Option<(usize, usize)>,
+    /// The taggers' folders and thresholds that have been applied to all.
+    applied: Vec<(PathBuf, u8)>,
+    deleted: Vec<Deleted>,
 }
 
 fn lock(news: &Mutex<News>) -> MutexGuard<'_, News> {
@@ -144,6 +181,13 @@ pub struct AutoTagging {
     /// The news, as of the last [`Self::update`].
     progress: Option<Progress>,
     notices: Vec<String>,
+    untagged: Option<usize>,
+    folders_off: Vec<FolderId>,
+    applying: Option<(usize, usize)>,
+    applied: Vec<(PathBuf, u8)>,
+    deleted: Vec<Deleted>,
+    /// Set while the tagger runs on the processor.
+    processor: Arc<AtomicBool>,
 }
 
 impl AutoTagging {
@@ -154,7 +198,11 @@ impl AutoTagging {
     pub fn start(file: PathBuf, changes: Changes, ctx: &egui::Context) -> Self {
         let ctx = ctx.clone();
         let wake = move || ctx.request_repaint_after(NEWS);
-        Self::with(file, changes, wake, Box::new(run_in_a_process))
+        let processor = Arc::new(AtomicBool::new(false));
+        let start = run_in_a_process(Arc::clone(&processor));
+        let mut tagging = Self::with(file, changes, wake, start);
+        tagging.processor = processor;
+        tagging
     }
 
     fn with(
@@ -181,12 +229,37 @@ impl AutoTagging {
             on_screen: Vec::new(),
             progress: None,
             notices: Vec::new(),
+            untagged: None,
+            folders_off: Vec::new(),
+            applying: None,
+            applied: Vec::new(),
+            deleted: Vec::new(),
+            processor: Arc::default(),
         }
     }
 
-    /// The tagger in `folder` from now on, or none.
-    pub fn use_tagger(&self, folder: Option<PathBuf>) {
-        self.send(Command::Use(folder));
+    /// The tagger in `folder` from now on, or none, with the slider at
+    /// `threshold`. With `apply`, the tags it gave before are chosen again with
+    /// that.
+    pub fn use_tagger(&self, folder: Option<PathBuf>, threshold: u8, apply: bool) {
+        self.processor.store(false, Ordering::Relaxed);
+        self.send(Command::Use {
+            folder,
+            threshold,
+            apply,
+        });
+    }
+
+    /// Moves the slider of the tagger in use, for what it tags from now on and
+    /// all that it has tagged.
+    pub fn set_threshold(&self, threshold: u8) {
+        self.send(Command::Threshold(threshold));
+    }
+
+    /// Deletes a downloaded tagger from `store`, once it is not running. If it
+    /// is the one in use, the run that is going on ends.
+    pub fn delete(&self, store: Store, tagger: &'static Offered) {
+        self.send(Command::Delete(store, tagger));
     }
 
     /// Pictures or their files may have been added or changed.
@@ -201,7 +274,6 @@ impl AutoTagging {
     }
 
     /// "Retag all pictures".
-    #[allow(dead_code)] // The button comes with the settings (issue 52).
     pub fn retag_all(&self) {
         self.send(Command::RetagAll);
     }
@@ -213,8 +285,12 @@ impl AutoTagging {
     }
 
     /// "Tag new pictures automatically", of one folder.
-    #[allow(dead_code)] // The switch comes with the settings (issue 52).
-    pub fn set_folder(&self, folder: FolderId, on: bool) {
+    pub fn set_folder(&mut self, folder: FolderId, on: bool) {
+        // Shown at once, though the thread may be busy.
+        self.folders_off.retain(|&off| off != folder);
+        if !on {
+            self.folders_off.push(folder);
+        }
         self.send(Command::SetFolder(folder, on));
     }
 
@@ -248,6 +324,11 @@ impl AutoTagging {
     pub fn update(&mut self) -> bool {
         let mut news = lock(&self.news);
         self.progress = news.progress;
+        self.untagged = news.untagged;
+        self.folders_off.clone_from(&news.folders_off);
+        self.applying = news.applying;
+        self.applied.append(&mut news.applied);
+        self.deleted.append(&mut news.deleted);
         for notice in news.notices.drain(..) {
             if !self.notices.contains(&notice) {
                 self.notices.push(notice);
@@ -258,6 +339,43 @@ impl AutoTagging {
 
     pub fn progress(&self) -> Option<Progress> {
         self.progress
+    }
+
+    /// How many pictures in folders that are on no tagger has looked at.
+    /// `None` until the library has been read.
+    pub fn untagged(&self) -> Option<usize> {
+        self.untagged
+    }
+
+    /// The folders with "Tag new pictures automatically" off.
+    pub fn folders_off(&self) -> &[FolderId] {
+        &self.folders_off
+    }
+
+    /// How far a new threshold has got through what was tagged before.
+    pub fn applying(&self) -> Option<(usize, usize)> {
+        self.applying
+    }
+
+    /// The thresholds that have been applied to all since the last call, with
+    /// their taggers' folders.
+    pub fn take_applied(&mut self) -> Vec<(PathBuf, u8)> {
+        std::mem::take(&mut self.applied)
+    }
+
+    /// The taggers deleted since the last call.
+    pub fn take_deleted(&mut self) -> Vec<Deleted> {
+        std::mem::take(&mut self.deleted)
+    }
+
+    /// Whether the tagger could not use the graphics card.
+    pub fn on_processor(&self) -> bool {
+        self.processor.load(Ordering::Relaxed)
+    }
+
+    /// What could not be done and is not yet dismissed.
+    pub fn notices(&self) -> &[String] {
+        &self.notices
     }
 
     /// What could not be done, for the card, until it is dismissed.
@@ -351,6 +469,15 @@ struct Worker {
     /// The queue is to be read again.
     stale: bool,
     closing: bool,
+    /// Where the slider of the tagger in use is.
+    threshold: u8,
+    /// The tags it gave before are to be chosen again.
+    apply_due: bool,
+    /// Commands that came while that was being done.
+    pending: VecDeque<Command>,
+    untagged: Option<usize>,
+    folders_off: Vec<FolderId>,
+    counted: Instant,
 }
 
 impl Worker {
@@ -386,12 +513,22 @@ impl Worker {
             last: None,
             stale: false,
             closing: false,
+            threshold: NORMAL,
+            apply_due: false,
+            pending: VecDeque::new(),
+            untagged: None,
+            folders_off: Vec::new(),
+            counted: Instant::now(),
         }
     }
 
     fn run(mut self, commands: &Receiver<Command>) {
         loop {
-            while let Ok(command) = commands.try_recv() {
+            while let Some(command) = self
+                .pending
+                .pop_front()
+                .or_else(|| commands.try_recv().ok())
+            {
                 self.take(command);
             }
             if self.closing {
@@ -406,6 +543,10 @@ impl Worker {
                 let found = self.find_on_screen();
                 self.check(found);
             }
+            if self.apply_due && self.library.is_some() {
+                self.apply(commands);
+                continue;
+            }
             let able = self.able();
             let wait = self.held.map(|since| HELD.saturating_sub(since.elapsed()));
             if able && wait.is_none_or(|wait| wait.is_zero()) {
@@ -416,6 +557,10 @@ impl Worker {
                 if self.batch.len() >= BATCH || self.written.elapsed() >= BATCH_AGE {
                     let written = self.write();
                     self.check(written);
+                    if self.counted.elapsed() >= COUNT_AGE {
+                        let counted = self.count();
+                        self.check(counted);
+                    }
                 }
                 self.publish();
                 continue;
@@ -447,7 +592,23 @@ impl Worker {
 
     fn take(&mut self, command: Command) {
         match command {
-            Command::Use(folder) => self.use_tagger(folder.as_deref()),
+            Command::Use {
+                folder,
+                threshold,
+                apply,
+            } => {
+                self.use_tagger(folder.as_deref());
+                self.threshold = threshold;
+                self.apply_due = apply && self.tagger.is_some();
+            }
+            Command::Threshold(threshold) => {
+                // With the threshold they were tagged by, before it changes.
+                let written = self.write();
+                self.check(written);
+                self.threshold = threshold;
+                self.apply_due = self.tagger.is_some();
+            }
+            Command::Delete(store, tagger) => self.delete(&store, tagger),
             Command::Changed => {
                 // Also what could not be opened before.
                 self.queue.try_again();
@@ -522,6 +683,87 @@ impl Worker {
         }
     }
 
+    fn delete(&mut self, store: &Store, tagger: &'static Offered) {
+        let used = self
+            .tagger
+            .as_ref()
+            .is_some_and(|used| store.path(tagger).as_deref() == Some(used.model.folder()));
+        if used {
+            // Stopped first: Windows does not delete files that are open.
+            self.use_tagger(None);
+            self.apply_due = false;
+            self.change(|library| library.edit(|edit| edit.stop_run()));
+        }
+        let failed = store.delete(tagger).err().map(|why| why.to_string());
+        lock(&self.news).deleted.push((tagger, failed));
+        (self.wake)();
+    }
+
+    /// Chooses again the tags that the tagger in use gave, at the threshold
+    /// there is now. A command that changes what that is stops it part way.
+    fn apply(&mut self, commands: &Receiver<Command>) {
+        self.apply_due = false;
+        let written = self.write();
+        self.check(written);
+        let (Some(library), Some(tagger)) = (&mut self.library, &self.tagger) else {
+            return;
+        };
+        let model = Arc::clone(&tagger.model);
+        let threshold = self.threshold;
+        let (news, changes) = (&self.news, &self.changes);
+        let (wake, pending) = (&self.wake, &mut self.pending);
+        let applied = library.apply_threshold(
+            model.name(),
+            |name, category| adjusted(model.needed(name, category), threshold),
+            |applying| {
+                changes.pictures(applying.changed.to_vec());
+                let mut shown = lock(news);
+                shown.applying = Some((applying.done, applying.total));
+                shown.written |= !applying.changed.is_empty();
+                drop(shown);
+                wake();
+                while let Ok(command) = commands.try_recv() {
+                    let stops = matches!(
+                        command,
+                        Command::Use { .. }
+                            | Command::Threshold(_)
+                            | Command::Delete(..)
+                            | Command::Close
+                    );
+                    pending.push_back(command);
+                    if stops {
+                        return false;
+                    }
+                }
+                true
+            },
+        );
+        lock(&self.news).applying = None;
+        match applied {
+            Ok(true) => {
+                let applied = (model.folder().to_owned(), threshold);
+                lock(&self.news).applied.push(applied);
+            }
+            // Unless what stopped it says otherwise, it is to be done again.
+            Ok(false) => self.apply_due = true,
+            Err(error) => self.stop(&error.to_string()),
+        }
+        (self.wake)();
+    }
+
+    /// Counts the pictures still to tag, and notes which folders are off.
+    fn count(&mut self) -> Result<()> {
+        self.counted = Instant::now();
+        let Some(library) = &self.library else {
+            return Ok(());
+        };
+        let on = library.tagged_folders()?;
+        self.untagged = Some(library.not_looked_at(Some(&on))?.len());
+        let folders = library.folders()?.into_iter().map(|folder| folder.id);
+        self.folders_off = folders.filter(|folder| !on.contains(folder)).collect();
+        Ok(())
+    }
+
     /// Stops until told to go on, and says why.
     fn stop(&mut self, why: &str) {
         self.stopped = true;
@@ -539,6 +781,11 @@ impl Worker {
 
     /// Reads the queue from the library again.
     fn reload(&mut self) -> Result<()> {
+        self.read_queue()?;
+        self.count()
+    }
+
+    fn read_queue(&mut self) -> Result<()> {
         self.stale = false;
         // What has been done must not be queued again.
         self.write()?;
@@ -678,7 +925,7 @@ impl Worker {
         let (Some(library), Some(tagger)) = (&mut self.library, &self.tagger) else {
             return Ok(());
         };
-        let model = &tagger.model;
+        let (model, threshold) = (&tagger.model, self.threshold);
         let (recorded, run) = library.edit_in_background(|edit| {
             // Not those that were taken out of the queue meanwhile.
             let mut results = Vec::with_capacity(batch.results.len());
@@ -689,7 +936,7 @@ impl Worker {
             }
             let recorded =
                 edit.record_results(model.name(), model.version(), &results, |n, c| {
-                    model.needed(n, c)
+                    adjusted(model.needed(n, c), threshold)
                 })?;
             let mut done = recorded.pictures.len();
             for picture in batch.unreadable {
@@ -720,6 +967,7 @@ impl Worker {
         }
         library.edit_in_background(|edit| edit.end_run())?;
         self.run_so_far = TaggingRun::default();
+        self.count()?;
         match std::mem::take(&mut self.unreadable) {
             0 => {}
             1 => lock(&self.news)
@@ -756,7 +1004,11 @@ impl Worker {
         let progress = self.progress();
         let mut news = lock(&self.news);
         let before = std::mem::replace(&mut news.progress, progress);
-        let news_to_show = before != progress || news.written || !news.notices.is_empty();
+        let counted = news.untagged != self.untagged || news.folders_off != self.folders_off;
+        news.untagged = self.untagged;
+        news.folders_off.clone_from(&self.folders_off);
+        let news_to_show =
+            before != progress || counted || news.written || !news.notices.is_empty();
         drop(news);
         if news_to_show {
             (self.wake)();

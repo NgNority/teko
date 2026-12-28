@@ -6,6 +6,7 @@ use eframe::egui::{self, Button, Color32, RichText, TextStyle, Ui};
 use super::{beside, row, words};
 use crate::indexer::FolderStatus;
 use crate::library::FolderId;
+use crate::taggers::Tagger;
 
 /// With less than this beside a folder's buttons, they go under its name.
 const FOLDER: f32 = 220.0;
@@ -28,6 +29,10 @@ pub struct LibraryView<'a> {
     pub can_read_text: bool,
     /// Whether tags can be exported to text files.
     pub can_write_text: bool,
+    /// Whether each folder has "Tag new pictures automatically".
+    pub tag_switch: bool,
+    /// The folders that have it off.
+    pub folders_off: &'a [FolderId],
 }
 
 /// What was asked for.
@@ -43,6 +48,17 @@ pub enum Asked {
     ImportLibrary,
     ImportTextFiles,
     ExportTextFiles,
+    /// Switch "Tag new pictures automatically" of this folder.
+    TagFolder(FolderId, bool),
+    Download(&'static Tagger),
+    CancelDownload(&'static Tagger),
+    DeleteTagger(&'static Tagger),
+    /// Drop this one of what tagging could not do.
+    DismissTagging(usize),
+    FinishTagging,
+    /// Pause the run that is going on, or resume it.
+    PauseTagging,
+    RetagAll,
 }
 
 pub(super) fn folders(ui: &mut Ui, view: &LibraryView<'_>) -> Option<Asked> {
@@ -81,7 +97,7 @@ pub(super) fn folders(ui: &mut Ui, view: &LibraryView<'_>) -> Option<Asked> {
     }
     ui.add_space(8.0);
     for folder in view.folders {
-        asked = card(ui, folder, view.can_choose).or(asked);
+        asked = card(ui, folder, view).or(asked);
     }
     ui.add_space(6.0);
     let text = "You can also drop a folder on the window. Removing a folder never \
@@ -91,7 +107,8 @@ pub(super) fn folders(ui: &mut Ui, view: &LibraryView<'_>) -> Option<Asked> {
 }
 
 /// A folder of the library, with what can be done with it.
-fn card(ui: &mut Ui, folder: &FolderStatus, can_choose: bool) -> Option<Asked> {
+fn card(ui: &mut Ui, folder: &FolderStatus, view: &LibraryView<'_>) -> Option<Asked> {
+    let can_choose = view.can_choose;
     let line = ui.visuals().widgets.noninteractive.bg_stroke;
     egui::Frame::new()
         .stroke(line)
@@ -100,7 +117,7 @@ fn card(ui: &mut Ui, folder: &FolderStatus, can_choose: bool) -> Option<Asked> {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let buttons = button_width(ui, "Locate…") + button_width(ui, "Remove") + 8.0;
-            beside(
+            let asked = beside(
                 ui,
                 buttons,
                 FOLDER,
@@ -122,7 +139,18 @@ fn card(ui: &mut Ui, folder: &FolderStatus, can_choose: bool) -> Option<Asked> {
                     }
                     asked
                 },
-            )
+            );
+            if !view.tag_switch {
+                return asked;
+            }
+            ui.separator();
+            let mut on = !view.folders_off.contains(&folder.id);
+            let switched = ui
+                .checkbox(&mut on, "Tag new pictures automatically")
+                .changed();
+            switched
+                .then_some(Asked::TagFolder(folder.id, on))
+                .or(asked)
         })
         .inner
 }
@@ -294,7 +322,7 @@ fn failed(ui: &mut Ui, error: &str) {
 }
 
 /// How wide a button with these words is.
-fn button_width(ui: &Ui, text: &str) -> f32 {
+pub(super) fn button_width(ui: &Ui, text: &str) -> f32 {
     let font = TextStyle::Button.resolve(ui.style());
     let galley = ui
         .painter()

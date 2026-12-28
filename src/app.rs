@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui;
+use eframe::{egui, wgpu};
 
 use crate::auto_tagging::AutoTagging;
 use crate::bars::{self, End, Job, Size, Top};
@@ -30,15 +30,18 @@ use crate::search_bar::{Change, SearchBar};
 use crate::searcher::Results;
 use crate::selection::Selection;
 use crate::settings::Settings;
-use crate::settings_window::{Asked, LibraryView, SettingsWindow};
+use crate::settings_window::{Asked, LibraryView, SettingsWindow, TaggingView};
 use crate::sidebar::{Manage, Sidebar};
 use crate::stats::{Clock, Timing};
 use crate::tag_files::TagFiles;
+use crate::tagger_setup::TaggerSetup;
 use crate::taggers::Store;
 use crate::tagging::{Panel, Targets};
 use crate::thumbnails::{Picture, Thumbnails};
 use crate::viewer::{self, Viewer};
 
+/// How soon the window shows how far a download has got.
+const DOWNLOAD_NEWS: Duration = Duration::from_millis(100);
 /// A sleep shorter than this is no longer than a frame of the screen.
 const SHORT_SLEEP: Duration = Duration::from_millis(20);
 
@@ -64,12 +67,12 @@ pub struct BooruManager {
     tagging: Option<Panel>,
     /// Tagging in the background. `None` in a benchmark.
     auto: Option<AutoTagging>,
+    /// The taggers that are downloaded and on their way. `None` in a benchmark.
+    taggers: Option<TaggerSetup>,
     /// What the benchmark tags meanwhile, if it was given a tagger.
     load: Option<Load>,
     /// How far the library had got when the background tagging was last told.
     told: Option<(usize, bool)>,
-    /// Still to ask it to finish tagging, as the settings file says.
-    finish_tagging: bool,
     /// `None` in a benchmark.
     search: Option<SearchBar>,
     /// Past searches and the common tags. `None` in a benchmark.
@@ -122,7 +125,7 @@ impl BooruManager {
         }
         let (mut path, mut folders, mut search) = (None, None, None);
         let (mut sidebar, mut tagging, mut tag_files) = (None, None, None);
-        let (mut auto, mut load) = (None, None);
+        let (mut auto, mut taggers, mut load) = (None, None, None);
         let settings_file = Settings::default_file();
         let settings = settings_file
             .as_deref()
@@ -144,11 +147,10 @@ impl BooruManager {
             let bar = SearchBar::new(file.clone(), History::default_file(), ctx);
             folders = Some(Folders::start(file.clone(), paths, bar.changes(), ctx));
             let tagger_in_the_background = AutoTagging::start(file, bar.changes(), ctx);
-            let downloaded = settings
-                .tagger
-                .and_then(|tagger| Store::new(Store::default_folder()?).path(tagger));
+            let mut setup = TaggerSetup::new(Store::default_folder().map(Store::new));
             tagger_in_the_background.pause(settings.tagging_paused);
-            tagger_in_the_background.use_tagger(downloaded);
+            setup.sync(&settings, &tagger_in_the_background);
+            taggers = Some(setup);
             auto = Some(tagger_in_the_background);
             search = Some(bar);
             Folder::Opening
@@ -157,9 +159,9 @@ impl BooruManager {
         };
         Self {
             auto,
+            taggers,
             load,
             told: None,
-            finish_tagging: settings.finish_tagging,
             settings,
             settings_window: SettingsWindow::default(),
             settings_file,
@@ -303,6 +305,13 @@ impl BooruManager {
         if let Folder::Listed(_, thumbnails) = &mut self.folder {
             thumbnails.set_preview_fps(self.settings.preview_fps);
         }
+        if let (Some(taggers), Some(auto)) = (&mut self.taggers, &self.auto) {
+            taggers.sync(&self.settings, auto);
+        }
+        self.save_settings();
+    }
+
+    fn save_settings(&self) {
         if let Some(file) = &self.settings_file
             && let Err(error) = self.settings.save(file)
         {
@@ -310,8 +319,8 @@ impl BooruManager {
         }
     }
 
-    /// Keeps the background tagging in step with the library, and takes in
-    /// what it has written.
+    /// Keeps the background tagging in step with the library and the taggers,
+    /// and takes in what it has written.
     fn tell_tagging(&mut self) {
         let (Some(auto), Some(folders)) = (&mut self.auto, &self.folders) else {
             return;
@@ -320,14 +329,16 @@ impl BooruManager {
         if recorded.is_some() && recorded != self.told {
             self.told = recorded;
             auto.library_changed();
-            if std::mem::take(&mut self.finish_tagging) {
-                auto.finish();
-            }
         }
         if auto.update()
             && let Some(panel) = &mut self.tagging
         {
             panel.refresh();
+        }
+        if let Some(taggers) = &mut self.taggers
+            && taggers.update(&mut self.settings, auto)
+        {
+            self.save_settings();
         }
     }
 
@@ -344,6 +355,20 @@ impl BooruManager {
         self.settings.tagging_paused = !stopped && !self.settings.tagging_paused;
         auto.pause(self.settings.tagging_paused);
         self.apply_settings();
+    }
+
+    /// "Finish tagging" or "Retag all pictures", which also end a pause.
+    fn start_run(&mut self, retag: bool) {
+        self.settings.tagging_paused = false;
+        self.apply_settings();
+        if let Some(auto) = &self.auto {
+            auto.pause(false);
+            if retag {
+                auto.retag_all();
+            } else {
+                auto.finish();
+            }
+        }
     }
 
     /// Draws the settings window, and does what is asked for in it. Returns
@@ -365,14 +390,73 @@ impl BooruManager {
             can_transfer: folders.is_some_and(Folders::can_transfer),
             can_read_text: tag_files.is_some_and(TagFiles::can_import),
             can_write_text: tag_files.is_some_and(TagFiles::free),
+            tag_switch: self.auto.is_some() && cfg!(onnxruntime),
+            folders_off: self
+                .auto
+                .as_ref()
+                .map(AutoTagging::folders_off)
+                .unwrap_or_default(),
         };
-        let shown = self
-            .settings_window
-            .show(ctx, &mut self.settings, &library, may_open);
-        if let Some(asked) = shown.asked {
-            self.asked_of_library(ctx, frame, asked);
+        let tagging = match (&self.taggers, &self.auto) {
+            (Some(taggers), Some(auto)) => TaggingView {
+                available: cfg!(onnxruntime),
+                slow: !taggers.graphics() || auto.on_processor(),
+                downloaded: taggers.downloaded(),
+                downloading: taggers.downloading(),
+                deleting: taggers.deleting(),
+                failures: taggers.failures(),
+                notices: auto.notices(),
+                untagged: auto.untagged(),
+                run: auto.progress(),
+                applying: auto.applying(),
+            },
+            _ => TaggingView::default(),
+        };
+        let was_open = self.settings_window.is_open();
+        let shown =
+            self.settings_window
+                .show(ctx, &mut self.settings, &library, &tagging, may_open);
+        // Another window of the app may have downloaded or deleted since.
+        if !was_open
+            && self.settings_window.is_open()
+            && let Some(taggers) = &mut self.taggers
+        {
+            taggers.refresh();
+        }
+        match shown.asked {
+            Some(asked) if !self.asked_of_tagging(ctx, asked) => {
+                self.asked_of_library(ctx, frame, asked);
+            }
+            _ => {}
         }
         shown.changed
+    }
+
+    /// Does what was asked for in the settings window, if it is about tagging.
+    fn asked_of_tagging(&mut self, ctx: &egui::Context, asked: Asked) -> bool {
+        match asked {
+            Asked::FinishTagging => self.start_run(false),
+            Asked::RetagAll => self.start_run(true),
+            Asked::PauseTagging => self.pause_or_resume_tagging(),
+            _ => {
+                let (Some(taggers), Some(auto)) = (&mut self.taggers, &mut self.auto) else {
+                    return false;
+                };
+                match asked {
+                    Asked::Download(tagger) => {
+                        let ctx = ctx.clone();
+                        taggers.download(tagger, move || ctx.request_repaint_after(DOWNLOAD_NEWS));
+                    }
+                    Asked::CancelDownload(tagger) => taggers.cancel(tagger),
+                    Asked::DeleteTagger(tagger) => taggers.delete(tagger, auto),
+                    Asked::DismissTagging(notice) => auto.dismiss(notice),
+                    Asked::TagFolder(folder, on) => auto.set_folder(folder, on),
+                    _ => return false,
+                }
+            }
+        }
+        ctx.request_repaint();
+        true
     }
 
     /// Does what was asked for in the settings window.
@@ -390,6 +474,15 @@ impl BooruManager {
             Asked::ImportLibrary => folders.library_transfer().import(ctx),
             Asked::ImportTextFiles => tag_files.import_asked(ctx),
             Asked::ExportTextFiles => tag_files.export_all(frame, ctx),
+            // Done in `asked_of_tagging`.
+            Asked::TagFolder(..)
+            | Asked::Download(_)
+            | Asked::CancelDownload(_)
+            | Asked::DeleteTagger(_)
+            | Asked::DismissTagging(_)
+            | Asked::FinishTagging
+            | Asked::PauseTagging
+            | Asked::RetagAll => {}
         }
         ctx.request_repaint();
     }
@@ -416,6 +509,11 @@ impl BooruManager {
             .or_else(|| {
                 (previews.ready() < previews.total)
                     .then(|| of(previews.ready(), previews.total, "GIF previews"))
+            })
+            .or_else(|| {
+                let (done, total) = self.auto.as_ref()?.applying()?;
+                let count = format!("{} of {}", grouped(done), grouped(total));
+                Some(format!("applying the tag threshold, {count}"))
             });
         bars::status(files.len(), self.selection.len(), busy)
     }
@@ -534,6 +632,9 @@ impl BooruManager {
         if let Some(auto) = &self.auto {
             auto.messages(&mut messages);
         }
+        if let Some(taggers) = &self.taggers {
+            taggers.messages(&mut messages);
+        }
         let Some(answer) = self.messages.show(ctx, space, &messages) else {
             return;
         };
@@ -551,6 +652,11 @@ impl BooruManager {
             Answer::Dismiss(Of::Tagging, place) => {
                 if let Some(auto) = &mut self.auto {
                     auto.dismiss(place);
+                }
+            }
+            Answer::Dismiss(Of::Taggers, place) => {
+                if let Some(taggers) = &mut self.taggers {
+                    taggers.dismiss(place);
                 }
             }
             Answer::Import => {
@@ -733,6 +839,13 @@ impl eframe::App for BooruManager {
         }
         if let Some(change) = self.search.as_mut().and_then(SearchBar::update) {
             self.show_search(ui.ctx(), change);
+        }
+        if let Some(taggers) = &mut self.taggers
+            && !taggers.graphics_known()
+            && let Some(state) = frame.wgpu_render_state()
+        {
+            let device = state.adapter.get_info().device_type;
+            taggers.set_graphics(device != wgpu::DeviceType::Cpu);
         }
         self.tell_tagging();
 

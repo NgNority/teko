@@ -85,6 +85,7 @@ impl Store {
 
     /// The room taken by a download of `tagger` that did not finish. Downloading
     /// it again carries on from there, and [`Store::delete`] frees it.
+    #[cfg(test)]
     pub fn unfinished(&self, tagger: &Tagger) -> u64 {
         size(&self.partial(tagger))
     }

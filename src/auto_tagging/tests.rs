@@ -136,19 +136,19 @@ impl Setup {
                     behaviour.failures.store(failing - 1, Ordering::SeqCst);
                     return Err("made to fail".to_owned());
                 }
-                let tag = |name: &str| TagScore {
+                let tag = |name: &str, score| TagScore {
                     name: name.to_owned(),
                     category: Category::General,
-                    score: 0.9,
+                    score,
                 };
                 Ok(Scores {
-                    tags: vec![tag("red"), tag("sky")],
+                    tags: vec![tag("red", 0.9), tag("sky", 0.7)],
                     ratings: vec![(Rating::Sensitive, 0.9)],
                 })
             }))
         });
         let tagging = AutoTagging::with(self.library.clone(), Changes::none(), || (), start);
-        tagging.use_tagger(Some(self.tagger.clone()));
+        tagging.use_tagger(Some(self.tagger.clone()), NORMAL, false);
         tagging.library_changed();
         tagging
     }
@@ -414,10 +414,118 @@ fn a_folder_switched_off_keeps_the_rest_untagged() {
 }
 
 #[test]
+fn a_new_threshold_applies_to_what_was_tagged_and_what_comes() {
+    let setup = Setup::new("auto-threshold");
+    let pictures = setup.pictures(3);
+    let mut tagging = setup.start();
+    tagging.finish();
+    until(&mut tagging, "tagged", |_| setup.tagged(&pictures) == 3);
+    assert_eq!(setup.tags(pictures[0]), ["red", "sky"]);
+
+    // The tagger asks 0.5, which 100 makes 0.88: too much for the sky.
+    tagging.set_threshold(100);
+    let mut applied = Vec::new();
+    until(&mut tagging, "applied", |tagging| {
+        applied.clone_from(&tagging.applied);
+        !applied.is_empty()
+    });
+    assert_eq!(applied, [(setup.tagger.clone(), 100)]);
+    for &picture in &pictures {
+        assert_eq!(setup.tags(picture), ["red"]);
+    }
+    // What is tagged from now on gets it too.
+    let new = setup.record(4, None);
+    tagging.library_changed();
+    until(&mut tagging, "tagged", |_| setup.tagged(&[new]) == 1);
+    assert_eq!(setup.tags(new), ["red"]);
+
+    // And back, from the scores that were kept.
+    tagging.set_threshold(NORMAL);
+    until(&mut tagging, "back", |_| setup.tags(new).len() == 2);
+    assert_eq!(setup.given(), 4);
+    tagging.close();
+}
+
+#[test]
+fn a_threshold_left_unapplied_is_applied_when_its_tagger_is_used() {
+    let setup = Setup::new("auto-unapplied");
+    let pictures = setup.pictures(2);
+    let mut tagging = setup.start();
+    tagging.finish();
+    until(&mut tagging, "tagged", |_| setup.tagged(&pictures) == 2);
+    tagging.close();
+
+    // The app starts again, after being closed with the change half made.
+    let mut tagging = setup.start();
+    tagging.use_tagger(Some(setup.tagger.clone()), 100, true);
+    until(&mut tagging, "applied", |tagging| {
+        !tagging.applied.is_empty()
+    });
+    assert_eq!(setup.tags(pictures[1]), ["red"]);
+    tagging.close();
+}
+
+#[test]
+fn the_pictures_still_to_tag_are_counted_in_the_folders_that_are_on() {
+    let setup = Setup::new("auto-count");
+    let pictures = setup.pictures(5);
+    let mut tagging = setup.start();
+    until(&mut tagging, "counted", |tagging| {
+        tagging.untagged() == Some(5)
+    });
+    tagging.set_folder(setup.folder, false);
+    assert_eq!(tagging.folders_off(), [setup.folder]);
+    until(&mut tagging, "off", |tagging| tagging.untagged() == Some(0));
+    assert_eq!(tagging.folders_off(), [setup.folder]);
+    tagging.set_folder(setup.folder, true);
+    until(&mut tagging, "on", |tagging| tagging.untagged() == Some(5));
+    assert_eq!(tagging.folders_off(), []);
+    tagging.finish();
+    until(&mut tagging, "tagged", |tagging| {
+        setup.tagged(&pictures) == 5 && tagging.untagged() == Some(0)
+    });
+    tagging.close();
+}
+
+#[test]
+fn deleting_the_tagger_in_use_ends_the_run_and_keeps_its_tags() {
+    let mut setup = Setup::new("auto-delete");
+    let store = setup.dir.path().join("taggers");
+    let offered = &crate::taggers::BUILT_IN[0];
+    let folder = store.join(offered.id);
+    fs::create_dir_all(&store).unwrap();
+    fs::rename(&setup.tagger, &folder).unwrap();
+    setup.tagger = folder.clone();
+    let pictures = setup.pictures(6);
+    let gate = setup.gate();
+    let mut tagging = setup.start();
+    tagging.finish();
+    until(&mut tagging, "started", |_| setup.given() == 1);
+    gate.send(()).unwrap();
+    until(&mut tagging, "on to the next", |_| setup.given() == 2);
+
+    tagging.delete(Store::new(store), offered);
+    drop(gate);
+    until(&mut tagging, "deleted", |tagging| {
+        !tagging.deleted.is_empty()
+    });
+    assert_eq!(tagging.deleted, [(offered, None)]);
+    assert!(!folder.exists());
+    until(&mut tagging, "over", |tagging| tagging.progress().is_none());
+    let tagged = setup.tagged(&pictures);
+    assert!((1..6).contains(&tagged), "{tagged}");
+    assert_eq!(setup.tags(pictures[0]), ["red", "sky"]);
+    // None of the rest waits for the next tagger.
+    assert!(setup.open().waiting_for_tagger().unwrap().is_empty());
+    assert_eq!(tagging.untagged(), Some(6 - tagged));
+    tagging.close();
+}
+
+#[test]
 fn a_tagger_that_cannot_be_opened_is_said_so() {
     let setup = Setup::new("auto-no-tagger");
     let mut tagging = setup.start();
-    tagging.use_tagger(Some(setup.dir.path().join("nothing")));
+    tagging.use_tagger(Some(setup.dir.path().join("nothing")), NORMAL, false);
     until(&mut tagging, "told", |tagging| !tagging.notices.is_empty());
     assert!(
         tagging.notices[0].contains("tagger.txt"),
