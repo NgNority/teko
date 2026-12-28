@@ -110,16 +110,14 @@ slow, and pictures are tagged. Times a picture on 4 cores: JoyTag 0.8 s, RAM++
 
 ## Problems
 
-Open:
-
-- [Issue 110](https://github.com/NgNority/booru-manager-v2/issues/110): an
-  exported library still holds the old folder path in unused space.
-
 Accepted by the owner and not being changed: start-up over 2 s on the Mac
 ([issue 109](https://github.com/NgNority/booru-manager-v2/issues/109)).
 
 Found during this check and fixed while it ran:
 
+- An exported library still held the old folder path in unused space
+  ([pull request 112](https://github.com/NgNority/booru-manager-v2/pull/112),
+  merged after the export and import above were tried).
 - Windows did not link ONNX Runtime
   ([pull request 92](https://github.com/NgNority/booru-manager-v2/pull/92)).
 - A software graphics driver was taken for a graphics card, which made WD canary
