@@ -23,6 +23,7 @@ mod runtime {
     use ort::value::{TensorElementType, TensorRef, ValueType};
 
     use super::{Device, Model, Unloaded};
+    use crate::autotag::graphics_card;
 
     /// A loaded model.
     pub struct Engine {
@@ -60,6 +61,9 @@ mod runtime {
     /// Where to run.
     fn on(builder: SessionBuilder, device: Device) -> Result<SessionBuilder, String> {
         match device {
+            // Both ways of reaching it would settle for a driver that draws
+            // on the processor.
+            Device::Graphics if !graphics_card() => Err("there is no graphics card".to_owned()),
             Device::Graphics => on_graphics(builder),
             // Unless told otherwise, `ort` lets ONNX Runtime choose by itself,
             // and on a Mac it then chooses CoreML. Some cores are left for the

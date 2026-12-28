@@ -10,6 +10,7 @@
 //! Nothing here has a window or a database.
 
 mod engine;
+mod graphics;
 mod model;
 mod prepare;
 mod runner;
@@ -18,6 +19,7 @@ mod serve;
 mod tests;
 mod wire;
 
+pub use graphics::{graphics_card, graphics_card_if_known};
 pub use model::{Model, NOT_SCORES, SETTINGS, Scores, fields, settings_lines};
 pub use prepare::Prepared;
 pub use runner::{Device, Runner};

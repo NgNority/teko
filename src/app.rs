@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::{egui, wgpu};
+use eframe::egui;
 
 use crate::auto_tagging::AutoTagging;
+use crate::autotag::graphics_card_if_known;
 use crate::bars::{self, End, Job, Size, Top};
 use crate::bench::{Bench, Load, Setup, Step};
 use crate::cache::Cache;
@@ -404,7 +405,7 @@ impl BooruManager {
         let tagging = match (&self.taggers, &self.auto) {
             (Some(taggers), Some(auto)) => TaggingView {
                 available: cfg!(onnxruntime),
-                slow: !taggers.graphics() || auto.on_processor(),
+                slow: graphics_card_if_known() == Some(false) || auto.on_processor(),
                 downloaded: taggers.downloaded(),
                 downloading: taggers.downloading(),
                 deleting: taggers.deleting(),
@@ -950,13 +951,6 @@ impl eframe::App for BooruManager {
         }
         if let Some(change) = self.search.as_mut().and_then(SearchBar::update) {
             self.show_search(ui.ctx(), change);
-        }
-        if let Some(taggers) = &mut self.taggers
-            && !taggers.graphics_known()
-            && let Some(state) = frame.wgpu_render_state()
-        {
-            let device = state.adapter.get_info().device_type;
-            taggers.set_graphics(device != wgpu::DeviceType::Cpu);
         }
         self.tell_tagging();
 

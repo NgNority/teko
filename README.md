@@ -456,7 +456,9 @@ is given back after a minute with nothing to do.
 
 A tagger is an ONNX model, its list of tags and the settings that say how the
 model takes its pictures. It runs on the graphics card, through DirectML on
-Windows and WebGPU elsewhere, or on the processor where that fails.
+Windows and WebGPU elsewhere, or on the processor where there is no card or that
+fails. A driver that only draws on the processor, such as Mesa's llvmpipe, does
+not count as a card.
 
 It runs on Apple silicon Macs, and on 64-bit x86 Windows and Linux. Intel Macs
 and ARM computers with Windows or Linux can run the app but not a tagger. On

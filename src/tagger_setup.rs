@@ -4,8 +4,10 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::thread;
 
 use crate::auto_tagging::AutoTagging;
+use crate::autotag::graphics_card;
 use crate::messages::{Message, Of};
 use crate::own_taggers::{Own, OwnStore};
 use crate::settings::{NORMAL, Settings, TagWith};
@@ -28,9 +30,6 @@ pub struct TaggerSetup {
     deleting: Vec<&'static Tagger>,
     /// The folder and the threshold that the background tagging was last told.
     told: Option<(Option<PathBuf>, u8)>,
-    /// Whether there is a graphics card to run a tagger on. `None` until the
-    /// window has said.
-    graphics: Option<bool>,
 }
 
 impl TaggerSetup {
@@ -45,12 +44,14 @@ impl TaggerSetup {
             failures: Vec::new(),
             deleting: Vec::new(),
             told: None,
-            graphics: None,
         };
         if let Some(own) = setup.own_store() {
             own.clear_drafts();
         }
         setup.refresh();
+        // Looked for now, apart from the window, so that the answer is there
+        // when it is wanted.
+        thread::spawn(graphics_card);
         setup
     }
 
@@ -75,19 +76,6 @@ impl TaggerSetup {
         let deleting = &self.deleting;
         self.downloaded
             .retain(|each| !deleting.contains(&each.tagger));
-    }
-
-    pub fn graphics_known(&self) -> bool {
-        self.graphics.is_some()
-    }
-
-    pub fn set_graphics(&mut self, graphics: bool) {
-        self.graphics = Some(graphics);
-    }
-
-    /// Whether there is a graphics card, as far as is known.
-    pub fn graphics(&self) -> bool {
-        self.graphics.unwrap_or(true)
     }
 
     pub fn downloaded(&self) -> &[Downloaded] {
@@ -204,7 +192,7 @@ impl TaggerSetup {
         }
         self.failures.retain(|(failed, _)| *failed != tagger);
         self.downloads
-            .push(Download::start(store, tagger, self.graphics(), notify));
+            .push(Download::start(store, tagger, graphics_card(), notify));
     }
 
     /// Stops a download and removes what has arrived of it.

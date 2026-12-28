@@ -14,7 +14,7 @@ use image::{Delay, Frame, Rgb, RgbImage, Rgba, RgbaImage};
 
 use super::runner::Launch;
 use super::wire::{self, Reply};
-use super::{Device, Model, Prepared, Runner, SETTINGS, Scores, serve};
+use super::{Device, Model, Prepared, Runner, SETTINGS, Scores, graphics_card, serve};
 use crate::library::Rating;
 use crate::own_taggers::{Ask, OwnStore, Run, recognise, try_tagger};
 use crate::testing::TempDir;
@@ -268,6 +268,20 @@ fn the_processor_is_used_where_the_graphics_card_cannot_load_the_model() {
             "the driver gave up"
         };
         assert!(why.contains(says), "{why}");
+    }
+}
+
+#[test]
+fn a_computer_without_a_graphics_card_runs_the_tagger_on_the_processor() {
+    let tiny = Tiny::new("card");
+    let runner = tiny.runner("serve", Device::Graphics, LONG);
+    let scores = runner.tag(&tiny.red(&runner)).unwrap();
+    assert_eq!(passing(&runner, &scores), ["red"]);
+    // With a card, it may still be given up for reasons of its own.
+    if !graphics_card() {
+        assert_eq!(runner.device(), Some(Device::Processor));
+        let why = runner.why_not_graphics().unwrap();
+        assert!(why.contains("there is no graphics card"), "{why}");
     }
 }
 
