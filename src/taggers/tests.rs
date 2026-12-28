@@ -446,6 +446,22 @@ fn says_there_is_no_connection_and_keeps_what_arrived() {
 }
 
 #[test]
+fn leaves_out_a_model_that_an_earlier_version_of_the_app_chose() {
+    let folder = TempDir::new("download-old-model");
+    let (server, tagger) = (server(), tagger());
+    let store = store(&folder, &server);
+    let partial = store.partial(tagger);
+    fs::create_dir_all(&partial).unwrap();
+    fs::write(partial.join("version"), tagger.version).unwrap();
+    for name in ["old.onnx", "old.onnx.part"] {
+        fs::write(partial.join(name), [0; 30]).unwrap();
+    }
+
+    assert_eq!(download(&store, tagger), State::Done);
+    assert_downloaded(&store, tagger);
+}
+
+#[test]
 fn cancelling_removes_what_arrived() {
     let folder = TempDir::new("download-cancel");
     let (server, tagger) = (server(), tagger());
@@ -639,6 +655,23 @@ fn the_built_in_list_is_in_order() {
     };
     assert_eq!(first(Kind::Anime), "wd-canary");
     assert_eq!(first(Kind::General), "ram-plus");
+}
+
+/// On Windows that file is faster on a graphics card too. On a Mac it makes the
+/// grid stutter.
+#[test]
+fn pixai_takes_the_model_that_suits_the_system() {
+    let pixai = BUILT_IN
+        .iter()
+        .find(|tagger| tagger.id == "pixai-v1")
+        .unwrap();
+    let with_graphics = if cfg!(windows) {
+        "model_fp16_mha.onnx"
+    } else {
+        "model_fp16.onnx"
+    };
+    assert_eq!(pixai.model(true).name, with_graphics);
+    assert_eq!(pixai.model(false).name, "model_fp16_mha.onnx");
 }
 
 /// Downloads every file of every tagger from Hugging Face, about 6 GB, into

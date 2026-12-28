@@ -349,18 +349,7 @@ impl Job {
         fs::create_dir_all(&partial)?;
         fs::write(partial.join(VERSION), self.tagger.version)?;
 
-        // The model this computer does not take, if it once did.
-        let unwanted = self.tagger.model(!self.graphics).name;
-        if unwanted != self.tagger.model(self.graphics).name {
-            for name in [unwanted.to_owned(), part_name(unwanted)] {
-                match fs::remove_file(partial.join(name)) {
-                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                        return Err(error.into());
-                    }
-                    _ => {}
-                }
-            }
-        }
+        self.remove_unwanted(&partial)?;
 
         let here: u64 = self
             .tagger
@@ -404,6 +393,25 @@ impl Job {
         self.shared.check_stop()?;
         rename_folder(&partial, &complete)?;
         sync_folder(&self.store.folder)?;
+        Ok(())
+    }
+
+    /// Removes what an earlier try left in `partial` that this one does not
+    /// take: the model for a computer with or without a graphics card, or one
+    /// that an older version of the app chose.
+    fn remove_unwanted(&self, partial: &Path) -> io::Result<()> {
+        for entry in fs::read_dir(partial)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let wanted = name == *VERSION
+                || self
+                    .tagger
+                    .files(self.graphics)
+                    .any(|file| name == *file.name || name == *part_name(file.name));
+            if !wanted {
+                fs::remove_file(entry.path())?;
+            }
+        }
         Ok(())
     }
 

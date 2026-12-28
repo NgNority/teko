@@ -78,6 +78,18 @@ impl Tagger {
     }
 }
 
+const PIXAI_FP16: File = File {
+    name: "model_fp16.onnx",
+    bytes: 992_916_002,
+    sha256: "cd668e6760bb58ec400ce1b0286e5c9133f83b543caac6a378406b7d56f8c303",
+};
+
+const PIXAI_FP16_MHA: File = File {
+    name: "model_fp16_mha.onnx",
+    bytes: 992_412_978,
+    sha256: "fa21cf32be78bc5f6dd3f40f4e78caff59c44a14cef74793950f6fd893d6d766",
+};
+
 /// The first of each kind is the one to start with.
 pub static BUILT_IN: [Tagger; 4] = [
     Tagger {
@@ -118,17 +130,20 @@ threshold = 0.6094
         description: "Most accurate. Also knows series and artists.",
         repository: "Mexes/pixai-tagger-v1.0-onnx-fp32-fp16-int8",
         version: "3b3ba424e3eff2ef07eb30ea145db22e594cea21",
-        model: File {
-            name: "model_fp16.onnx",
-            bytes: 992_916_002,
-            sha256: "cd668e6760bb58ec400ce1b0286e5c9133f83b543caac6a378406b7d56f8c303",
+        // Windows takes `fp16_mha` for everything: on its graphics card that is
+        // faster and needs 1 GB less of the card's memory. A Mac's grid
+        // stutters beside it, so elsewhere it is only for the processor, where
+        // it takes 3 GB of memory and the other takes 10.
+        model: if cfg!(windows) {
+            PIXAI_FP16_MHA
+        } else {
+            PIXAI_FP16
         },
-        // It takes 3 GB of memory on the processor, where the other takes 10.
-        model_without_graphics: Some(File {
-            name: "model_fp16_mha.onnx",
-            bytes: 992_412_978,
-            sha256: "fa21cf32be78bc5f6dd3f40f4e78caff59c44a14cef74793950f6fd893d6d766",
-        }),
+        model_without_graphics: if cfg!(windows) {
+            None
+        } else {
+            Some(PIXAI_FP16_MHA)
+        },
         other: &[File {
             name: "selected_tags.csv",
             bytes: 804_671,

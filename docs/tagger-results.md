@@ -237,9 +237,13 @@ planes (`[1, 3, side, side]`, 32-bit floats).
 - **Which file**
   - Mac, graphics card: `model_fp16.onnx`. The other halves the memory but makes
     the grid stutter.
-  - Windows, graphics card: `model_fp16_mha.onnx` is the better one. It is 15%
-    faster, takes 1 GB less graphics memory, gives the same tags and leaves the
-    grid as smooth. The app still downloads `model_fp16.onnx` there.
+  - Windows, graphics card: `model_fp16_mha.onnx`. It is 15% faster, takes
+    1 GB less graphics memory, gives the same tags and leaves the grid as
+    smooth. The app downloads it since
+    [#96](https://github.com/NgNority/booru-manager-v2/issues/96); a
+    `model_fp16.onnx` downloaded before stays in use until the tagger is removed
+    and downloaded again.
+  - Linux, graphics card: `model_fp16.onnx`, not having been timed.
   - No graphics card: `model_fp16_mha.onnx`, on every system.
 - **Picture:** longer side to 1008 (bilinear, smoothed), centred on black.
   Red, green, blue. Mean and std 0.5.
