@@ -65,6 +65,9 @@ On the Mac's sample pictures, WD canary gave one GIF two characters who do not
 seem to be in it (at 66% and 64%) and missed the character in another picture.
 RAM++ gives very general words.
 
+the owner then tagged their own pictures and reported that tagging worked
+perfectly fine.
+
 ### Windows
 
 | Tagger | Memory, ordinary / graphics | Seconds a picture |
@@ -140,4 +143,3 @@ Found during this check and fixed while it ran:
 - A graphics card on Linux.
 - The fixed download messages on the Mac.
 - Importing on Windows a library exported on the Mac.
-- the owner's own look through the tags on their pictures is still to come.
