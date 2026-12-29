@@ -5,10 +5,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align, Area, Button, Color32, Event, Id, Key, Layout, Order, PointerButton, Pos2,
-    RichText, Sense, Separator, Ui, UiKind, WidgetInfo, vec2,
+    self, Align, Area, Button, Color32, Event, Id, Key, KeyboardShortcut, Layout, Modifiers, Order,
+    PointerButton, Pos2, RichText, Sense, Separator, Ui, UiKind, WidgetInfo, vec2,
 };
 
+use crate::copy;
 use crate::grid::Grid;
 use crate::reveal;
 use crate::selection::Selection;
@@ -22,11 +23,17 @@ const ROW: f32 = 28.0;
 const LETTER: f32 = 40.0;
 const HEART: f32 = 34.0;
 
+/// Copies what is selected, in the grid and while the menu is open. egui hears
+/// these keys, and Ctrl+Insert on Windows, as `Event::Copy`.
+const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C);
+
 /// What was chosen that is for the window to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Chosen {
     /// Show the file at this place large.
     Open(usize),
+    /// Copy what is selected.
+    Copy,
     /// Show the file at this place in the system's file manager.
     Reveal(usize),
     /// Write the text files of what is selected.
@@ -58,6 +65,8 @@ struct Opened {
     summary: Option<Arc<Summary>>,
     /// Enter was pressed, to open the picture.
     enter: bool,
+    /// The keys for copying were pressed.
+    copy: bool,
 }
 
 #[derive(Default)]
@@ -81,6 +90,7 @@ impl PictureMenu {
             place,
             summary: None,
             enter: false,
+            copy: false,
         });
         ctx.request_repaint();
     }
@@ -90,8 +100,8 @@ impl PictureMenu {
     }
 
     /// While the menu is open, takes all keys and typed text but those that
-    /// rate, make favorites, undo and redo. Call before anything else reads
-    /// them.
+    /// rate, make favorites, undo and redo. Those that open and copy are kept
+    /// for `show`. Call before anything else reads them.
     pub fn keys(&mut self, ctx: &egui::Context) {
         let Some(opened) = &mut self.opened else {
             return;
@@ -115,7 +125,11 @@ impl PictureMenu {
                     }
                     false
                 }
-                Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut => false,
+                Event::Copy => {
+                    opened.copy = true;
+                    false
+                }
+                Event::Text(_) | Event::Paste(_) | Event::Cut => false,
                 _ => true,
             });
         });
@@ -182,6 +196,7 @@ impl PictureMenu {
             .corner_radius(8);
         let summary = opened.summary.clone();
         let (mut open, mut change) = (opened.enter, None);
+        let mut copies = opened.copy;
         let (mut reveals, mut exports) = (false, false);
         let (mut tags, mut untags) = (false, false);
         let modal = egui::Modal::new(id)
@@ -201,6 +216,9 @@ impl PictureMenu {
                 let button = Button::new("Remove automatic tags");
                 untags = item(ui, panel.is_some(), button).clicked();
                 ui.separator();
+                let button = Button::new(copy::label(selection.len()))
+                    .shortcut_text(ui.ctx().format_shortcut(&COPY));
+                copies |= item(ui, true, button).clicked();
                 reveals = item(ui, true, Button::new(reveal::LABEL)).clicked();
                 let button = Button::new("Export tags to text files…");
                 exports = item(ui, export, button)
@@ -218,6 +236,10 @@ impl PictureMenu {
         if open {
             self.close();
             return Some(Chosen::Open(place));
+        }
+        if copies {
+            self.close();
+            return Some(Chosen::Copy);
         }
         if reveals {
             self.close();

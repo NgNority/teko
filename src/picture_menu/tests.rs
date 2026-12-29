@@ -30,6 +30,10 @@ struct App {
     /// The words the last frame drew, and where.
     words: Vec<(String, Rect)>,
     chosen: Vec<Chosen>,
+    /// How often the grid heard the keys for copying.
+    copies: usize,
+    /// A text box, as the search bar has, and whether it takes the focus.
+    text: Option<(String, bool)>,
     dir: TempDir,
 }
 
@@ -53,6 +57,8 @@ impl App {
             time: 0.0,
             words: Vec::new(),
             chosen: Vec::new(),
+            copies: 0,
+            text: None,
             dir,
         };
         app.settle();
@@ -94,9 +100,17 @@ impl App {
             }
             let right_clicked = egui::CentralPanel::default()
                 .show(ui, |ui| {
-                    self.grid
-                        .show(ui, &self.files, &mut self.selection, |_| Picture::Loading)
-                        .menu
+                    if let Some((text, take)) = &mut self.text {
+                        let response = ui.text_edit_singleline(text);
+                        if std::mem::take(take) {
+                            response.request_focus();
+                        }
+                    }
+                    let shown = self
+                        .grid
+                        .show(ui, &self.files, &mut self.selection, |_| Picture::Loading);
+                    self.copies += usize::from(shown.copy);
+                    shown.menu
                 })
                 .inner;
             let around = Around {
@@ -408,4 +422,57 @@ fn tagging_and_taking_tags_off_are_for_the_window_and_close_the_menu() {
         assert!(!app.menu.is_open());
         assert_eq!(app.selected(), [0, 1]);
     }
+}
+
+#[test]
+fn the_copy_line_says_how_many_and_is_above_show_in_folder() {
+    let mut app = App::new("menu-copy");
+    let first = app.picture(0);
+    app.right_click(first);
+    let (copy, keys) = (app.find("Copy picture"), app.find("Ctrl+C"));
+    assert!(copy.x < keys.x, "the shortcut is at the right");
+    app.click(copy);
+    assert_eq!(app.chosen, [Chosen::Copy]);
+    assert!(!app.menu.is_open());
+
+    app.select_two();
+    app.right_click(app.picture(1));
+    let (copy, below) = (app.find("Copy 2 pictures"), app.find(reveal::LABEL));
+    assert!(copy.y < below.y);
+    app.click(copy);
+    assert_eq!(app.chosen, [Chosen::Copy, Chosen::Copy]);
+    assert_eq!(app.selected(), [0, 1]);
+}
+
+#[test]
+fn the_keys_for_copying_work_in_the_grid_and_in_the_menu() {
+    let mut app = App::new("menu-copy-keys");
+    app.select_two();
+    // egui hears Ctrl+C and Cmd+C as this.
+    app.run(vec![Event::Copy]);
+    assert_eq!(app.copies, 1);
+
+    app.right_click(app.picture(0));
+    app.run(vec![Event::Copy]);
+    app.settle();
+    assert_eq!(app.chosen, [Chosen::Copy]);
+    assert_eq!(app.copies, 1, "the grid does not copy as well");
+    assert!(!app.menu.is_open());
+    assert_eq!(app.selected(), [0, 1]);
+}
+
+#[test]
+fn the_keys_for_copying_leave_a_text_box_alone() {
+    let mut app = App::new("menu-copy-text");
+    app.select_two();
+    app.text = Some(("some words".to_owned(), true));
+    app.settle();
+    assert!(app.ctx.text_edit_focused());
+    app.run(vec![Event::Copy]);
+    assert_eq!(app.copies, 0);
+
+    // A click in the grid gives the keys back to it.
+    app.click(app.picture(20));
+    app.run(vec![Event::Copy]);
+    assert_eq!(app.copies, 1);
 }

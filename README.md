@@ -144,6 +144,9 @@ on the whole selection.
   selected pictures. Those from you and from text files stay. The app does not
   tag these pictures again unless you ask with "Tag automatically". Undo does not
   cover this.
+- **Copy picture**, or "Copy 3 pictures" with three selected, copies what is
+  selected to paste into another app, as Cmd+C (Ctrl+C on Windows and Linux)
+  does, also without the menu. See [Copying pictures](#copying-pictures).
 - **Show in Finder** on a Mac, **Show in File Explorer** on Windows or **Show
   in folder** on Linux opens the folder of the picture you clicked, with it
   selected. On Linux, a file manager that cannot select it only opens the
@@ -152,6 +155,24 @@ on the whole selection.
   as described under [Tags in text files](#tags-in-text-files).
 
 Esc or a click elsewhere closes the menu and leaves the selection as it is.
+
+### Copying pictures
+
+What is copied is the original file, one or many, stills or GIFs. Pasting into a
+folder makes copies of the files, in the order of the grid, and a chat app
+attaches them, so a GIF keeps moving where the app plays GIFs. One still picture
+is also copied as an image, at full size, the right way up and with its
+transparency, for apps that only take that, such as picture editors. A GIF is not,
+as it would stop moving.
+
+If a file is gone or cannot be read, the message card says so, and the others are
+copied. Success says nothing. A large picture may take a moment before it can be
+pasted.
+
+On Linux, what was copied is handed out by the app, so it is gone once the app
+closes, unless the desktop keeps a clipboard history. On Wayland it goes through
+the compositor's data control, and where there is none, as on GNOME, through
+Xwayland.
 
 ### Looking at one picture
 

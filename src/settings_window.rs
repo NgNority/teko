@@ -348,6 +348,7 @@ fn keys(command: &str) -> [(&'static str, Vec<(&'static str, String)>); 3] {
                 ("Select all", with("A")),
                 ("Select nothing", plain("Esc")),
                 ("Open picture", plain("Enter")),
+                ("Copy pictures", with("C")),
                 ("Settings", with(",")),
             ],
         ),

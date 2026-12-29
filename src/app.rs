@@ -12,6 +12,7 @@ use crate::autotag::graphics_card_if_known;
 use crate::bars::{self, End, Job, Pressed, Size, Top};
 use crate::bench::{Bench, Load, Setup, Step};
 use crate::cache::Cache;
+use crate::copy::Copier;
 use crate::folders::Folders;
 use crate::grid::{CELL_SIZES, Grid};
 use crate::history::History;
@@ -91,6 +92,8 @@ pub struct BooruManager {
     menu: PictureMenu,
     /// Shows files in the system's file manager.
     reveal: Reveal,
+    /// Copies files to the clipboard.
+    copier: Copier,
     /// The card with what the app has to say.
     messages: Messages,
     /// The file shown large, in place of the grid.
@@ -182,6 +185,7 @@ impl BooruManager {
             selection: Selection::default(),
             menu: PictureMenu::default(),
             reveal: Reveal::default(),
+            copier: Copier::default(),
             messages: Messages::default(),
             viewer: None,
             moving: 0,
@@ -810,6 +814,7 @@ impl BooruManager {
                 self.viewer = Some(Viewer::open(files, place, ctx));
                 ctx.request_repaint();
             }
+            Some(Chosen::Copy) => self.copy_selected(&files, ctx),
             Some(Chosen::Reveal(place)) => {
                 if let Some(file) = files.get(place) {
                     self.reveal.show(file.clone(), ctx);
@@ -852,6 +857,13 @@ impl BooruManager {
             }
             None => {}
         }
+    }
+
+    /// Copies what is selected of the files in the grid, in their order.
+    fn copy_selected(&self, files: &[PathBuf], ctx: &egui::Context) {
+        let chosen = self.selection.chosen();
+        let chosen = chosen.filter_map(|index| files.get(index).cloned());
+        self.copier.copy(chosen.collect(), ctx);
     }
 
     /// Goes back to the grid. If the arrows moved to another file, that one
@@ -978,7 +990,7 @@ impl eframe::App for BooruManager {
             }
         }
         if let Some(folders) = &mut self.folders {
-            for problem in self.reveal.problems() {
+            for problem in self.reveal.problems().chain(self.copier.problems()) {
                 folders.notice(problem);
             }
         }
@@ -1008,6 +1020,13 @@ impl eframe::App for BooruManager {
         // A copy, so that the settings can change while it is in use.
         let path = self.path.clone().unwrap_or_default();
         let path = path.display();
+
+        // Words copied from a text box are a later copy than a picture that is
+        // not ready yet.
+        let copies = |event: &egui::Event| matches!(event, egui::Event::Copy | egui::Event::Cut);
+        if ui.ctx().text_edit_focused() && ui.input(|input| input.events.iter().any(copies)) {
+            self.copier.cancel();
+        }
 
         // The settings window comes first: while it is open, no keys are anyone
         // else's. It does not open over another window, or in the benchmark,
@@ -1136,6 +1155,9 @@ impl eframe::App for BooruManager {
         // on screen.
         let mut thumbnails_first = false;
         let mut right_clicked = None;
+        // The files to copy what is selected of, if the keys for it were
+        // pressed.
+        let mut copy_of = None;
         // One picture fills its space to the edges.
         let mut central = egui::Frame::central_panel(ui.style());
         if self.viewer.is_some() {
@@ -1181,6 +1203,7 @@ impl eframe::App for BooruManager {
                     thumbnails.picture(order.as_ref().map_or(place, |o| o[place] as usize))
                 });
                 right_clicked = shown.menu;
+                copy_of = shown.copy.then(|| Arc::clone(files));
                 if files.is_empty() {
                     ui.painter().text(
                         space.center(),
@@ -1225,6 +1248,9 @@ impl eframe::App for BooruManager {
         });
         if let Some(auto) = &mut self.auto {
             auto.hold(thumbnails_first);
+        }
+        if let Some(files) = copy_of {
+            self.copy_selected(&files, ui.ctx());
         }
         self.messages(ui.ctx(), central.response.rect);
         self.picture_menu(ui.ctx(), frame, right_clicked);

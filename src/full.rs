@@ -24,7 +24,7 @@ use crate::thumbnail::{self, Result};
 /// the sharper parts are still on their way to the graphics card.
 pub const SMALLEST: u32 = 1024;
 /// The most memory one picture may take to decode. Larger ones are refused.
-const LARGEST: u64 = 2 << 30;
+pub const LARGEST: u64 = 2 << 30;
 /// The most a picture may take to be decoded before it is asked for, or kept
 /// once another is on screen.
 pub const AHEAD: u64 = 150_000_000;

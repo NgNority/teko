@@ -521,6 +521,7 @@ name = "booru-manager"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "clipboard-win",
  "dirs",
  "eframe",
  "embed-resource",
@@ -530,8 +531,13 @@ dependencies = [
  "jiff",
  "libc",
  "notify",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "ort",
+ "png",
  "pollster",
+ "raw-window-handle",
  "rfd",
  "rusqlite",
  "serde_json",
@@ -539,6 +545,8 @@ dependencies = [
  "unicode-normalization",
  "ureq",
  "windows-sys 0.61.2",
+ "wl-clipboard-rs",
+ "x11rb",
  "zbus",
  "zune-jpeg",
 ]

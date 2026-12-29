@@ -205,7 +205,7 @@ fn show_item(file: &Path) -> zbus::Result<()> {
 
 /// The `file://` address of an absolute path, whatever bytes are in its name.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn file_uri(file: &Path) -> String {
+pub(crate) fn file_uri(file: &Path) -> String {
     use std::fmt::Write;
     use std::os::unix::ffi::OsStrExt;
 

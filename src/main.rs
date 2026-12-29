@@ -11,6 +11,7 @@ mod autotag;
 mod bars;
 mod bench;
 mod cache;
+mod copy;
 mod dialog;
 mod folders;
 mod full;
@@ -119,6 +120,8 @@ fn main() -> ExitCode {
         "booru-manager",
         native,
         Box::new(|cc| {
+            #[cfg(windows)]
+            copy::owned_by(cc);
             Ok(Box::new(app::BooruManager::new(
                 &cc.egui_ctx,
                 options.folders,

@@ -3,6 +3,7 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
+use eframe::egui::text_selection::LabelSelectionState;
 use eframe::egui::{
     self, Align2, Color32, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2,
 };
@@ -117,6 +118,8 @@ pub struct Shown {
     pub open: Option<usize>,
     /// A file that was right-clicked, and where.
     pub menu: Option<(usize, Pos2)>,
+    /// The keys for copying what is selected were pressed.
+    pub copy: bool,
 }
 
 /// Scroll position and cell size of the grid, kept between frames.
@@ -240,7 +243,7 @@ impl Grid {
         let reflowed = self.layout != Some(layout);
         self.layout = Some(layout);
         self.view_height = ui.available_height();
-        let mut open = self.keys(ui, layout, selection);
+        let (mut open, copy) = self.keys(ui, layout, selection);
         if reflowed {
             // egui springs an offset that is past the end of the previous
             // frame's content back to that end. A taller layout needs it to
@@ -340,18 +343,36 @@ impl Grid {
             },
             open,
             menu,
+            copy,
         }
     }
 
     /// Moves and changes the selection with the keys, unless a control has
-    /// them. Returns the file to open.
-    fn keys(&mut self, ui: &egui::Ui, layout: Layout, selection: &mut Selection) -> Option<usize> {
+    /// them. Returns the file to open, and whether the keys for copying were
+    /// pressed.
+    fn keys(
+        &mut self,
+        ui: &egui::Ui,
+        layout: Layout,
+        selection: &mut Selection,
+    ) -> (Option<usize>, bool) {
         if layout.count == 0 || ui.memory(|memory| memory.focused().is_some()) {
-            return None;
+            return (None, false);
         }
         let mut open = None;
+        let mut copy = false;
+        // Words that are selected in a label are copied by egui.
+        let words = ui
+            .ctx()
+            .plugin::<LabelSelectionState>()
+            .lock()
+            .has_selection();
         let events = ui.input(|input| input.events.clone());
         for event in events {
+            if event == egui::Event::Copy {
+                copy = !words;
+                continue;
+            }
             let egui::Event::Key {
                 key,
                 pressed: true,
@@ -396,7 +417,7 @@ impl Grid {
             }
             self.reveal = Some(to);
         }
-        open
+        (open, copy)
     }
 }
 
