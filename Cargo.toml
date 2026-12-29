@@ -93,6 +93,10 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = [
     "directml",
 ] }
 
+# Puts the icon into the Windows program file.
+[build-dependencies]
+embed-resource = "3.0.12"
+
 [[example]]
 name = "make-test-library"
 # Run its tests along with the app's.

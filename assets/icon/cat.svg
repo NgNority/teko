@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The app's icon. This drawing is the source of every icon file beside it:
+     change it and run make.py. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <clipPath id="tile"><rect x="16" y="16" width="480" height="480" rx="108"/></clipPath>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="#ffffff"/>
+  <g clip-path="url(#tile)">
+    <g transform="translate(256 388) scale(1.08)">
+      <!-- Open at the bottom, so that the white head runs into the white tile. -->
+      <path fill="#ffffff" stroke="#1d1a22" stroke-width="18" stroke-linejoin="miter" d="M-118 160L-150 108L-146 66L-188 72L-170 22L-198 18L-166-42L-150-212L-48-122H48L150-212L166-42L198 18L170 22L188 72L146 66L150 108L118 160"/>
+      <!-- Inside the ears. -->
+      <path fill="#f48ca4" d="M-132-170L-124-76L-70-118Z M132-170L124-76L70-118Z"/>
+      <!-- Eyes: the right one is the left one turned round. -->
+      <g id="eye">
+        <path fill="#2b8fb9" stroke="#1d1a22" stroke-width="10" stroke-linejoin="miter" d="M-122-30L-66-28L-30 8L-50 30L-102 26Z"/>
+        <path fill="#1d1a22" d="M-74-22L-62 3L-74 27L-86 3Z"/>
+        <path fill="#ffffff" d="M-66-12H-52V2H-66Z"/>
+      </g>
+      <use href="#eye" transform="scale(-1 1)"/>
+      <!-- Nose. -->
+      <path fill="#f48ca4" stroke="#1d1a22" stroke-width="8" stroke-linejoin="miter" d="M-18 52H18L0 71Z"/>
+    </g>
+    <!-- The tag, hanging from the right ear. -->
+    <g transform="translate(414 207) rotate(-6)">
+      <path fill="#2b8fb9" stroke="#2b8fb9" stroke-width="8" stroke-linejoin="miter" d="M0 46L42 80V148H-42V80Z"/>
+      <path fill="#ffffff" d="M-11 70H11V92H-11Z"/>
+      <path fill="none" stroke="#1d1a22" stroke-width="11" d="M0 0L18 20V40L0 82"/>
+      <path fill="#1d1a22" d="M-10-10H10V10H-10Z"/>
+    </g>
+  </g>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="none" stroke="#d6d6db" stroke-width="2"/>
+</svg>

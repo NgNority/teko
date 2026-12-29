@@ -3,6 +3,7 @@
 
 mod animation;
 mod app;
+mod app_icon;
 mod auto_tagging;
 // Parts of it have no use where there is no ONNX Runtime.
 #[cfg_attr(not(onnxruntime), allow(dead_code, unused_imports))]
@@ -99,7 +100,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let mut viewport = egui::ViewportBuilder::default()
+    let mut viewport = app_icon::on(egui::ViewportBuilder::default())
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([480.0, 320.0]);
     if options.bench.is_some() {

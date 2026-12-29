@@ -14,6 +14,12 @@ cargo run --release -- [<folder>...]
 Shows the JPEG, PNG, WebP and GIF files in your library as a grid, folder by
 folder, sorted by name. Folders given on the command line are added to it.
 
+On Linux, `assets/icon/linux/install.sh` adds the built app and its icon to your
+desktop's menu. Under Wayland the window has no icon without that.
+
+The icon is drawn in `assets/icon/cat.svg`. After changing it, run
+`assets/icon/make.py`, which makes the other files there.
+
 ## Settings
 
 The gear near the right end of the top bar, or Cmd or Ctrl+`,`, opens the settings in
