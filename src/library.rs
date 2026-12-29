@@ -179,6 +179,11 @@ impl Library {
         Ok(library)
     }
 
+    /// Where the library is, to open another connection to it.
+    pub fn path(&self) -> &Path {
+        &self.file
+    }
+
     /// Another connection to this library, only for reading, so that several
     /// threads can read it at once. What each sees can differ if the library is
     /// being written to.

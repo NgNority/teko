@@ -1,13 +1,12 @@
 //! Looks now and then at a watched folder on a network drive, since the system
 //! does not hear of what another computer puts there.
 //!
-//! Each such folder has a thread of its own, so that asking a server that does
-//! not answer holds up nothing else. What it finds is looked at and read by the
-//! library's thread, as for any folder, which does wait for a server that stops
-//! answering meanwhile (issue #120). Mostly this one only asks whether a folder inside
-//! has a new date, which it has once something is added to it, removed or
-//! renamed. Now and then it lists everything, for what that misses, such as a
-//! file edited where it is.
+//! Each such folder has a thread of its own for this, so that the asking goes on
+//! while the folder is looked at and read on another, which is also the
+//! folder's own (see [`super::apart`]). Mostly this one only asks whether a
+//! folder inside has a new date, which it has once something is added to it,
+//! removed or renamed. Now and then it lists everything, for what that misses,
+//! such as a file edited where it is.
 //!
 //! The system may keep an old listing of a network folder for a while after it
 //! tells the new date, so after a change everything is listed a few more times.

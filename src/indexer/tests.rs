@@ -580,3 +580,184 @@ fn files_are_found_again_in_a_new_listing() {
         }
     }
 }
+
+/// Folders named `nas...` are on a network drive. While there is a file
+/// `stalled` beside one, its server does not answer.
+fn network_drives() -> Drives {
+    Drives {
+        remote: apart::named_as_remote,
+        answer: |path| {
+            let Some(nas) = path.ancestors().find(|part| {
+                let name = part.file_name();
+                name.is_some_and(|name| name.to_string_lossy().starts_with("nas"))
+            }) else {
+                return;
+            };
+            let stalled = nas.with_file_name("stalled");
+            let start = Instant::now();
+            while stalled.exists() && start.elapsed() < Duration::from_secs(120) {
+                thread::sleep(Duration::from_millis(5));
+            }
+        },
+    }
+}
+
+impl Test {
+    fn start_with_network(&self, add: &[&str]) -> Indexer {
+        let add = add.iter().map(|folder| self.path(folder)).collect();
+        let file = self.path("data/library.db");
+        let indexer = Indexer::start_on(network_drives(), file, add, Changes::none(), || ());
+        settle(&indexer);
+        indexer
+    }
+
+    fn stall(&self) {
+        self.write("stalled", "");
+    }
+
+    fn answer_again(&self) {
+        fs::remove_file(self.path("stalled")).unwrap();
+    }
+
+    fn folder(&self, indexer: &Indexer, path: &str) -> FolderStatus {
+        let path = self.path(path);
+        let folders = indexer.status().folders;
+        let folder = folders.iter().find(|folder| folder.path == path);
+        folder.unwrap().clone()
+    }
+
+    /// A watched folder `local` and a watched one `nas`, with a file each.
+    fn with_a_network_folder(label: &str) -> (Self, Indexer) {
+        let test = Self::new(label);
+        test.write("local/a.png", "a");
+        test.write("nas/n.png", "on the server");
+        let indexer = test.start_with_network(&["local", "nas"]);
+        for path in ["local", "nas"] {
+            indexer.watch(test.folder(&indexer, path).id, true);
+        }
+        until("the switches", || {
+            test.library().watched_folders().unwrap().len() == 2
+        });
+        (test, indexer)
+    }
+}
+
+#[test]
+fn a_folder_on_a_network_drive_is_looked_after_like_the_others() {
+    let (test, indexer) = Test::with_a_network_folder("apart-watched");
+    test.write("nas/sub/b.png", "new on the server");
+    test.arrives(&indexer, &["local/a.png", "nas/n.png", "nas/sub/b.png"]);
+    test.tag("nas/sub/b.png", "kept");
+
+    test.rename("nas/sub/b.png", "nas/c.png");
+    test.arrives(&indexer, &["local/a.png", "nas/c.png", "nas/n.png"]);
+    assert_eq!(test.tags("nas/c.png"), ["kept"]);
+
+    test.write("nas/n.png", "on the server, and edited");
+    test.write("nas/d.png", "by the check");
+    indexer.rescan();
+    settle(&indexer);
+    let all = ["local/a.png", "nas/c.png", "nas/d.png", "nas/n.png"];
+    assert_eq!(test.listed(&indexer), all);
+    assert_eq!(indexer.status().read, 6);
+
+    indexer.remove(test.folder(&indexer, "nas").id);
+    let status = settle(&indexer);
+    assert_eq!(counts(&status), [(1, 0, true)]);
+    assert_eq!(test.listed(&indexer), ["local/a.png"]);
+    assert!(indexer.notices().is_empty());
+    indexer.close();
+}
+
+#[test]
+fn a_server_that_stops_answering_holds_up_only_its_own_folder() {
+    let (test, indexer) = Test::with_a_network_folder("apart-stalled");
+    let before = ["local/a.png", "nas/n.png"];
+    test.arrives(&indexer, &before);
+
+    // It stops while its new picture is being taken in.
+    test.stall();
+    test.write("nas/o.png", "not to be had yet");
+    test.write("local/b.png", "b");
+    test.arrives(&indexer, &["local/a.png", "local/b.png", "nas/n.png"]);
+    // A check of every folder gets the others done, but is not over.
+    let ticket = indexer.rescan();
+    test.write("local/c.png", "c");
+    let without = ["local/a.png", "local/b.png", "local/c.png", "nas/n.png"];
+    test.arrives(&indexer, &without);
+    assert!(!indexer.status().has_done(ticket));
+    // So can folders be added and removed.
+    test.write("more/m.png", "m");
+    indexer.add(vec![test.path("more")]);
+    until("added", || test.record("more/m.png").is_some());
+    indexer.remove(test.folder(&indexer, "more").id);
+    until("removed", || indexer.status().folders.len() == 2);
+
+    test.answer_again();
+    let status = settle(&indexer);
+    assert!(status.has_done(ticket));
+    assert_eq!(
+        test.listed(&indexer),
+        [
+            "local/a.png",
+            "local/b.png",
+            "local/c.png",
+            "nas/n.png",
+            "nas/o.png"
+        ]
+    );
+    assert!(indexer.notices().is_empty());
+    indexer.close();
+}
+
+#[test]
+fn a_server_that_does_not_answer_at_the_start_holds_up_only_its_own_folder() {
+    let test = Test::new("apart-start");
+    test.write("local/a.png", "a");
+    test.write("nas/n.png", "on the server");
+    test.start_with_network(&["local", "nas"]).close();
+
+    test.write("local/b.png", "b");
+    test.stall();
+    let file = test.path("data/library.db");
+    let indexer = Indexer::start_on(network_drives(), file, Vec::new(), Changes::none(), || ());
+    until("the local folder", || test.record("local/b.png").is_some());
+    // Taken out of the library while its server is still silent.
+    until("both folders", || indexer.status().folders.len() == 2);
+    indexer.remove(test.folder(&indexer, "nas").id);
+    let status = settle(&indexer);
+    assert_eq!(counts(&status), [(2, 0, true)]);
+    assert_eq!(test.listed(&indexer), ["local/a.png", "local/b.png"]);
+
+    // What its thread finds once the server answers is of no more use.
+    test.answer_again();
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(test.listed(&indexer), ["local/a.png", "local/b.png"]);
+    assert_eq!(indexer.status().folders.len(), 1);
+    assert_eq!(test.library().folders().unwrap().len(), 1);
+    assert!(indexer.notices().is_empty());
+    indexer.close();
+}
+
+#[test]
+fn files_moved_to_and_from_a_network_drive_are_not_left_as_missing() {
+    let test = Test::new("apart-moved");
+    test.write("local/a.png", "first");
+    test.write("local/b.png", "second one");
+    test.write("nas/c.png", "the third of them");
+    test.write("nas/d.png", "and a fourth");
+    test.start_with_network(&["local", "nas"]).close();
+    let indexer = test.start_with_network(&[]);
+    test.tag("local/a.png", "cat");
+    test.tag("nas/c.png", "dog");
+    indexer.close();
+
+    test.rename("local/a.png", "nas/a.png");
+    test.rename("nas/c.png", "local/c.png");
+    let indexer = test.start_with_network(&[]);
+    let status = settle(&indexer);
+    assert_eq!(counts(&status), [(2, 0, true), (2, 0, true)]);
+    assert_eq!(test.tags("nas/a.png"), ["cat"]);
+    assert_eq!(test.tags("local/c.png"), ["dog"]);
+    indexer.close();
+}

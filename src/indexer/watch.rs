@@ -57,7 +57,7 @@ pub struct Watching {
     tell: Tell,
     tick: Instant,
     /// Whether a folder is on a network drive.
-    remote: fn(&Path) -> bool,
+    pub(super) remote: fn(&Path) -> bool,
 }
 
 struct Watched {
@@ -159,10 +159,6 @@ impl Watching {
                 watched.state = State::New;
             }
         }
-    }
-
-    pub fn has(&self, folder: FolderId) -> bool {
-        self.folders.contains_key(&folder)
     }
 
     /// Takes note of a change in `folder`.
