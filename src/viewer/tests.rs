@@ -140,7 +140,8 @@ impl Open {
         open
     }
 
-    fn run(&mut self, events: Vec<Event>) {
+    /// Acts on the keys as the app does, then draws. Returns whether to close.
+    fn run(&mut self, events: Vec<Event>) -> bool {
         // Close enough together that a press and release are a click.
         self.time += 0.05;
         let input = egui::RawInput {
@@ -149,7 +150,9 @@ impl Open {
             events,
             ..Default::default()
         };
+        let mut close = false;
         let mut output = self.ctx.run_ui(input, |ui| {
+            close |= self.viewer.keys(ui.ctx());
             if self.top {
                 let (mut tags, viewer) = (true, &mut self.viewer);
                 let ends = Top {
@@ -172,6 +175,7 @@ impl Open {
         if let Some(update) = output.platform_output.accesskit_update {
             self.nodes = update.nodes;
         }
+        close
     }
 
     /// Runs frames until the file on screen is decoded, on its own thread.
@@ -335,4 +339,194 @@ fn the_top_bar_fits_the_smallest_window() {
             );
         }
     }
+}
+
+/// The box of the bar of queued tags.
+const BAR: Pos2 = pos2(400.0, 31.0);
+
+impl Open {
+    fn key(&mut self, key: Key) -> bool {
+        let pressed = Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let released = Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let close = self.run(vec![pressed]);
+        self.run(vec![released]);
+        close
+    }
+
+    /// Whether the bar of queued tags is drawn.
+    fn bar_shown(&self) -> bool {
+        self.ctx.read_response(Picked::field()).is_some()
+    }
+
+    fn typing(&self) -> bool {
+        self.ctx.memory(|memory| memory.has_focus(Picked::field()))
+    }
+}
+
+#[test]
+fn a_tag_is_queued_switched_and_taken_out() {
+    let mut picked = Picked::default();
+    picked.press("cat", false);
+    picked.press("Dog", true);
+    assert_eq!(picked.take(), "cat -Dog");
+
+    picked.press("cat", false);
+    assert_eq!(picked.holds("cat"), Some(false));
+    assert_eq!(picked.holds("dog"), None);
+    // The other button switches it.
+    picked.press("cat", true);
+    assert_eq!(picked.holds("cat"), Some(true));
+    // The same button again takes it out.
+    picked.press("cat", true);
+    assert!(picked.is_empty());
+    // The menu's "Add to the search" never does.
+    picked.add("cat", false);
+    picked.add("cat", false);
+    picked.add("dog", false);
+    picked.add("cat", true);
+    assert_eq!(picked.take(), "dog -cat");
+}
+
+#[test]
+fn the_bar_shows_once_something_is_queued() {
+    let mut open = Open::new("viewer-queue-shown", 1);
+    assert!(!open.bar_shown());
+    open.viewer.queue("cat", false, true);
+    open.run(Vec::new());
+    assert!(open.bar_shown());
+    open.viewer.queue("cat", false, true);
+    open.run(Vec::new());
+    open.run(Vec::new());
+    assert!(!open.bar_shown());
+}
+
+#[test]
+fn enter_hands_over_the_queue_and_closes() {
+    let mut open = Open::new("viewer-queue-enter", 1);
+    // With nothing queued, Enter does nothing.
+    assert!(!open.key(Key::Enter));
+    open.viewer.queue("cat", false, true);
+    open.viewer.queue("dog", true, true);
+    open.run(Vec::new());
+    assert!(open.key(Key::Enter));
+    assert_eq!(open.viewer.take_search().as_deref(), Some("cat -dog"));
+    assert_eq!(open.viewer.take_search(), None);
+}
+
+#[test]
+fn escape_empties_the_queue_and_then_closes() {
+    let mut open = Open::new("viewer-queue-escape", 1);
+    open.viewer.queue("cat", false, true);
+    open.run(Vec::new());
+    assert!(!open.key(Key::Escape));
+    open.run(Vec::new());
+    assert!(!open.bar_shown());
+    assert!(open.key(Key::Escape));
+    assert_eq!(open.viewer.take_search(), None);
+
+    // The same from the box.
+    open.viewer.queue("cat", false, true);
+    open.run(Vec::new());
+    open.click(BAR);
+    assert!(open.typing());
+    assert!(!open.key(Key::Escape));
+    assert!(open.viewer.queued("cat").is_none() && !open.typing());
+    assert!(open.key(Key::Escape));
+}
+
+#[test]
+fn the_queue_stays_from_one_picture_to_the_next() {
+    let mut open = Open::new("viewer-queue-stays", 2);
+    open.viewer.queue("cat", false, true);
+    open.run(Vec::new());
+    open.key(Key::ArrowRight);
+    open.until_decoded();
+    assert_eq!(open.viewer.index(), 1);
+    assert_eq!(open.viewer.queued("cat"), Some(false));
+    open.click(PREVIOUS);
+    assert_eq!(open.viewer.index(), 0);
+    assert_eq!(open.viewer.queued("cat"), Some(false));
+}
+
+#[test]
+fn what_is_typed_in_the_bar_leaves_the_picture_alone() {
+    let mut open = Open::new("viewer-queue-typed", 3);
+    open.click(NEXT);
+    open.viewer.queue("cat", false, true);
+    open.run(Vec::new());
+    let before = open.viewer.placing;
+    open.click(BAR);
+    assert!(open.typing());
+    open.key(Key::End);
+    for (pressed, text) in [(Key::Space, " "), (Key::Minus, "-"), (Key::Num1, "1")] {
+        open.run(vec![Event::Text(text.to_owned())]);
+        open.key(pressed);
+    }
+    assert_eq!(open.viewer.picked.take(), "cat -1");
+    open.viewer.queue("cat", false, true);
+    open.run(Vec::new());
+    open.click(BAR);
+    for pressed in [
+        Key::Plus,
+        Key::Equals,
+        Key::F,
+        Key::Num0,
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::ArrowUp,
+        Key::ArrowDown,
+    ] {
+        assert!(!open.key(pressed));
+        assert!(open.typing(), "{pressed:?} left the box");
+    }
+    assert_eq!(open.viewer.index(), 1);
+    assert_eq!(open.viewer.placing, before);
+    // Enter still searches.
+    assert!(open.key(Key::Enter));
+    assert_eq!(open.viewer.take_search().as_deref(), Some("cat"));
+}
+
+#[test]
+fn a_click_on_the_picture_gives_the_keys_back_to_it() {
+    let mut open = Open::new("viewer-queue-leave", 3);
+    open.viewer.queue("cat", false, true);
+    open.run(Vec::new());
+    open.click(BAR);
+    open.click(MIDDLE);
+    assert!(!open.typing());
+    open.key(Key::ArrowRight);
+    assert_eq!(open.viewer.index(), 1);
+}
+
+#[test]
+fn the_bar_takes_the_mouse_from_the_picture_beneath() {
+    let mut open = Open::new("viewer-queue-mouse", 1);
+    open.viewer.queue("cat", false, true);
+    open.viewer.zoom_to(Zoom::Scale(1.0));
+    open.run(Vec::new());
+    let before = open.viewer.placing;
+    // Its left end, outside the box.
+    let edge = pos2(BAR.x - 215.0, BAR.y);
+    open.drag(edge, vec2(100.0, 60.0));
+    open.run(vec![Event::PointerMoved(edge)]);
+    open.run(vec![Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: vec2(0.0, 1.0),
+        phase: TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    }]);
+    assert_eq!(open.viewer.placing, before);
 }

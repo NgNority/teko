@@ -18,7 +18,7 @@ use crate::icons::{Icon, IconButton};
 use crate::indexer::Listing;
 use crate::number::grouped;
 use crate::saved_menu::SavedMenu;
-use crate::search::{By, Order, Problem, Vocabulary, order_terms, with_term};
+use crate::search::{By, Order, Problem, Vocabulary, order_terms, with_term, with_terms};
 use crate::searcher::{Changes, Query, Results, Searcher};
 use crate::suggest;
 
@@ -213,11 +213,7 @@ impl SearchBar {
 
     /// Adds the tag `name` to the search, or leaves it out of the search.
     pub fn refine(&mut self, ctx: &egui::Context, name: &str, exclude: bool) {
-        let vocabulary = self.searcher.vocabulary();
-        let known = |word: &str| {
-            let mut tags = vocabulary.tags.iter();
-            tags.any(|tag| tag.name == word || tag.aliases.iter().any(|alias| alias == word))
-        };
+        let known = self.known();
         let text = with_term(&self.text, name, exclude, &known);
         // Nothing to do if it was already asked for.
         if text != self.text {
@@ -230,6 +226,25 @@ impl SearchBar {
             };
             self.replace(ctx, text);
             self.remember_later(Run::Tag { from });
+        }
+    }
+
+    /// Adds everything in `added` to the search at once, as one search among
+    /// the past ones.
+    pub fn refine_all(&mut self, ctx: &egui::Context, added: &str) {
+        let known = self.known();
+        let text = with_terms(&self.text, added, &known);
+        if text != self.text {
+            self.put(ctx, text);
+        }
+    }
+
+    /// Says whether a lowercase word is a tag or an alias.
+    fn known(&self) -> impl Fn(&str) -> bool + use<> {
+        let vocabulary = self.searcher.vocabulary();
+        move |word: &str| {
+            let mut tags = vocabulary.tags.iter();
+            tags.any(|tag| tag.name == word || tag.aliases.iter().any(|alias| alias == word))
         }
     }
 

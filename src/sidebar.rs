@@ -166,14 +166,11 @@ fn heading(ui: &mut egui::Ui, category: Category) {
 /// more, and returns the tag if it is to be edited.
 fn tag_row(ui: &mut egui::Ui, search: &mut SearchBar, tag: &Counted) -> Option<Manage> {
     let row = ui.horizontal(|ui| {
-        let add = ui.small_button("+").on_hover_text("Add to the search");
-        let exclude = ui
-            .small_button("−")
-            .on_hover_text("Leave out of the search");
-        if exclude.clicked() {
+        let clicked = tag_menu::buttons(ui, None);
+        if clicked == Some(true) {
             search.refine(ui.ctx(), &tag.name, true);
         }
-        let mut add = add.clicked();
+        let mut add = clicked == Some(false);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.weak(tag.count.to_string());
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {

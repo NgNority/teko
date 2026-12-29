@@ -101,9 +101,21 @@ impl Targets<'_> {
 pub struct Asked {
     /// A file to move to.
     pub go: Option<usize>,
-    /// A tag to add to the search, or with `true` to leave out of it.
-    pub search: Option<(String, bool)>,
+    /// A tag for the search.
+    pub search: Option<ForSearch>,
 }
+
+/// A tag to add to the search, or to leave out of it.
+#[derive(Debug, PartialEq)]
+pub struct ForSearch {
+    pub tag: String,
+    pub exclude: bool,
+    /// It was asked for by the button before the tag, not from its menu.
+    pub button: bool,
+}
+
+/// Whether a tag is queued for the search, and if so whether to leave it out.
+pub type Queued<'a> = &'a dyn Fn(&str) -> Option<bool>;
 
 /// Which files were last asked about.
 type Shown = (usize, Option<usize>, u64);
@@ -310,13 +322,14 @@ impl Panel {
     }
 
     /// Draws the panel. `vocabulary` holds the tags to suggest, and `recorded` is how many files the library has read,
-    /// or `None` while it is still busy.
+    /// or `None` while it is still busy. `queued` says which tags are queued for the search.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         targets: Targets,
         vocabulary: &Arc<Vocabulary>,
         recorded: Option<usize>,
+        queued: Queued,
         panels: &mut Panels,
     ) -> Asked {
         // What was not in the library may be now.
@@ -361,7 +374,7 @@ impl Panel {
                 .id_salt("details")
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    asked.search = self.details(ui, targets, vocabulary);
+                    asked.search = self.details(ui, targets, vocabulary, queued);
                 });
         });
         asked
@@ -448,13 +461,14 @@ impl Panel {
             });
     }
 
-    /// Returns a tag to add to the search, or to leave out of it.
+    /// Returns a tag for the search, if one was asked for.
     fn details(
         &mut self,
         ui: &mut egui::Ui,
         targets: Targets,
         vocabulary: &Arc<Vocabulary>,
-    ) -> Option<(String, bool)> {
+        queued: Queued,
+    ) -> Option<ForSearch> {
         if targets.count() == 0 {
             self.typing = false;
             self.focus = false;
@@ -473,7 +487,7 @@ impl Panel {
         ui.separator();
         section(ui, "Tags");
         self.tag_box(ui, targets, vocabulary);
-        self.tags(ui, targets, &summary)
+        self.tags(ui, targets, &summary, queued)
     }
 
     /// The four ratings, two to a row.
@@ -650,14 +664,14 @@ impl Panel {
         }
     }
 
-    /// The tags of the pictures. Returns one to add to the search, or to leave
-    /// out of it.
+    /// The tags of the pictures. Returns one for the search, if asked for.
     fn tags(
         &mut self,
         ui: &mut egui::Ui,
         targets: Targets,
         summary: &Summary,
-    ) -> Option<(String, bool)> {
+        queued: Queued,
+    ) -> Option<ForSearch> {
         if summary.tags.is_empty() {
             if summary.pictures > 0 {
                 ui.weak("No tags yet.");
@@ -675,6 +689,10 @@ impl Panel {
         }
         let mut change = None;
         let mut chosen = None;
+        let mut pressed_for = None;
+        // With several pictures, a tag can already have a "+" that adds it to
+        // all of them, and a second one would be confusing.
+        let searching = targets.count() == 1;
         let height = ui.spacing().interact_size.y;
         let room = ui.available_height().max(TAGS_HEIGHT);
         ui.spacing_mut().scroll.floating_allocated_width = SCROLL_BAR;
@@ -700,8 +718,16 @@ impl Panel {
                                     .copied()
                                     .filter(|_| targets.count() == 1),
                             };
-                            let (pressed, row) = tag_row(ui, tag.id, &tag.name, colour, of);
-                            change = pressed.or(change.take());
+                            let search = searching.then(|| queued(&tag.name));
+                            let (pressed, row) = tag_row(ui, tag.id, &tag.name, colour, of, search);
+                            change = pressed.change.or(change.take());
+                            if let Some(exclude) = pressed.search {
+                                pressed_for = Some(ForSearch {
+                                    tag: tag.name.clone(),
+                                    exclude,
+                                    button: true,
+                                });
+                            }
                             let menu = Id::unique(("panel tag menu", &tag.name));
                             if let Some(choice) = tag_menu::show(&row, menu) {
                                 chosen = Some((choice, tag.name.clone()));
@@ -713,15 +739,22 @@ impl Panel {
         if let Some(change) = change {
             self.apply(change, targets);
         }
-        let (choice, name) = chosen?;
-        match choice {
-            Choice::Add => Some((name, false)),
-            Choice::LeaveOut => Some((name, true)),
+        let Some((choice, name)) = chosen else {
+            return pressed_for;
+        };
+        let exclude = match choice {
+            Choice::Add => false,
+            Choice::LeaveOut => true,
             Choice::Edit => {
                 self.open_manager(ui.ctx(), Some(name));
-                None
+                return None;
             }
-        }
+        };
+        Some(ForSearch {
+            tag: name,
+            exclude,
+            button: false,
+        })
     }
 }
 
@@ -766,20 +799,31 @@ fn keep_button(ui: &mut egui::Ui, text: &str, label: &str) -> bool {
     .inner
 }
 
-/// One tag: what to do if one of its buttons is pressed, and its whole row.
+/// What was pressed on a tag's row.
+#[derive(Default)]
+struct Pressed {
+    change: Option<Change>,
+    /// A button for the search, and whether it is the one that leaves out.
+    search: Option<bool>,
+}
+
+/// One tag: what was pressed on it, and its whole row. With `search` it has the
+/// buttons for the search, one shown as pressed if the tag is queued.
 fn tag_row(
     ui: &mut egui::Ui,
     tag: TagId,
     name: &str,
     colour: Color32,
     of: Of,
-) -> (Option<Change>, egui::Response) {
+    search: Option<Option<bool>>,
+) -> (Pressed, egui::Response) {
     let Of {
         count,
         pictures,
         sure,
     } = of;
     let mut change = None;
+    let mut for_search = None;
     let height = ui.spacing().interact_size.y;
     let size = vec2(ui.available_width(), height);
     let row = ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
@@ -814,11 +858,19 @@ fn tag_row(
             change = Some(Change::Keep(tag));
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            if let Some(on) = search {
+                for_search = tag_menu::buttons(ui, on);
+                ui.add_space(2.0);
+            }
             // A name that is cut off is shown whole on pointing at it.
             ui.add(egui::Label::new(RichText::new(name).color(colour)).truncate());
         });
     });
-    (change, row.response)
+    let pressed = Pressed {
+        change,
+        search: for_search,
+    };
+    (pressed, row.response)
 }
 
 /// What was just done. A long one is cut short, and shown whole on pointing at

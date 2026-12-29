@@ -29,7 +29,7 @@ mod tests;
 
 pub use filter::{KEYS, values};
 pub use index::{Counted, Index, Vocabulary, Word, most_common};
-pub use query::{Problem, order_terms, with_term};
+pub use query::{Problem, order_terms, with_term, with_terms};
 pub use sort::{By, ORDERS, Order};
 
 use jiff::tz::TimeZone;

@@ -285,6 +285,30 @@ fn a_mistake_keeps_what_was_shown() {
 }
 
 #[test]
+fn several_tags_added_at_once_are_one_past_search() {
+    let mut window = Window::new("bar-several");
+    let ctx = window.ctx.clone();
+    // With nothing searched for.
+    window.bar.refine_all(&ctx, "cat_ears -cat");
+    assert_eq!(window.bar.text, "cat_ears -cat");
+    window.shows(&["b.png"]);
+    assert_eq!(window.bar.past().collect::<Vec<_>>(), ["cat_ears -cat"]);
+
+    // With one of them there already.
+    window.bar.refine_all(&ctx, "cat_ears dog");
+    assert_eq!(window.bar.text, "cat_ears -cat dog");
+    window.until(|window| window.bar.past().count() == 2);
+    // Nothing new, so nothing happens.
+    let number = window.bar.number;
+    window.bar.refine_all(&ctx, "dog -cat");
+    assert_eq!(window.bar.number, number);
+    // One step of the arrows each.
+    window.run(vec![Event::Text("/".to_owned())]);
+    window.key(Key::ArrowUp);
+    assert_eq!(window.bar.text, "cat_ears -cat");
+}
+
+#[test]
 fn the_order_is_written_into_the_search() {
     assert_eq!(with_order("", Some("name")), "order:name");
     assert_eq!(

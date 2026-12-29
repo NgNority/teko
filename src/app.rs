@@ -37,7 +37,7 @@ use crate::stats::{Clock, Timing};
 use crate::tag_files::TagFiles;
 use crate::tagger_setup::TaggerSetup;
 use crate::taggers::Store;
-use crate::tagging::{Panel, Targets};
+use crate::tagging::{ForSearch, Panel, Targets};
 use crate::thumbnails::{Picture, Thumbnails};
 use crate::viewer::{self, Viewer};
 
@@ -683,11 +683,29 @@ impl BooruManager {
             .as_ref()
             .map(SearchBar::vocabulary)
             .unwrap_or_default();
-        let asked = panel.show(ui, targets, &vocabulary, recorded, &mut self.panels);
-        if let Some((tag, exclude)) = asked.search
-            && let Some(search) = &mut self.search
-        {
-            search.refine(ui.ctx(), &tag, exclude);
+        let viewer = self.viewer.as_ref();
+        let queued = |tag: &str| viewer.and_then(|viewer| viewer.queued(tag));
+        let asked = panel.show(
+            ui,
+            targets,
+            &vocabulary,
+            recorded,
+            &queued,
+            &mut self.panels,
+        );
+        if let Some(for_search) = asked.search {
+            let ForSearch {
+                tag,
+                exclude,
+                button,
+            } = for_search;
+            // With a picture open, it waits for Enter.
+            if let Some(viewer) = &mut self.viewer {
+                viewer.queue(&tag, exclude, button);
+                ui.ctx().request_repaint();
+            } else if let Some(search) = &mut self.search {
+                search.refine(ui.ctx(), &tag, exclude);
+            }
         }
         let Some(index) = asked.go else {
             return;
@@ -825,11 +843,17 @@ impl BooruManager {
     }
 
     /// Goes back to the grid. If the arrows moved to another file, that one
-    /// is selected and scrolled to.
+    /// is selected and scrolled to. Tags that Enter took from the queue are
+    /// added to the search, and any others are dropped.
     fn close_viewer(&mut self, ctx: &egui::Context) {
-        let Some(viewer) = self.viewer.take() else {
+        let Some(mut viewer) = self.viewer.take() else {
             return;
         };
+        if let Some(added) = viewer.take_search()
+            && let Some(search) = &mut self.search
+        {
+            search.refine_all(ctx, &added);
+        }
         let reveal = viewer.moved().then_some(viewer.index());
         if let Some(index) = reveal {
             self.selection.only(index);

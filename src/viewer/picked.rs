@@ -1,0 +1,158 @@
+//! Tags picked from those of the picture on screen, waiting in a small search
+//! bar over its top until Enter adds them to the search.
+
+use eframe::egui::{
+    self, Align2, Color32, Id, Margin, Rect, Role, Sense, Shadow, Stroke, StrokeKind, TextEdit,
+    Vec2, WidgetInfo, pos2, vec2,
+};
+
+use crate::icons::Icon;
+
+/// The most the bar is wide, and how far it keeps from the sides.
+const WIDTH: f32 = 440.0;
+const SIDES: f32 = 12.0;
+const HEIGHT: f32 = 38.0;
+/// How far below the top of the picture it is.
+const TOP: f32 = 12.0;
+/// Between its sides and what is in it, and between those.
+const PADDING: f32 = 12.0;
+const GAP: f32 = 8.0;
+const SEARCH_ICON: f32 = 14.0;
+const ENTER_ICON: f32 = 15.0;
+/// Its colours are its own, as it lies over a picture like the arrows do.
+const FILL: Color32 = Color32::from_gray(0x26);
+const EDGE: Color32 = Color32::from_gray(0x4a);
+const FAINT: Color32 = Color32::from_gray(0xa0);
+
+/// What is queued, written as a search.
+#[derive(Default)]
+pub struct Picked {
+    text: String,
+}
+
+impl Picked {
+    /// The box it is typed in, which may hold the keys.
+    pub fn field() -> Id {
+        Id::unique("picked tags")
+    }
+
+    /// Nothing is queued, so there is no bar.
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// Empties it, and returns what it had.
+    pub fn take(&mut self) -> String {
+        std::mem::take(&mut self.text)
+    }
+
+    /// Whether the tag `name` is queued, and if so whether to leave it out.
+    pub fn holds(&self, name: &str) -> Option<bool> {
+        let name = name.to_lowercase();
+        self.text.split_whitespace().rev().find_map(|word| {
+            let word = word.to_lowercase();
+            if word == name {
+                Some(false)
+            } else {
+                (word.strip_prefix('-') == Some(&*name)).then_some(true)
+            }
+        })
+    }
+
+    /// Queues the tag `name`, to add or to leave out, in place of the other way
+    /// round.
+    pub fn add(&mut self, name: &str, exclude: bool) {
+        if self.holds(name) != Some(exclude) {
+            self.remove(name);
+            if !self.text.is_empty() && !self.text.ends_with(char::is_whitespace) {
+                self.text.push(' ');
+            }
+            if exclude {
+                self.text.push('-');
+            }
+            self.text.push_str(name);
+        }
+    }
+
+    /// The same, but takes it out if it is queued that way, as pressing its
+    /// button again does.
+    pub fn press(&mut self, name: &str, exclude: bool) {
+        if self.holds(name) == Some(exclude) {
+            self.remove(name);
+        } else {
+            self.add(name, exclude);
+        }
+    }
+
+    /// Takes the tag `name` out, however it is queued.
+    fn remove(&mut self, name: &str) {
+        let name = name.to_lowercase();
+        let is_it = |word: &str| {
+            let word = word.to_lowercase();
+            word == name || word.strip_prefix('-') == Some(&*name)
+        };
+        if self.text.split_whitespace().any(is_it) {
+            let kept: Vec<&str> = self
+                .text
+                .split_whitespace()
+                .filter(|word| !is_it(word))
+                .collect();
+            self.text = kept.join(" ");
+        }
+    }
+
+    /// Draws the bar over the top of `area`, if something is queued.
+    pub fn show(&mut self, ui: &mut egui::Ui, area: Rect) {
+        if self.text.is_empty() {
+            return;
+        }
+        let width = WIDTH.min(area.width() - 2.0 * SIDES).max(0.0);
+        let left = area.center().x - width / 2.0;
+        let rect = Rect::from_min_size(pos2(left, area.top() + TOP).round(), vec2(width, HEIGHT));
+        // Or a drag or the wheel on it would move the picture beneath.
+        let bar = ui.interact(rect, Self::field().with("bar"), Sense::click_and_drag());
+        if bar.clicked() {
+            ui.memory_mut(|memory| memory.request_focus(Self::field()));
+        }
+
+        let painter = ui.painter();
+        let shadow = Shadow {
+            offset: [0, 8],
+            blur: 28,
+            spread: 0,
+            color: Color32::from_black_alpha(153),
+        };
+        painter.add(shadow.as_shape(rect, 8.0));
+        painter.rect(rect, 8.0, FILL, Stroke::new(1.0, EDGE), StrokeKind::Inside);
+
+        let icon = |left: f32, size: f32| {
+            Rect::from_center_size(pos2(left + size / 2.0, rect.center().y), Vec2::splat(size))
+        };
+        let search = icon(rect.left() + PADDING, SEARCH_ICON);
+        Icon::Search.paint(painter, search, SEARCH_ICON, FAINT);
+        let enter = icon(rect.right() - PADDING - ENTER_ICON, ENTER_ICON);
+        Icon::Enter.paint(painter, enter, ENTER_ICON, FAINT);
+        // A hint, not a button.
+        let hint = "Press Enter to search";
+        let hover = ui.interact(enter, Self::field().with("enter"), Sense::hover());
+        hover.widget_info(|| WidgetInfo::labeled(Role::Image, true, hint));
+        hover.on_hover_text(hint);
+
+        let field = Rect::from_x_y_ranges(
+            search.right() + GAP..=enter.left() - GAP,
+            rect.center().y - 14.0..=rect.center().y + 14.0,
+        );
+        ui.scope(|ui| {
+            *ui.visuals_mut() = egui::Visuals::dark();
+            let edit = TextEdit::singleline(&mut self.text)
+                .id(Self::field())
+                .frame(egui::Frame::NONE)
+                .margin(Margin::ZERO)
+                .min_size(field.size())
+                .align(Align2::LEFT_CENTER)
+                .text_color(Color32::WHITE)
+                .desired_width(field.width());
+            ui.put(field, edit);
+        });
+    }
+}

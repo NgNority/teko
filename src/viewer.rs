@@ -17,6 +17,10 @@ use crate::number::grouped;
 use crate::thumbnails::Shown;
 use crate::tiles::Tiles;
 
+mod picked;
+
+use picked::Picked;
+
 /// The most a picture can be enlarged.
 const LARGEST_SCALE: f32 = 16.0;
 /// How much one notch of a mouse wheel, or one press of + or -, zooms.
@@ -179,6 +183,10 @@ pub struct Viewer {
     playing: Option<Playing>,
     /// The size of the space in pixels, when last drawn.
     space: Vec2,
+    /// The tags queued for the search, which stay from one file to the next.
+    picked: Picked,
+    /// What Enter took from the queue, for the search.
+    search: Option<String>,
     /// How long the last frame asked to sleep until the next GIF frame.
     pub sleep: Option<Duration>,
 }
@@ -195,6 +203,8 @@ impl Viewer {
             tiles: Tiles::default(),
             playing: None,
             space: ctx.content_rect().size() * ctx.pixels_per_point(),
+            picked: Picked::default(),
+            search: None,
             sleep: None,
         }
     }
@@ -202,6 +212,27 @@ impl Viewer {
     /// The file on screen.
     pub fn index(&self) -> usize {
         self.index
+    }
+
+    /// Whether the tag `name` is queued for the search, and if so whether to
+    /// leave it out.
+    pub fn queued(&self, name: &str) -> Option<bool> {
+        self.picked.holds(name)
+    }
+
+    /// Queues the tag `name` for the search, to add or to leave out. With
+    /// `button`, one already queued that way is taken out instead.
+    pub fn queue(&mut self, name: &str, exclude: bool, button: bool) {
+        if button {
+            self.picked.press(name, exclude);
+        } else {
+            self.picked.add(name, exclude);
+        }
+    }
+
+    /// What Enter asked to be added to the search, once.
+    pub fn take_search(&mut self) -> Option<String> {
+        self.search.take()
     }
 
     /// Whether the arrows have left the file it was opened on.
@@ -279,14 +310,20 @@ impl Viewer {
         }
     }
 
-    /// Acts on the keys. Call before drawing. Returns whether to close.
+    /// Acts on the keys. Call before drawing, and not while a tag is being
+    /// typed elsewhere. Returns whether to close.
     ///
     /// The keys it uses are taken out of the input, or the grid would act on
     /// the same Esc in the frame that closes this.
     pub fn keys(&mut self, ctx: &egui::Context) -> bool {
-        // There is nothing to type in, so no control keeps the keys.
+        // Only the queue's box can be typed in, so no other control keeps the
+        // keys.
+        let field = Picked::field();
+        let typing = !self.picked.is_empty() && ctx.memory(|memory| memory.has_focus(field));
         ctx.memory_mut(|memory| {
-            if let Some(focused) = memory.focused() {
+            if let Some(focused) = memory.focused()
+                && !(typing && focused == field)
+            {
                 memory.surrender_focus(focused);
             }
         });
@@ -302,8 +339,12 @@ impl Viewer {
                 else {
                     return true;
                 };
-                // Those with Cmd or Ctrl are egui's, to size the controls.
-                let ours = !modifiers.command && !modifiers.ctrl && KEYS.contains(&key);
+                // Those with Cmd or Ctrl are egui's, to size the controls. In
+                // the box, only Enter and Esc are not for what is typed.
+                let ours = !modifiers.command
+                    && !modifiers.ctrl
+                    && KEYS.contains(&key)
+                    && (!typing || matches!(key, Key::Enter | Key::Escape));
                 if ours {
                     used.push(key);
                 }
@@ -313,6 +354,19 @@ impl Viewer {
         let mut close = false;
         for key in used {
             match key {
+                // With tags queued, Enter and Esc are for them.
+                Key::Escape if !self.picked.is_empty() => {
+                    self.picked.take();
+                    ctx.memory_mut(|memory| memory.surrender_focus(field));
+                }
+                Key::Enter if !self.picked.is_empty() => {
+                    let queued = self.picked.take();
+                    if !queued.trim().is_empty() {
+                        self.search = Some(queued);
+                        close = true;
+                        break;
+                    }
+                }
                 Key::Escape => close = true,
                 Key::ArrowLeft | Key::ArrowUp => self.previous(),
                 Key::ArrowRight | Key::ArrowDown => self.next(),
@@ -497,6 +551,12 @@ impl Viewer {
         self.picture(ui, area, placeholder);
         for arrow in arrows.iter().flatten() {
             arrow.paint(ui);
+        }
+        let queued = !self.picked.is_empty();
+        self.picked.show(ui, area);
+        // Typing may have emptied it, which it shows in the next frame.
+        if queued && self.picked.is_empty() {
+            ctx.request_repaint();
         }
         if let Some([previous, next]) = arrows {
             // Once drawn, as `placeholder` is of the file they leave.

@@ -40,6 +40,8 @@ pub enum Icon {
     Download,
     /// Something that is there already.
     Check,
+    /// The key that sends off what is in a box.
+    Enter,
 }
 
 impl Icon {
@@ -130,8 +132,24 @@ impl Icon {
                 line(&[(3.0, 13.3), (13.0, 13.3)]);
             }
             Self::Check => line(&[(3.5, 8.5), (6.5, 11.5), (12.5, 4.5)]),
+            Self::Enter => {
+                // Down the right side, round the corner and back to the left.
+                let mut tail = vec![at(13.0, 3.5)];
+                tail.extend(quarter_circle(11.0, 7.5, 2.0).map(|(x, y)| at(x, y)));
+                tail.push(at(3.0, 9.5));
+                painter.add(Shape::line(tail, stroke));
+                line(&[(6.0, 6.5), (3.0, 9.5), (6.0, 12.5)]);
+            }
         }
     }
+}
+
+/// The bottom right quarter of a circle, from its right to its bottom.
+fn quarter_circle(x: f32, y: f32, radius: f32) -> impl Iterator<Item = (f32, f32)> {
+    (0..=QUARTER).map(move |step| {
+        let angle = step as f32 / QUARTER as f32 * FRAC_PI_2;
+        (x + radius * angle.cos(), y + radius * angle.sin())
+    })
 }
 
 /// The right half of a circle, from its top to its bottom.
@@ -211,6 +229,7 @@ mod tests {
             Icon::Next,
             Icon::Download,
             Icon::Check,
+            Icon::Enter,
         ] {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 icon.paint(ui.painter(), square, 32.0, Color32::WHITE);

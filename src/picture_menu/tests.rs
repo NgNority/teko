@@ -81,8 +81,14 @@ impl App {
             let shown = self.details || self.menu.is_open();
             self.panel.keys(ui.ctx(), targets, shown);
             if self.details {
-                self.panel
-                    .show(ui, targets, &vocabulary, None, &mut Panels::default());
+                self.panel.show(
+                    ui,
+                    targets,
+                    &vocabulary,
+                    None,
+                    &|_| None,
+                    &mut Panels::default(),
+                );
             } else {
                 self.panel.hidden();
             }

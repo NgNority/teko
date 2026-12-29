@@ -1,6 +1,7 @@
-//! What a right click on a tag offers, in the sidebar and in the tags panel.
+//! What a tag can be asked to do, in the sidebar and in the tags panel: the
+//! buttons before its name, and what a right click on it offers.
 
-use eframe::egui::{Button, Id, Popup, Response, SetOpenCommand};
+use eframe::egui::{Button, Id, Popup, Response, SetOpenCommand, Ui};
 
 /// The least width of the menu.
 const WIDTH: f32 = 190.0;
@@ -10,6 +11,23 @@ pub enum Choice {
     Add,
     LeaveOut,
     Edit,
+}
+
+/// The buttons before a tag: to add it to the search, and to leave it out.
+/// `on` is the one to show as pressed already: `false` the first, `true` the
+/// second. Returns which was clicked, in the same way.
+pub fn buttons(ui: &mut Ui, on: Option<bool>) -> Option<bool> {
+    let mut clicked = None;
+    for (exclude, text, hover) in [
+        (false, "+", "Add to the search"),
+        (true, "−", "Leave out of the search"),
+    ] {
+        let button = Button::new(text).small().selected(on == Some(exclude));
+        if ui.add(button).on_hover_text(hover).clicked() {
+            clicked = Some(exclude);
+        }
+    }
+    clicked
 }
 
 /// Opens the menu at a right click anywhere on `row`, which shows one tag, and

@@ -168,6 +168,23 @@ and a double click switches between fitted and actual size. Drag, or scroll
 with two fingers on a trackpad, to move around. GIFs play at full size and at
 their own speed.
 
+To search for tags of the picture, press the `+` or `−` before them in the panel
+at the right, or pick "Add to the search" or "Leave out of the search" from a
+tag's right-click menu. They are not searched for at once, but queue in a small
+search bar over the top of the picture, where you can also edit them. The button
+of a queued tag is blue: press it again to take the tag out, or the other one to
+switch it. The queue stays while you go from picture to picture.
+
+- Enter adds the queue to what is already searched for and shows the results in
+  the grid, as one search among the recent ones. A tag that is already in the
+  search is not added twice, and one that is there the other way round is
+  switched.
+- Esc empties the queue and stays on the picture. Another Esc goes back to the
+  grid.
+- "Back" drops the queue.
+
+While you type in the bar, the keys above are for what you type.
+
 ### Tagging
 
 The panel at the right shows the tags, rating, stars and favorite of the selected
@@ -189,6 +206,11 @@ with the up and down arrows and press Enter. A tag that pictures already have
 keeps its category. Each tag in the list has a
 button at its right end to remove it. A tag that only some of the pictures have
 shows how many, with a button to add it to the rest.
+
+With one picture selected, each tag also has `+` and `−` before its name, to add
+it to the search or to leave it out, as in the sidebar. With a picture shown
+large they [queue the tag](#looking-at-one-picture) instead. With several
+pictures selected they are not there.
 
 With one picture, a tag that a tagger gave shows in grey how sure it was, such
 as "88%", and a rating that a tagger gave says "by tagger". Click that to keep

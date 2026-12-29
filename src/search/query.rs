@@ -240,14 +240,7 @@ pub fn order_terms(text: &str) -> Vec<Range<usize>> {
 /// `text` with the tag `name` also asked for, or left out if `exclude`. A term
 /// asking for the opposite is taken out. `order:` stays at the end.
 pub fn with_term(text: &str, name: &str, exclude: bool, known: &dyn Fn(&str) -> bool) -> String {
-    let mut body = text.to_owned();
-    let mut orders = Vec::new();
-    for term in order_terms(text).into_iter().rev() {
-        orders.push(&text[term.clone()]);
-        let start = body[..term.start].trim_end().len();
-        body.replace_range(start..term.end, "");
-    }
-    let mut body = body.trim().to_owned();
+    let (mut body, orders) = without_orders(text);
 
     // What is asked of every picture: the terms outside all parentheses, unless
     // an `or` out there makes them choices.
@@ -255,12 +248,13 @@ pub fn with_term(text: &str, name: &str, exclude: bool, known: &dyn Fn(&str) -> 
     let mut choices = false;
     let mut same = false;
     let mut opposite = Vec::new();
+    let wanted = name.to_lowercase();
     for placed in split(&body, known, &mut Vec::new()) {
         match placed.token {
             Token::Open(_) => depth += 1,
             Token::Close => depth -= 1,
             Token::Or if depth == 0 => choices = true,
-            Token::Term(sign, word) if depth == 0 && word.to_lowercase() == name => match sign {
+            Token::Term(sign, word) if depth == 0 && word.to_lowercase() == wanted => match sign {
                 Sign::Plain if !exclude => same = true,
                 Sign::Not if exclude => same = true,
                 Sign::Plain | Sign::Not => opposite.push(placed.span),
@@ -288,7 +282,83 @@ pub fn with_term(text: &str, name: &str, exclude: bool, known: &dyn Fn(&str) -> 
         }
         body.push_str(name);
     }
-    for order in orders.into_iter().rev() {
+    with_orders(body, &orders)
+}
+
+/// `text` with everything in `added`, itself a search, asked for too. Its tags
+/// go in one by one, as with [`with_term`]. With `or`, `~` or parentheses in
+/// it, it goes in whole, to mean what it did alone. An `order:` in it takes the
+/// place of the one in `text`.
+pub fn with_terms(text: &str, added: &str, known: &dyn Fn(&str) -> bool) -> String {
+    let (added, order) = without_orders(added);
+    let (mut body, mut orders) = without_orders(text);
+    if !order.is_empty() {
+        orders = order;
+    }
+
+    let tokens = split(&added, known, &mut Vec::new());
+    let plain = tokens
+        .iter()
+        .all(|placed| matches!(placed.token, Token::Term(Sign::Plain | Sign::Not, _)));
+    if plain {
+        for placed in tokens {
+            if let Token::Term(sign, word) = placed.token {
+                body = with_term(&body, word, sign == Sign::Not, known);
+            }
+        }
+    } else if body.is_empty() {
+        body = added;
+    } else {
+        // `or` out here would split what is there from what is added, and `~`
+        // would join the two.
+        let loose = outside_groups(&tokens, |token| {
+            matches!(token, Token::Or | Token::Term(Sign::Either, _))
+        });
+        let choices = split(&body, known, &mut Vec::new());
+        if outside_groups(&choices, |token| matches!(token, Token::Or)) {
+            body = format!("({body})");
+        }
+        body = if loose {
+            format!("{body} ({added})")
+        } else {
+            format!("{body} {added}")
+        };
+    }
+    with_orders(body, &orders)
+}
+
+/// Whether `test` holds for any token outside all parentheses.
+fn outside_groups(tokens: &[Placed], test: impl Fn(&Token) -> bool) -> bool {
+    let mut depth = 0usize;
+    tokens.iter().any(|placed| match placed.token {
+        Token::Open(_) => {
+            depth += 1;
+            false
+        }
+        Token::Close => {
+            depth -= 1;
+            false
+        }
+        ref token => depth == 0 && test(token),
+    })
+}
+
+/// The search without its `order:` terms, and those, in the order typed.
+fn without_orders(text: &str) -> (String, Vec<&str>) {
+    let mut body = text.to_owned();
+    let mut orders = Vec::new();
+    for term in order_terms(text).into_iter().rev() {
+        orders.push(&text[term.clone()]);
+        let start = body[..term.start].trim_end().len();
+        body.replace_range(start..term.end, "");
+    }
+    orders.reverse();
+    (body.trim().to_owned(), orders)
+}
+
+/// `body` with the `order:` terms at its end again.
+fn with_orders(mut body: String, orders: &[&str]) -> String {
+    for order in orders {
         body.push(' ');
         body.push_str(order);
     }

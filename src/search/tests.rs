@@ -1283,6 +1283,72 @@ fn a_tag_is_added_to_a_search_or_left_out() {
 }
 
 #[test]
+fn several_tags_are_added_to_a_search_at_once() {
+    let known = |word: &str| ["saber_(fate)", ":)", "a", "b", "c", "d"].contains(&word);
+    let all = |text, added| with_terms(text, added, &known);
+    assert_eq!(all("", "a -b"), "a -b");
+    assert_eq!(all("a b", ""), "a b");
+    // Not twice, and the other way round is switched.
+    assert_eq!(all("a -b order:name", "A b c"), "a b c order:name");
+    assert_eq!(all("a", "a a"), "a");
+    assert_eq!(all("", "a -a"), "-a");
+    // Choices stay choices, on either side.
+    assert_eq!(all("a or b", "c d"), "(a or b) c d");
+    assert_eq!(all("a or b", "c or d"), "(a or b) (c or d)");
+    assert_eq!(all("a", "c or d"), "a (c or d)");
+    assert_eq!(all("", "c or d"), "c or d");
+    assert_eq!(all("~a ~b", "~c ~d"), "~a ~b (~c ~d)");
+    assert_eq!(all("a or b", "(c or d)"), "(a or b) (c or d)");
+    assert_eq!(all("saber_(fate) or a", ":)"), "(saber_(fate) or a) :)");
+    // A new order takes the place of the old one.
+    assert_eq!(all("a order:name", "b order:date"), "a b order:date");
+    assert_eq!(all("a", "order:date"), "a order:date");
+    assert_eq!(all("order:name", "a or b"), "a or b order:name");
+}
+
+#[test]
+fn what_is_added_narrows_a_search_and_does_not_change_it() {
+    let make = |path, tags| Make {
+        path,
+        tags,
+        ..Make::default()
+    };
+    let fixture = Fixture::new(
+        "narrowing",
+        &[
+            make("1.jpg", "a"),
+            make("2.jpg", "b"),
+            make("3.jpg", "a c"),
+            make("4.jpg", "b d"),
+            make("5.jpg", "c d"),
+            make("6.jpg", "a b c d"),
+            make("7.jpg", ""),
+        ],
+    );
+    let index = Index::build(&fixture.library).unwrap();
+    let known = |word: &str| ["a", "b", "c", "d"].contains(&word);
+    let searches = ["a or b", "~a ~b", "-a", "(a or b) -c", "a b or d"];
+    let added = ["c", "-d", "c or d", "~c ~d", "a -b", "b or -a"];
+    for search in searches {
+        for more in added {
+            let mut both = fixture.run(&index, search);
+            let narrow = fixture.run(&index, more);
+            both.retain(|file| narrow.contains(file));
+            let text = with_terms(search, more, &known);
+            // A tag added the other way round replaces the one there.
+            let switched = [("-a", "a -b"), ("(a or b) -c", "c")];
+            if !switched.contains(&(search, more)) {
+                assert_eq!(
+                    fixture.run(&index, &text),
+                    both,
+                    "{search:?} and {more:?} gave {text:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn the_index_is_the_same_however_many_threads_read_it() {
     let make = |path, tags| Make {
         path,

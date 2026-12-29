@@ -24,9 +24,14 @@ struct App {
     time: f64,
     /// The words the last frame drew, and where.
     words: Vec<(String, Rect)>,
+    /// The boxes it filled, and with what.
+    filled: Vec<(Rect, egui::Color32)>,
     vocabulary: Arc<Vocabulary>,
     /// What was last asked to be searched for.
-    search: Option<(String, bool)>,
+    search: Option<ForSearch>,
+    /// The file shown large, if one is, and the tag queued for the search.
+    viewing: Option<usize>,
+    queued: Option<(&'static str, bool)>,
     /// Kept until the test ends.
     _dir: TempDir,
 }
@@ -48,8 +53,11 @@ impl App {
             selection: Selection::default(),
             time: 0.0,
             words: Vec::new(),
+            filled: Vec::new(),
             vocabulary: Arc::default(),
             search: None,
+            viewing: None,
+            queued: None,
             _dir: dir,
         }
     }
@@ -66,8 +74,13 @@ impl App {
         let vocabulary = Arc::clone(&self.vocabulary);
         let targets = Targets {
             files: &self.files,
-            viewing: None,
+            viewing: self.viewing,
             selection: &self.selection,
+        };
+        let queued = self.queued;
+        let queued = move |name: &str| {
+            let (tag, exclude) = queued?;
+            (tag == name).then_some(exclude)
         };
         let mut output = self.ctx.run_ui(input, |ui| {
             self.panel.written();
@@ -77,11 +90,19 @@ impl App {
             }
             let asked = self
                 .panel
-                .show(ui, targets, &vocabulary, None, &mut self.panels);
+                .show(ui, targets, &vocabulary, None, &queued, &mut self.panels);
             self.search = asked.search.or(self.search.take());
         });
         // There is no GPU to give the font texture to.
         output.textures_delta.clear();
+        self.filled = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Rect(shape) => Some((shape.rect, shape.fill)),
+                _ => None,
+            })
+            .collect();
         self.words = output
             .shapes
             .iter()
@@ -117,6 +138,16 @@ impl App {
     fn places(&self, word: &str) -> Vec<Rect> {
         let found = self.words.iter().filter(|(text, _)| text == word);
         found.map(|&(_, rect)| rect).collect()
+    }
+
+    /// Whether something is filled with the colour of a pressed button behind
+    /// `at`.
+    fn lit(&mut self, at: Pos2) -> bool {
+        let blue = self.ctx.global_style().visuals.selection.bg_fill;
+        self.run(Vec::new());
+        self.filled
+            .iter()
+            .any(|&(rect, fill)| fill == blue && rect.contains(at))
     }
 
     fn find(&self, word: &str) -> Rect {
@@ -310,6 +341,30 @@ fn everything_fits_at_the_narrowest_width() {
     assert!(app.find("Questionable").right() < middle);
 }
 
+#[test]
+fn a_tag_with_its_buttons_and_percentage_fits_at_the_narrowest_width() {
+    let mut app = App::new("panel-narrow-one", 1);
+    let file = app._dir.path().join("library.db");
+    let mut library = Library::open(&file).unwrap();
+    let pictures: Vec<_> = library.pictures().unwrap().iter().map(|p| p.id).collect();
+    let long = "a_tag_with_a_name_too_long_for_the_narrowest_panel";
+    tagged_by(&mut library, "wd", &pictures, &[(long, 1.0)], &[]);
+    app.selection.only(0);
+    app.until("showed the tag", |app| app.shows("100%"));
+    let edge = SCREEN.x - Side::Tags.starting();
+    app.drag(pos2(edge, 400.0), pos2(SCREEN.x - 20.0, 400.0));
+
+    let narrow = SCREEN.x - Side::Tags.narrowest();
+    let (add, leave_out) = (app.find("+"), app.find("−"));
+    let (name, sure) = (app.find(long), app.find("100%"));
+    assert!(narrow <= add.left() && add.right() < leave_out.left());
+    assert!(leave_out.right() < name.left() && name.right() < sure.left());
+    // Cut short, but not to nothing.
+    assert!(name.width() > 40.0, "{name}");
+    // The cross that removes the tag is after it.
+    assert!(sure.right() < SCREEN.x - f32::from(MARGIN) - SCROLL_BAR - 22.0);
+}
+
 /// Where the cross of the window for managing tags is.
 const CROSS: Pos2 = pos2(
     (SCREEN.x + 760.0) / 2.0 - 24.0,
@@ -325,20 +380,66 @@ fn with_a_tag(label: &str) -> App {
     app
 }
 
+/// What the panel asks for when `hat` is wanted in the search.
+fn hat(exclude: bool, button: bool) -> ForSearch {
+    ForSearch {
+        tag: "hat".to_owned(),
+        exclude,
+        button,
+    }
+}
+
+#[test]
+fn a_tag_has_buttons_for_the_search_unless_several_pictures_are_selected() {
+    let mut app = with_a_tag("panel-buttons");
+    let (add, leave_out) = (app.find("+"), app.find("−"));
+    let name = app.find("hat");
+    assert!(add.right() < leave_out.left() && leave_out.right() < name.left());
+    app.click(add.center());
+    assert_eq!(app.search.take(), Some(hat(false, true)));
+    app.click(leave_out.center());
+    assert_eq!(app.search.take(), Some(hat(true, true)));
+
+    // With the picture shown large, the button of a queued tag is blue.
+    app.viewing = Some(0);
+    app.run(Vec::new());
+    app.run(vec![Event::PointerMoved(pos2(100.0, 100.0))]);
+    assert!(!app.lit(add.center()) && !app.lit(leave_out.center()));
+    app.queued = Some(("hat", false));
+    assert!(app.lit(add.center()) && !app.lit(leave_out.center()));
+    app.queued = Some(("hat", true));
+    assert!(!app.lit(add.center()) && app.lit(leave_out.center()));
+}
+
+#[test]
+fn several_selected_pictures_get_no_buttons_for_the_search() {
+    let mut app = App::new("panel-no-buttons", 2);
+    app.selection.only(0);
+    app.selection.toggle(1);
+    app.until("showed both", |app| app.shows("2 pictures"));
+    let box_ = app.find("Add tags (T)").center();
+    app.click(box_);
+    app.run(vec![Event::Text("hat".to_owned())]);
+    app.run(vec![key(Key::Enter)]);
+    app.click(pos2(100.0, 100.0));
+    app.until("added the tag", |app| app.shows("hat"));
+    assert!(!app.shows("+") && !app.shows("−"));
+}
+
 #[test]
 fn a_right_click_on_a_tag_of_the_panel_offers_the_search_and_editing_it() {
     let mut app = with_a_tag("panel-menu");
     let row = app.find("hat").center();
     app.right_click(row);
     app.click(app.find("Add to the search").center());
-    assert_eq!(app.search.take(), Some(("hat".to_owned(), false)));
+    assert_eq!(app.search.take(), Some(hat(false, false)));
     // Gone from the next frame on.
     app.run(Vec::new());
     assert!(!app.shows("Add to the search"));
 
     app.right_click(row);
     app.click(app.find("Leave out of the search").center());
-    assert_eq!(app.search.take(), Some(("hat".to_owned(), true)));
+    assert_eq!(app.search.take(), Some(hat(true, false)));
 
     app.right_click(row);
     app.click(app.find("Edit this tag…").center());
