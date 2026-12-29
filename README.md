@@ -14,6 +14,10 @@ cargo run --release -- [<folder>...]
 Shows the JPEG, PNG, WebP and GIF files in your library as a grid, folder by
 folder, sorted by name. Folders given on the command line are added to it.
 
+On a Mac, `assets/macos/package.sh /Applications` builds `booru-manager.app` and
+puts it there, to open like any other app. Run it again after changing the code.
+It is signed for the Mac that builds it, so it is not one to hand out.
+
 On Linux, `assets/icon/linux/install.sh` adds the built app and its icon to your
 desktop's menu. Under Wayland the window has no icon without that.
 

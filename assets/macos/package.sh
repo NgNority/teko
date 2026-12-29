@@ -1,0 +1,100 @@
+#!/bin/sh
+# Builds booru-manager.app, which a Mac opens from Finder, Spotlight or the
+# Dock. It is signed for the computer that builds it and not notarized, so
+# another Mac refuses to open a downloaded copy.
+#
+# Usage: assets/macos/package.sh [<folder>]
+# The app is put into <folder>, such as /Applications, replacing an older one
+# there. Without a folder it goes into Cargo's release folder.
+set -eu
+if [ "$(uname -s)" != Darwin ]; then
+    echo "This makes a Mac app, so it needs a Mac." >&2
+    exit 1
+fi
+root=$(cd "$(dirname "$0")/../.." && pwd)
+destination=${1:+$(cd "$1" && pwd)}
+cd "$root"
+
+cargo build --release --locked
+built=$(cargo metadata --format-version 1 --no-deps |
+    sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')/release
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+# The oldest macOS that the program and every library beside it were built for.
+# One library can need a newer one than the program does.
+oldest=$(for file in "$built/booru-manager" "$built"/*.dylib; do
+    if [ -e "$file" ]; then
+        otool -l "$file" |
+            awk '$1 == "cmd" { build = $2 == "LC_BUILD_VERSION" } build && $1 == "minos" { print $2; exit }'
+    fi
+done | sort -t . -k 1,1n -k 2,2n | tail -n 1)
+
+# Put together somewhere else, so that a failure leaves an older app as it was.
+assembly=$(mktemp -d)
+trap 'rm -rf "$assembly"' EXIT
+app=$assembly/booru-manager.app
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$built/booru-manager" "$app/Contents/MacOS/"
+# What runs the automatic taggers on the graphics card is a library beside the
+# program. Cargo may have put a link there, so copy what it points to.
+for library in "$built"/*.dylib; do
+    if [ -e "$library" ]; then
+        cp -L "$library" "$app/Contents/MacOS/"
+    fi
+done
+cp assets/icon/booru-manager.icns "$app/Contents/Resources/"
+
+reason="booru-manager shows the pictures in your library folders."
+cat >"$app/Contents/Info.plist" <<END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>booru-manager</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.ngnority.booru-manager</string>
+    <key>CFBundleExecutable</key>
+    <string>booru-manager</string>
+    <key>CFBundleIconFile</key>
+    <string>booru-manager</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$version</string>
+    <key>CFBundleVersion</key>
+    <string>$version</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>$oldest</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.photography</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>$reason</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>$reason</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>$reason</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>$reason</string>
+    <key>NSNetworkVolumesUsageDescription</key>
+    <string>$reason</string>
+</dict>
+</plist>
+END
+plutil -lint -s "$app/Contents/Info.plist"
+
+# An Apple silicon Mac runs only signed programs. "-" signs for this computer.
+for library in "$app/Contents/MacOS/"*.dylib; do
+    if [ -e "$library" ]; then
+        codesign --force --sign - "$library"
+    fi
+done
+codesign --force --sign - "$app"
+
+destination=${destination:-$built}
+rm -rf "$destination/booru-manager.app"
+mv "$app" "$destination/"
+echo "Made $destination/booru-manager.app"

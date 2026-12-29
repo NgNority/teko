@@ -95,11 +95,32 @@ def ico(sizes):
     return listing + b"".join(images)
 
 
+def icns():
+    """A Mac app's icon file: a PNG for each size Finder and the Dock ask for."""
+    entries = b""
+    for kind, size in [
+        (b"icp4", 16),
+        (b"icp5", 32),
+        (b"ic11", 32),  # 16 points on a sharp screen, and so on.
+        (b"ic12", 64),
+        (b"ic07", 128),
+        (b"ic13", 256),
+        (b"ic08", 256),
+        (b"ic14", 512),
+        (b"ic09", 512),
+        (b"ic10", 1024),
+    ]:
+        image = png(size, DOCK_VIEW)
+        entries += kind + struct.pack(">I", 8 + len(image)) + image
+    return b"icns" + struct.pack(">I", 8 + len(entries)) + entries
+
+
 def main():
     # Windows: the program file.
     (HERE / "booru-manager.ico").write_bytes(ico([16, 20, 24, 32, 40, 48, 64, 256]))
-    # The Dock on a Mac.
+    # The Dock on a Mac, and the icon of the Mac app.
     (HERE / "dock.png").write_bytes(png(512, DOCK_VIEW))
+    (HERE / "booru-manager.icns").write_bytes(icns())
     # Linux: the desktop's menus and docks. The app itself uses 256.png for
     # the window, on Windows too.
     for size in [16, 24, 32, 48, 64, 128, 256, 512]:
