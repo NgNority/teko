@@ -9,6 +9,8 @@
 //! library has, so its tags are still on it. A file that was edited is a new
 //! picture, which is given what was said about the old one.
 
+mod network;
+mod poll;
 mod probe;
 #[cfg(test)]
 mod tests;
@@ -724,6 +726,7 @@ impl Worker<'_> {
         wait: bool,
     ) -> Result<()> {
         let records = self.library.files_in(id)?;
+        self.watching.saw(id, walked.as_ref());
         let Some(mut walked) = walked else {
             // The drive may be unplugged. Nothing is known about its files, so
             // nothing is changed.

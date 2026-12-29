@@ -91,8 +91,12 @@ and removed files. A file whose size and date are unchanged is not read again.
 A folder with "Watch this folder for new pictures" ticked in Settings > Library
 is checked by itself, a second or two after something changes in it. A file that
 is still being copied or downloaded is added once it stops changing. It is off
-until ticked. A network drive may not tell of changes made from another
-computer, which "Check for changes" still finds.
+until ticked.
+
+On a network drive, pictures added from another computer are picked up too,
+usually within a minute. The app asks the drive every 15 seconds whether a
+folder has changed, and lists everything every five minutes to catch what that
+misses, such as a file edited where it is. A slow drive is asked less often.
 
 Library in the settings lists each folder with how many pictures it has, and how
 many are missing. If a whole folder moved, or its drive has another name, use

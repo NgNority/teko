@@ -53,11 +53,21 @@ impl Walked {
 
 /// Every image file in `root` and its subfolders. Hidden files and folders are
 /// left out. An error means `root` itself could not be listed.
-pub fn walk(root: &Path, mut on_found: impl FnMut()) -> io::Result<Walked> {
+pub fn walk(root: &Path, on_found: impl FnMut()) -> io::Result<Walked> {
+    walk_noting(root, |_| (), on_found)
+}
+
+/// [`walk`], which also says which folder it is about to list.
+pub fn walk_noting(
+    root: &Path,
+    mut on_folder: impl FnMut(&Path),
+    mut on_found: impl FnMut(),
+) -> io::Result<Walked> {
     let mut walked = Walked::default();
     // Where the links to folders that were followed lead, so that no folder is
     // listed twice and no loop of links is followed.
     let mut followed = vec![fs::canonicalize(root)?];
+    on_folder(root);
     let mut entries = Some(fs::read_dir(root)?);
     let mut folders = Vec::new();
     let mut inside = PathBuf::new();
@@ -107,7 +117,9 @@ pub fn walk(root: &Path, mut on_found: impl FnMut()) -> io::Result<Walked> {
         }
         let Some(next) = folders.pop() else { break };
         inside = next;
-        entries = fs::read_dir(root.join(&inside)).ok();
+        let folder = root.join(&inside);
+        on_folder(&folder);
+        entries = fs::read_dir(folder).ok();
     }
     Ok(walked)
 }

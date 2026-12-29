@@ -5,6 +5,9 @@
 //! stopped for a moment, and a new or changed file is only taken in once it
 //! has stayed the same for a while and can be opened, so that one still being
 //! copied or downloaded is not read in half.
+//!
+//! On a network drive the system does not hear of what other computers do, so
+//! a folder there is also looked through now and then. See [`super::poll`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
@@ -17,6 +20,9 @@ use notify::event::{Event, EventKind, ModifyKind};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
 use super::Mark;
+use super::network::is_remote;
+use super::poll::{Contents, LONGEST_REST, Poller, Seen};
+use super::walk::Walked;
 use crate::library::{Folder, FolderId, RelativePath};
 use crate::scan::is_image_name;
 
@@ -26,6 +32,8 @@ const QUIET: Duration = Duration::from_millis(500);
 const LONGEST: Duration = Duration::from_secs(3);
 /// How long a file stays the same before it is taken to be whole.
 const SETTLE: Duration = Duration::from_secs(1);
+/// Longer on a network drive, where a copy can pause.
+const SETTLE_REMOTE: Duration = Duration::from_secs(3);
 /// The longest between two looks for a file that does not settle.
 const SLOWEST: Duration = Duration::from_secs(60);
 /// A folder is left alone after a look for this many times as long as the look
@@ -48,6 +56,8 @@ pub struct Watching {
     folders: BTreeMap<FolderId, Watched>,
     tell: Tell,
     tick: Instant,
+    /// Whether a folder is on a network drive.
+    remote: fn(&Path) -> bool,
 }
 
 struct Watched {
@@ -59,6 +69,8 @@ struct Watched {
     rest_until: Instant,
     /// Files that were new or changed, and not yet taken in.
     unsettled: HashMap<RelativePath, Unsettled>,
+    /// What was in it when last looked at.
+    seen: Seen,
 }
 
 enum State {
@@ -66,6 +78,9 @@ enum State {
     New,
     /// Watched. The watcher stops when it is dropped.
     On(#[allow(dead_code)] Box<RecommendedWatcher>, Identity),
+    /// Watched, on a network drive. Its thread sees to everything, so that
+    /// nothing here waits for the server.
+    Polled(#[allow(dead_code)] Poller),
     /// The folder is not there.
     Away,
     /// The system would not watch it, which the user has been told.
@@ -87,6 +102,7 @@ impl Watching {
             folders: BTreeMap::new(),
             tell: Arc::new(tell),
             tick: Instant::now() + TICK,
+            remote: is_remote,
         }
     }
 
@@ -105,6 +121,7 @@ impl Watching {
                 due: None,
                 rest_until: Instant::now(),
                 unsettled: HashMap::new(),
+                seen: Seen::default(),
             });
         }
     }
@@ -114,6 +131,10 @@ impl Watching {
         let mut problems = Vec::new();
         for (&id, watched) in &mut self.folders {
             if !matches!(watched.state, State::New) {
+                continue;
+            }
+            if (self.remote)(&watched.path) {
+                watched.state = State::Polled(poll(id, watched, &self.tell));
                 continue;
             }
             watched.state = match watch(id, &watched.path, &self.tell) {
@@ -149,7 +170,7 @@ impl Watching {
         if let Some(watched) = self.folders.get_mut(&folder) {
             let first = watched.due.map_or(now, |(first, _)| first);
             watched.due = Some((first, (now + QUIET).min(first + LONGEST)));
-            if lost && matches!(watched.state, State::On(..)) {
+            if lost && matches!(watched.state, State::On(..) | State::Polled(_)) {
                 watched.state = State::New;
             }
         }
@@ -174,7 +195,7 @@ impl Watching {
             let changed = match &watched.state {
                 State::On(_, then) => !watched.path.is_dir() || identity(&watched.path) != *then,
                 State::Away => watched.path.is_dir(),
-                State::New | State::Refused => false,
+                State::New | State::Polled(_) | State::Refused => false,
             };
             if changed {
                 watched.state = State::New;
@@ -210,8 +231,25 @@ impl Watching {
 
     /// `folder` could not be listed.
     pub fn away(&mut self, folder: FolderId) {
-        if let Some(watched) = self.folders.get_mut(&folder) {
+        if let Some(watched) = self.folders.get_mut(&folder)
+            // Its own thread sees it come back.
+            && !matches!(watched.state, State::Polled(_))
+        {
             watched.state = State::Away;
+        }
+    }
+
+    /// Takes note of what a look at `folder` found, `None` if it could not be
+    /// listed.
+    pub fn saw(&mut self, folder: FolderId, walked: Option<&Walked>) {
+        if let Some(watched) = self.folders.get(&folder)
+            && matches!(watched.state, State::Polled(_))
+        {
+            let contents = Contents::of(walked);
+            *watched
+                .seen
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = Some(contents);
         }
     }
 
@@ -243,10 +281,14 @@ impl Watching {
             *entry = new;
         }
         entry.seen = true;
+        let settle = match watched.state {
+            State::Polled(_) => SETTLE_REMOTE,
+            _ => SETTLE,
+        };
         opened.is_ok()
             && true_mark == mark
             && mark.size > 0
-            && now.duration_since(entry.since) >= SETTLE
+            && now.duration_since(entry.since) >= settle
     }
 
     /// A look at every folder takes in everything, settled or not.
@@ -261,15 +303,23 @@ impl Watching {
         let Some(watched) = self.folders.get_mut(&folder) else {
             return;
         };
-        watched.rest_until = now + (now.duration_since(began) * RESTS).max(REST);
+        let mut rest = (now.duration_since(began) * RESTS).max(REST);
+        // On a network drive a long look may only mean that the server stopped
+        // answering for a while.
+        if matches!(watched.state, State::Polled(_)) {
+            rest = rest.min(LONGEST_REST);
+        }
+        watched.rest_until = now + rest;
         // What the look did not ask about is gone or taken in.
         watched.unsettled.retain(|_, entry| entry.seen);
         // Look again for what has not settled, less often as time goes by. An
-        // empty file is left until it changes.
+        // empty file is left until it changes, but not on a network drive,
+        // where nothing may say that it did.
+        let polled = matches!(watched.state, State::Polled(_));
         let again = watched
             .unsettled
             .values()
-            .filter(|entry| entry.mark.size > 0)
+            .filter(|entry| entry.mark.size > 0 || polled)
             .map(|entry| began.duration_since(entry.since).clamp(SETTLE, SLOWEST))
             .min();
         for entry in watched.unsettled.values_mut() {
@@ -279,6 +329,20 @@ impl Watching {
             self.look_at(folder, now + again);
         }
     }
+}
+
+/// Starts the thread of a folder on a network drive. The system is asked to
+/// watch it too, for what this computer does, and what some servers tell.
+fn poll(id: FolderId, watched: &Watched, tell: &Tell) -> Poller {
+    let (root, theirs) = (watched.path.clone(), Arc::clone(tell));
+    let tell = Arc::clone(tell);
+    Poller::start(
+        watched.path.clone(),
+        Arc::clone(&watched.seen),
+        move |back| tell(id, back),
+        // Not being able to is no problem here.
+        move || watch(id, &root, &theirs).ok(),
+    )
 }
 
 fn watch(id: FolderId, root: &Path, tell: &Tell) -> notify::Result<RecommendedWatcher> {
@@ -365,7 +429,14 @@ mod tests {
     use crate::testing::TempDir;
 
     fn watching(path: &Path) -> (Watching, FolderId) {
-        let mut watching = Watching::new(|_, _| {});
+        watching_telling(path, |_, _| {})
+    }
+
+    fn watching_telling(
+        path: &Path,
+        tell: impl Fn(FolderId, bool) + Send + Sync + 'static,
+    ) -> (Watching, FolderId) {
+        let mut watching = Watching::new(tell);
         let id = FolderId(1);
         watching.want(vec![Folder {
             id,
@@ -442,6 +513,59 @@ mod tests {
         watching.changed(id, false, began + took);
         assert!(watching.take_due(began + took + QUIET).is_empty());
         assert_eq!(watching.take_due(began + took + took * RESTS), [id]);
+    }
+
+    #[test]
+    fn a_folder_on_a_network_drive_has_a_thread_of_its_own() {
+        let dir = TempDir::new("watch-remote");
+        let (tell, told) = std::sync::mpsc::channel();
+        let (mut watching, id) = watching_telling(dir.path(), move |id, _| {
+            let _ = tell.send(id);
+        });
+        watching.remote = |_| true;
+        assert!(watching.start().is_empty());
+        assert!(matches!(watching.folders[&id].state, State::Polled(_)));
+
+        // The library looked, and found nothing there.
+        let walked = crate::indexer::walk::walk(dir.path(), || ()).unwrap();
+        watching.saw(id, Some(&walked));
+        fs::write(dir.path().join("a.png"), "a").unwrap();
+        assert_eq!(told.recv_timeout(Duration::from_secs(30)), Ok(id));
+
+        // Its own thread sees it go and come back, not the tick.
+        watching.away(id);
+        assert!(matches!(watching.folders[&id].state, State::Polled(_)));
+        watching.changed(id, true, Instant::now());
+        assert!(matches!(watching.folders[&id].state, State::New));
+    }
+
+    #[test]
+    fn a_long_look_at_a_network_drive_does_not_put_off_the_next_for_long() {
+        let dir = TempDir::new("watch-remote-rest");
+        let (mut watching, id) = watching(dir.path());
+        watching.remote = |_| true;
+        assert!(watching.start().is_empty());
+        let began = Instant::now();
+        let ended = began + Duration::from_secs(600);
+        watching.looked(id, began, ended);
+        watching.changed(id, false, ended);
+        assert_eq!(watching.take_due(ended + LONGEST_REST.max(QUIET)), [id]);
+    }
+
+    #[test]
+    fn an_empty_file_on_a_network_drive_is_looked_for_again() {
+        let dir = TempDir::new("watch-remote-empty");
+        let file = dir.path().join("a.png");
+        fs::write(&file, "").unwrap();
+        let path = RelativePath::new(Path::new("a.png")).unwrap();
+        let mark = Mark::of(&fs::metadata(&file).unwrap());
+        let (mut watching, id) = watching(dir.path());
+        watching.remote = |_| true;
+        assert!(watching.start().is_empty());
+        let now = Instant::now();
+        assert!(!watching.settled(id, &path, &file, mark, now));
+        watching.looked(id, now, now);
+        assert_eq!(watching.take_due(now + SLOWEST), [id]);
     }
 
     #[test]
