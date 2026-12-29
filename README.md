@@ -512,6 +512,14 @@ on at the next start. A tagger never changes a tag or a rating that you gave,
 imported or removed. A picture that cannot be read is skipped, and the [message
 card](#messages) says how many were.
 
+Beside "Resume" is "Stop", which ends the run without asking. It can be pressed
+a second after it appears, so that a second click on "Pause" does not end the
+run. Tags already added stay. The pictures it did not reach stay as they were,
+so after "Retag all" they keep their old tags, and "Finish tagging" is there
+for those that no tagger has looked at. Pictures added later are tagged by
+themselves again. If the tagger fails three times in a row, the bar says
+"tagging failed", and the run can be resumed or stopped in the same way.
+
 The tagger runs in a process of its own: the app starts itself again for it, so
 a crash in a graphics driver cannot take the app down, and the tagger's memory
 is given back after a minute with nothing to do.

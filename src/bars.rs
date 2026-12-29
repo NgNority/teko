@@ -3,8 +3,9 @@
 //! the one picture on screen is.
 
 use std::ops::RangeInclusive;
+use std::time::Duration;
 
-use eframe::egui::{self, Align, Color32, Layout, Margin, Sense, TextStyle, Ui, Vec2, vec2};
+use eframe::egui::{self, Align, Color32, Id, Layout, Margin, Sense, TextStyle, Ui, Vec2, vec2};
 
 use crate::icons::{Icon, IconButton};
 use crate::number::grouped;
@@ -15,6 +16,12 @@ const CONTROL: f32 = 28.0;
 const NARROW: f32 = 590.0;
 /// The length of the thumbnail size slider.
 const SLIDER: f32 = 120.0;
+/// The size of each of a job's buttons.
+const JOB_BUTTON: Vec2 = vec2(64.0, 20.0);
+/// What pointing at "Stop" says.
+const STOP: &str = "Stop tagging. Tags already added are kept.";
+/// How many seconds "Stop" cannot be pressed for after it appears.
+const STOP_WAITS: f64 = 1.0;
 
 /// What the top bar has at its ends.
 pub struct Top<'a> {
@@ -116,24 +123,33 @@ pub enum End<'a> {
     Picture { pixels: String, zoom: String },
 }
 
-/// A long job beside the status, such as "tagging 120 of 3,112", with the one
-/// button it has.
+/// A long job beside the status, such as "tagging 120 of 3,112", with its
+/// buttons.
 pub struct Job<'a> {
     pub text: &'a str,
-    pub button: &'static str,
+    /// It waits to go on: its button says "Resume", and not "Pause", and
+    /// "Stop" stands beside it.
+    pub resume: bool,
+}
+
+/// Which of a job's buttons was clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressed {
+    PauseOrResume,
+    Stop,
 }
 
 /// Draws the bottom bar: `status` at the left with the job after it, `end` at
 /// the right, and the speed and memory numbers between them when they are on.
-/// Returns whether the job's button was clicked.
+/// Returns which of the job's buttons was clicked.
 pub fn bottom(
     ui: &mut Ui,
     status: &str,
     job: Option<Job>,
     readout: Option<&str>,
     end: Option<End>,
-) -> bool {
-    let mut clicked = false;
+) -> Option<Pressed> {
+    let mut clicked = None;
     egui::Panel::bottom("status").show(ui, |ui| {
         ui.horizontal(|ui| {
             // The right end first, so that long words do not push it out.
@@ -175,8 +191,8 @@ pub fn bottom(
 }
 
 /// The status and then the job. In a narrow window the words are cut short,
-/// so that the button stays.
-fn with_job(ui: &mut Ui, status: &str, job: Job) -> bool {
+/// so that the buttons stay.
+fn with_job(ui: &mut Ui, status: &str, job: Job) -> Option<Pressed> {
     let font = TextStyle::Button.resolve(ui.style());
     let width = |ui: &Ui, text: &str| {
         let galley =
@@ -185,15 +201,54 @@ fn with_job(ui: &mut Ui, status: &str, job: Job) -> bool {
         galley.size().x.ceil()
     };
     let gap = ui.spacing().item_spacing.x;
-    let button = width(ui, job.button) + 2.0 * ui.spacing().button_padding.x;
-    // The status keeps what it needs, up to half of what the button leaves.
-    let room = (ui.available_width() - button - 3.0 * gap).max(0.0);
+    let buttons = if job.resume { 2.0 } else { 1.0 };
+    let taken = buttons * (JOB_BUTTON.x + gap);
+    // The status keeps what it needs, up to half of what the buttons leave.
+    let room = (ui.available_width() - taken - 2.0 * gap).max(0.0);
     let for_job = width(ui, job.text).min((room - width(ui, status)).max(room / 2.0));
     let for_status = width(ui, status).min(room - for_job);
     truncated(ui, status, for_status);
     ui.add_space(gap);
     truncated(ui, job.text, for_job);
-    ui.add(egui::Button::new(job.button).small()).clicked()
+    let button = |word| egui::Button::new(word).small().min_size(JOB_BUTTON);
+    let word = if job.resume { "Resume" } else { "Pause" };
+    let mut pressed = ui
+        .add(button(word))
+        .clicked()
+        .then_some(Pressed::PauseOrResume);
+    if job.resume && stop_button(ui, "stop in the bar", button("Stop")) {
+        pressed = Some(Pressed::Stop);
+    }
+    pressed
+}
+
+/// The "Stop" that stands beside a "Resume", here and in the settings. Returns
+/// whether it was clicked.
+///
+/// It cannot be pressed at once: it may appear where "Pause" was just clicked,
+/// and a second click there must not end the run. `place` tells the one in the
+/// bar from the one in the settings.
+pub fn stop_button(ui: &mut Ui, place: &'static str, button: egui::Button) -> bool {
+    let now = ui.input(|input| input.time);
+    let frame = ui.ctx().cumulative_frame_nr();
+    let since = ui.data_mut(|data| {
+        let (since, last) = data.get_temp_mut_or(Id::unique(place), (now, frame));
+        // Not there in the frame before: it has come back.
+        if frame > *last + 1 {
+            *since = now;
+        }
+        *last = frame;
+        *since
+    });
+    let wait = since + STOP_WAITS - now;
+    if wait > 0.0 {
+        let wait = Duration::from_secs_f64(wait);
+        ui.ctx().request_repaint_after(wait);
+    }
+    ui.add_enabled(wait <= 0.0, button)
+        .on_hover_text(STOP)
+        .on_disabled_hover_text(STOP)
+        .clicked()
 }
 
 /// Words cut short at `width`.

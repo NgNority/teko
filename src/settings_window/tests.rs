@@ -757,9 +757,28 @@ fn tagging_is_finished_and_paused_from_here() {
     assert!(app.shows("20 pictures are not tagged yet"));
     assert_eq!(app.ask("Pause"), [Asked::PauseTagging]);
     assert_eq!(app.ask("Retag all"), []);
+    // Only a run that waits can be stopped.
+    assert!(app.called("Stop").is_empty());
     app.settings.tagging_paused = true;
     app.settle();
+    // Not at once: it has just appeared where "Pause" was.
+    let stop = app.called("Stop")[0].center();
+    app.asked.clear();
+    app.run(vec![Event::PointerMoved(stop)]);
+    app.run(vec![button(stop, true)]);
+    app.run(vec![button(stop, false)]);
+    app.run(Vec::new());
+    assert_eq!(app.asked, []);
     assert_eq!(app.ask("Resume"), [Asked::PauseTagging]);
+    assert_eq!(app.ask("Stop"), [Asked::StopTagging]);
+    // Also one that waits because the tagger failed.
+    app.settings.tagging_paused = false;
+    app.run = app.run.map(|run| Progress {
+        failed: true,
+        ..run
+    });
+    app.settle();
+    assert_eq!(app.ask("Stop"), [Asked::StopTagging]);
 
     app.run = app.run.map(|run| Progress {
         retagging: true,

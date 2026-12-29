@@ -11,6 +11,7 @@ use eframe::egui::{
 use super::library::{Asked, LibraryView, button_width};
 use super::{SLIDER, chosen, row, slide, words};
 use crate::auto_tagging::Progress;
+use crate::bars;
 use crate::icons::{Icon, IconButton};
 use crate::library::FolderId;
 use crate::number::grouped;
@@ -511,8 +512,19 @@ fn finish(
     ready: bool,
 ) -> Option<Asked> {
     let line = waiting(view, library);
+    // A run that waits to be resumed can also be stopped.
+    let stops = view
+        .run
+        .is_some_and(|run| !run.pauses(settings.tagging_paused));
+    // Both buttons, with the space between them.
+    let width = if stops {
+        2.0 * BUTTON.x + 8.0
+    } else {
+        BUTTON.x
+    };
     row_with_button(
         ui,
+        width,
         |ui| {
             let strong = ui.visuals().strong_text_color();
             ui.add(Label::new(RichText::new(line).color(strong)).wrap());
@@ -526,14 +538,15 @@ fn finish(
             }
         },
         |ui| match view.run {
-            Some(run) => {
-                let word = if run.pauses(settings.tagging_paused) {
-                    "Pause"
-                } else {
-                    "Resume"
-                };
+            Some(_) => {
+                let word = if stops { "Resume" } else { "Pause" };
                 let button = Button::new(word).min_size(BUTTON);
-                ui.add(button).clicked().then_some(Asked::PauseTagging)
+                let mut asked = ui.add(button).clicked().then_some(Asked::PauseTagging);
+                let stop = Button::new("Stop").min_size(BUTTON);
+                if stops && bars::stop_button(ui, "stop in the settings", stop) {
+                    asked = Some(Asked::StopTagging);
+                }
+                asked
             }
             None => {
                 let able = ready && view.untagged.is_some_and(|count| count > 0);
@@ -553,6 +566,7 @@ fn retag(ui: &mut Ui, view: &TaggingView<'_>, library: &LibraryView<'_>, ready: 
     let able = ready && view.run.is_none() && any_on(library);
     row_with_button(
         ui,
+        BUTTON.x,
         |ui| {
             let strong = ui.visuals().strong_text_color();
             ui.label(RichText::new("Retag all pictures").color(strong));
@@ -571,9 +585,10 @@ fn retag(ui: &mut Ui, view: &TaggingView<'_>, library: &LibraryView<'_>, ready: 
     )
 }
 
-/// A few lines with one of the section's buttons beside them.
+/// A few lines with the section's buttons beside them, `width` across.
 fn row_with_button<R>(
     ui: &mut Ui,
+    width: f32,
     lines: impl FnOnce(&mut Ui),
     button: impl FnOnce(&mut Ui) -> R,
 ) -> R {
@@ -582,7 +597,7 @@ fn row_with_button<R>(
         ui.spacing_mut().item_spacing.y = 3.0;
         lines(ui);
     };
-    let inner = super::beside(ui, BUTTON.x, CHOICE, lines, button);
+    let inner = super::beside(ui, width, CHOICE, lines, button);
     ui.add_space(4.0);
     inner
 }

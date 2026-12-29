@@ -98,6 +98,7 @@ enum Command {
     Hold(bool),
     Pause(bool),
     Resume,
+    Stop,
     Close,
 }
 
@@ -112,7 +113,7 @@ pub struct Progress {
     pub total: usize,
     pub retagging: bool,
     /// The tagger failed too often, and waits to be told to go on.
-    pub stopped: bool,
+    pub failed: bool,
     /// Unknown until a few pictures have been timed.
     pub left: Option<Duration>,
     /// How many that the user chose during a pause wait. It does not hold
@@ -124,7 +125,7 @@ impl Progress {
     /// Whether the button beside it says "Pause", and not "Resume": it pauses,
     /// or during a pause holds what was chosen since.
     pub fn pauses(&self, paused: bool) -> bool {
-        !self.stopped && (!paused || self.chosen > 0)
+        !self.failed && (!paused || self.chosen > 0)
     }
 
     /// What the bottom bar says.
@@ -135,8 +136,8 @@ impl Progress {
             "tagging"
         };
         let count = format!("{} of {}", grouped(self.done), grouped(self.total));
-        if self.stopped {
-            format!("{name} stopped, {count}")
+        if self.failed {
+            format!("{name} failed, {count}")
         } else if paused && self.chosen > 0 {
             let chosen = grouped(self.chosen);
             if self.total - self.done > self.chosen {
@@ -355,6 +356,15 @@ impl AutoTagging {
         self.send(Command::Resume);
     }
 
+    /// "Stop": gives up the run that is going on, and ends a pause. What is
+    /// tagged stays.
+    pub fn stop(&mut self) {
+        // The run is not to be shown meanwhile, as if it went on.
+        self.progress = None;
+        lock(&self.news).progress = None;
+        self.send(Command::Stop);
+    }
+
     /// Call once a frame. Returns whether tags have been written.
     pub fn update(&mut self) -> bool {
         let mut news = lock(&self.news);
@@ -499,7 +509,8 @@ struct Worker {
     /// Someone else is running a tagger.
     lent: bool,
     held: Option<Instant>,
-    stopped: bool,
+    /// Nothing is tagged until told to go on.
+    failed: bool,
     failures: u32,
     /// Pictures of this run that could not be read.
     unreadable: usize,
@@ -548,7 +559,7 @@ impl Worker {
             paused: false,
             lent: false,
             held: None,
-            stopped: false,
+            failed: false,
             failures: 0,
             unreadable: 0,
             times: VecDeque::new(),
@@ -634,7 +645,7 @@ impl Worker {
         } else {
             !self.queue.is_empty()
         };
-        self.tagger.is_some() && !self.lent && !self.stopped && waits
+        self.tagger.is_some() && !self.lent && !self.failed && waits
     }
 
     fn take(&mut self, command: Command) {
@@ -670,7 +681,7 @@ impl Worker {
                 if self.library.is_none() {
                     match Library::open(&self.file) {
                         Ok(library) => self.library = Some(library),
-                        Err(error) => self.stop(&error.to_string()),
+                        Err(error) => self.fail(&error.to_string()),
                     }
                 }
             }
@@ -718,11 +729,39 @@ impl Worker {
                 }
             }
             Command::Resume => self.go_on(),
+            Command::Stop => {
+                // Over before anything else is tagged.
+                self.paused = false;
+                self.queue.hold_chosen();
+                self.give_up();
+            }
             Command::Close => self.closing = true,
         }
     }
 
-    /// Makes a change the user asked for to what waits. It also gets a stopped
+    /// Ends the run that is going on: nothing waits any more, and the next one
+    /// counts from nothing.
+    fn give_up(&mut self) {
+        // What has been tagged stays, also what is not yet written.
+        let written = self.write();
+        self.check(written);
+        self.forget_reading();
+        let Some(library) = &mut self.library else {
+            return;
+        };
+        match library.edit(|edit| edit.stop_run()) {
+            Ok(()) => {
+                self.go_on();
+                self.counted_done.clear();
+                self.times.clear();
+                self.report_unreadable();
+            }
+            // What waits still does, and must not be tagged by itself.
+            Err(error) => self.fail(&error.to_string()),
+        }
+    }
+
+    /// Makes a change the user asked for to what waits. It also gets a failed
     /// run going.
     fn change(&mut self, change: impl FnOnce(&mut Library) -> Result<()>) {
         // What has been done must not be queued again by this.
@@ -736,7 +775,7 @@ impl Worker {
     }
 
     fn go_on(&mut self) {
-        self.stopped = false;
+        self.failed = false;
         self.failures = 0;
         // What an error lost is still in the library's queue.
         self.stale = true;
@@ -767,7 +806,7 @@ impl Worker {
                     tag: None,
                 });
             }
-            Some(Err(why)) => self.stop(&why),
+            Some(Err(why)) => self.fail(&why),
             None => {}
         }
     }
@@ -778,8 +817,7 @@ impl Worker {
         if used.is_some_and(|used| used.model.folder() == folder) {
             self.use_tagger(None);
             self.apply_due = false;
-            self.counted_done.clear();
-            self.change(|library| library.edit(|edit| edit.stop_run()));
+            self.give_up();
         }
     }
 
@@ -840,7 +878,7 @@ impl Worker {
             }
             // Unless what stopped it says otherwise, it is to be done again.
             Ok(false) => self.apply_due = true,
-            Err(error) => self.stop(&error.to_string()),
+            Err(error) => self.fail(&error.to_string()),
         }
         (self.wake)();
     }
@@ -859,8 +897,8 @@ impl Worker {
     }
 
     /// Stops until told to go on, and says why.
-    fn stop(&mut self, why: &str) {
-        self.stopped = true;
+    fn fail(&mut self, why: &str) {
+        self.failed = true;
         let why = format!("Automatic tagging stopped: {why}");
         eprintln!("{why}");
         lock(&self.news).notices.push(why);
@@ -869,7 +907,7 @@ impl Worker {
     /// Stops on an error.
     fn check(&mut self, done: Result<()>) {
         if let Err(error) = done {
-            self.stop(&error.to_string());
+            self.fail(&error.to_string());
         }
     }
 
@@ -1003,7 +1041,7 @@ impl Worker {
                 self.queue.put_back(picture);
                 self.failures += 1;
                 if self.failures >= FAILURES {
-                    self.stop(&format!(
+                    self.fail(&format!(
                         "the tagger failed {FAILURES} times in a row. {why}"
                     ));
                 } else {
@@ -1081,6 +1119,12 @@ impl Worker {
         self.run_so_far = TaggingRun::default();
         self.counted_done.clear();
         self.count()?;
+        self.report_unreadable();
+        Ok(())
+    }
+
+    /// Says how many pictures of the run that is over could not be read.
+    fn report_unreadable(&mut self) {
         match std::mem::take(&mut self.unreadable) {
             0 => {}
             1 => lock(&self.news)
@@ -1091,7 +1135,6 @@ impl Worker {
                 grouped(count)
             )),
         }
-        Ok(())
     }
 
     fn progress(&self) -> Option<Progress> {
@@ -1108,7 +1151,7 @@ impl Worker {
             done,
             total: done + waiting,
             retagging: self.run_so_far.retagging,
-            stopped: self.stopped,
+            failed: self.failed,
             left,
             chosen: if self.paused { self.queue.chosen() } else { 0 },
         })

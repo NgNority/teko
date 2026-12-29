@@ -64,6 +64,8 @@ pub enum Asked {
     FinishTagging,
     /// Pause the run that is going on, or resume it.
     PauseTagging,
+    /// Give up the run that waits to be resumed.
+    StopTagging,
     RetagAll,
 }
 

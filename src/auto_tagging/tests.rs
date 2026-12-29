@@ -108,7 +108,11 @@ impl Setup {
     }
 
     fn pictures(&self, count: u32) -> Vec<PictureId> {
-        (1..=count)
+        self.pictures_from(1, count)
+    }
+
+    fn pictures_from(&self, first: u32, last: u32) -> Vec<PictureId> {
+        (first..=last)
             .map(|number| self.record(number, None))
             .collect()
     }
@@ -381,7 +385,7 @@ fn a_tagger_that_fails_three_times_in_a_row_is_stopped() {
     let mut tagging = setup.start();
     tagging.finish();
     until(&mut tagging, "stopped", |tagging| {
-        tagging.progress().is_some_and(|progress| progress.stopped)
+        tagging.progress().is_some_and(|progress| progress.failed)
     });
     assert_eq!(setup.given(), 3);
     assert_eq!(
@@ -393,6 +397,146 @@ fn a_tagger_that_fails_three_times_in_a_row_is_stopped() {
     tagging.resume();
     until(&mut tagging, "finished", |_| setup.tagged(&pictures) == 5);
     assert_eq!(tagging.notices.len(), 1);
+    tagging.close();
+}
+
+/// Pauses a run whose tagger waits at `gate`, lets the picture in hand be
+/// finished, and then stops the run.
+fn pause_and_stop(tagging: &mut AutoTagging, gate: Sender<()>) {
+    tagging.pause(true);
+    drop(gate);
+    until(tagging, "paused", |tagging| {
+        tagging.progress().is_some_and(|p| !p.pauses(true))
+    });
+    tagging.stop();
+    assert!(tagging.progress().is_none(), "at once");
+}
+
+/// Waits until the run is over in the library too, and then a little, so that
+/// anything it went on to tag would show.
+fn stopped(setup: &Setup, tagging: &mut AutoTagging, untagged: usize) {
+    until(tagging, "stopped", |tagging| {
+        let library = setup.open();
+        library.waiting_for_tagger().unwrap().is_empty()
+            && library.tagging_run().unwrap() == TaggingRun::default()
+            && tagging.untagged() == Some(untagged)
+            && tagging.progress().is_none()
+    });
+    let given = setup.given();
+    thread::sleep(Duration::from_millis(200));
+    tagging.update();
+    assert_eq!(setup.given(), given);
+    assert!(tagging.progress().is_none());
+}
+
+/// A new picture is tagged by itself, and no other with it.
+fn a_new_one_is_tagged(setup: &Setup, tagging: &mut AutoTagging, number: u32) {
+    let given = setup.given();
+    let new = setup.record(number, None);
+    tagging.library_changed();
+    until(tagging, "the new one", |tagging| {
+        setup.tagged(&[new]) == 1 && tagging.progress().is_none()
+    });
+    assert_eq!(setup.given(), given + 1);
+}
+
+#[test]
+fn a_stopped_run_stays_stopped_and_keeps_what_it_did() {
+    let setup = Setup::new("auto-stop");
+    let pictures = setup.pictures(6);
+    let gate = setup.gate();
+    let mut tagging = setup.start();
+    tagging.finish();
+    until(&mut tagging, "started", |_| setup.given() == 1);
+    gate.send(()).unwrap();
+    until(&mut tagging, "on to the next", |_| setup.given() == 2);
+    pause_and_stop(&mut tagging, gate);
+    stopped(&setup, &mut tagging, 4);
+    // Those done, also the ones not yet written when it was stopped.
+    assert_eq!(setup.tagged(&pictures[..2]), 2);
+    tagging.close();
+
+    // Nothing starts when the app is opened again.
+    let mut tagging = setup.start();
+    stopped(&setup, &mut tagging, 4);
+    assert_eq!(setup.given(), 2);
+    a_new_one_is_tagged(&setup, &mut tagging, 7);
+    // "Finish tagging" takes the rest.
+    tagging.finish();
+    until(&mut tagging, "finished", |_| setup.tagged(&pictures) == 6);
+    tagging.close();
+}
+
+#[test]
+fn a_stopped_retag_leaves_the_rest_with_their_old_tags() {
+    let setup = Setup::new("auto-stop-retag");
+    let pictures = setup.pictures(4);
+    let mut tagging = setup.start();
+    tagging.finish();
+    until(&mut tagging, "tagged", |tagging| {
+        setup.tagged(&pictures) == 4 && tagging.progress().is_none()
+    });
+    let gate = setup.gate();
+    tagging.retag_all();
+    until(&mut tagging, "retagging", |_| setup.given() == 5);
+    pause_and_stop(&mut tagging, gate);
+    stopped(&setup, &mut tagging, 0);
+    assert_eq!(setup.given(), 5);
+    for &picture in &pictures {
+        assert_eq!(setup.tags(picture), ["red", "sky"]);
+    }
+    a_new_one_is_tagged(&setup, &mut tagging, 5);
+    tagging.close();
+}
+
+#[test]
+fn stopping_also_drops_what_was_chosen() {
+    let setup = Setup::new("auto-stop-chosen");
+    let pictures = setup.pictures(5);
+    let gate = setup.gate();
+    let mut tagging = setup.start();
+    tagging.ask(pictures[..4].to_vec());
+    until(&mut tagging, "started", |_| setup.given() == 1);
+    pause_and_stop(&mut tagging, gate);
+    stopped(&setup, &mut tagging, 4);
+    assert_eq!(setup.given(), 1);
+    assert_eq!(setup.tagged(&pictures), 1);
+    a_new_one_is_tagged(&setup, &mut tagging, 6);
+    tagging.close();
+}
+
+#[test]
+fn a_run_that_failed_can_be_stopped() {
+    let setup = Setup::new("auto-stop-failed");
+    let pictures = setup.pictures(5);
+    setup.behaviour.failures.store(3, Ordering::SeqCst);
+    let mut tagging = setup.start();
+    tagging.finish();
+    until(&mut tagging, "failed", |tagging| {
+        tagging.progress().is_some_and(|progress| progress.failed)
+    });
+    tagging.stop();
+    stopped(&setup, &mut tagging, 5);
+    assert_eq!(setup.tagged(&pictures), 0);
+    a_new_one_is_tagged(&setup, &mut tagging, 6);
+    tagging.close();
+}
+
+#[test]
+fn stopping_says_how_many_could_not_be_read() {
+    let setup = Setup::new("auto-stop-broken");
+    setup.record(1, Some(b"not a picture"));
+    setup.pictures_from(2, 4);
+    let gate = setup.gate();
+    let mut tagging = setup.start();
+    tagging.finish();
+    until(&mut tagging, "started", |_| setup.given() == 1);
+    pause_and_stop(&mut tagging, gate);
+    until(&mut tagging, "told", |tagging| !tagging.notices.is_empty());
+    assert_eq!(
+        tagging.notices,
+        ["1 picture could not be read, so it was not tagged."]
+    );
     tagging.close();
 }
 
@@ -555,8 +699,8 @@ fn the_bar_says_how_far_it_is() {
         progress.text(false),
         "retagging 120 of 3,112, about 1 min left"
     );
-    progress.stopped = true;
-    assert_eq!(progress.text(false), "retagging stopped, 120 of 3,112");
+    progress.failed = true;
+    assert_eq!(progress.text(false), "retagging failed, 120 of 3,112");
     assert_eq!(duration(Duration::from_secs(3600)), "1 hr");
     assert_eq!(duration(Duration::from_secs(3 * 3600 + 61)), "3 hr 2 min");
 }

@@ -9,7 +9,7 @@ use eframe::egui;
 
 use crate::auto_tagging::AutoTagging;
 use crate::autotag::graphics_card_if_known;
-use crate::bars::{self, End, Job, Size, Top};
+use crate::bars::{self, End, Job, Pressed, Size, Top};
 use crate::bench::{Bench, Load, Setup, Step};
 use crate::cache::Cache;
 use crate::folders::Folders;
@@ -347,12 +347,22 @@ impl BooruManager {
             return;
         };
         let progress = auto.progress().unwrap_or_default();
-        if progress.stopped {
+        if progress.failed {
             auto.resume();
         }
         // "Resume" also ends a pause.
         self.settings.tagging_paused = progress.pauses(self.settings.tagging_paused);
         auto.pause(self.settings.tagging_paused);
+        self.apply_settings();
+    }
+
+    /// "Stop": gives up the run, and ends the pause, so that new pictures are
+    /// tagged by themselves again.
+    fn stop_tagging(&mut self) {
+        if let Some(auto) = &mut self.auto {
+            auto.stop();
+        }
+        self.settings.tagging_paused = false;
         self.apply_settings();
     }
 
@@ -446,6 +456,7 @@ impl BooruManager {
             Asked::FinishTagging => self.start_run(false),
             Asked::RetagAll => self.start_run(true),
             Asked::PauseTagging => self.pause_or_resume_tagging(),
+            Asked::StopTagging => self.stop_tagging(),
             _ => {
                 let (Some(taggers), Some(auto)) = (&mut self.taggers, &mut self.auto) else {
                     return false;
@@ -499,6 +510,7 @@ impl BooruManager {
             | Asked::DismissTagging(_)
             | Asked::FinishTagging
             | Asked::PauseTagging
+            | Asked::StopTagging
             | Asked::RetagAll => {}
         }
         ctx.request_repaint();
@@ -1106,14 +1118,12 @@ impl eframe::App for BooruManager {
         let text = progress.map(|progress| progress.text(paused));
         let job = progress.zip(text.as_deref()).map(|(progress, text)| Job {
             text,
-            button: if progress.pauses(paused) {
-                "Pause"
-            } else {
-                "Resume"
-            },
+            resume: !progress.pauses(paused),
         });
-        if bars::bottom(ui, &status, job, readout, end) {
-            self.pause_or_resume_tagging();
+        match bars::bottom(ui, &status, job, readout, end) {
+            Some(Pressed::PauseOrResume) => self.pause_or_resume_tagging(),
+            Some(Pressed::Stop) => self.stop_tagging(),
+            None => {}
         }
 
         self.panels
