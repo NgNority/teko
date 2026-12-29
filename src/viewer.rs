@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use eframe::egui::text_selection::LabelSelectionState;
 use eframe::egui::{
     self, Align, Atom, Color32, Event, IdSalt, Key, Layout, MouseWheelUnit, PointerButton, Pos2,
     Rect, Role, Sense, TextureHandle, TextureOptions, Vec2, WidgetInfo, pos2, vec2,
@@ -14,11 +15,14 @@ use crate::animation::{Animation, Next};
 use crate::full::{AHEAD, Decoded, Decoders, Request};
 use crate::icons::Icon;
 use crate::number::grouped;
+use crate::picture_menu;
 use crate::thumbnails::Shown;
 use crate::tiles::Tiles;
 
+mod menu;
 mod picked;
 
+pub use menu::Asked;
 use picked::Picked;
 
 /// The most a picture can be enlarged.
@@ -187,6 +191,10 @@ pub struct Viewer {
     picked: Picked,
     /// What Enter took from the queue, for the search.
     search: Option<String>,
+    /// Where the menu on the picture is, while it is open.
+    menu: Option<Pos2>,
+    /// What was asked to be done with the file, which is for the window to do.
+    asked: Option<Asked>,
     /// How long the last frame asked to sleep until the next GIF frame.
     pub sleep: Option<Duration>,
 }
@@ -205,6 +213,8 @@ impl Viewer {
             space: ctx.content_rect().size() * ctx.pixels_per_point(),
             picked: Picked::default(),
             search: None,
+            menu: None,
+            asked: None,
             sleep: None,
         }
     }
@@ -276,6 +286,7 @@ impl Viewer {
             self.placing = Placing::default();
             self.tiles = Tiles::default();
             self.playing = None;
+            self.menu = None;
         }
     }
 
@@ -320,6 +331,10 @@ impl Viewer {
         // keys.
         let field = Picked::field();
         let typing = !self.picked.is_empty() && ctx.memory(|memory| memory.has_focus(field));
+        // The keys for copying are for the text being typed, or for words that
+        // are selected in a label, which egui copies.
+        let words =
+            ctx.text_edit_focused() || ctx.plugin::<LabelSelectionState>().lock().has_selection();
         ctx.memory_mut(|memory| {
             if let Some(focused) = memory.focused()
                 && !(typing && focused == field)
@@ -328,8 +343,10 @@ impl Viewer {
             }
         });
         let mut used = Vec::new();
+        let mut copy = false;
         ctx.input_mut(|input| {
             input.events.retain(|event| {
+                copy |= *event == Event::Copy && !words;
                 let Event::Key {
                     key,
                     pressed: true,
@@ -351,6 +368,9 @@ impl Viewer {
                 !ours
             });
         });
+        if copy {
+            self.copy();
+        }
         let mut close = false;
         for key in used {
             match key {
@@ -528,9 +548,10 @@ impl Viewer {
         self.decoders.want(wanted);
     }
 
-    /// Draws the picture. `placeholder` is what the grid has of the file, to
-    /// show until it is decoded.
-    pub fn show(&mut self, ui: &mut egui::Ui, placeholder: Option<Shown>) {
+    /// Draws the picture, and its menu while that is open. `placeholder` is
+    /// what the grid has of the file, to show until it is decoded. Returns what
+    /// was asked to be done with the file.
+    pub fn show(&mut self, ui: &mut egui::Ui, placeholder: Option<Shown>) -> Option<Asked> {
         let area = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(area, Sense::CLICK | Sense::DRAG);
         let ctx = ui.ctx().clone();
@@ -558,7 +579,10 @@ impl Viewer {
         if queued && self.picked.is_empty() {
             ctx.request_repaint();
         }
-        if let Some([previous, next]) = arrows {
+        // A Mac's click with Ctrl is a right click, which does nothing here.
+        if let Some([previous, next]) = &arrows
+            && !picture_menu::control_held(&ctx)
+        {
             // Once drawn, as `placeholder` is of the file they leave.
             let before = self.index;
             if previous.response.clicked() {
@@ -574,6 +598,18 @@ impl Viewer {
         if self.details() != told {
             ctx.request_repaint();
         }
+        // Not on the arrows or the queue's bar, which are over the picture.
+        let bar = (!self.picked.is_empty()).then(|| Picked::rect(area));
+        let covered: Vec<Rect> = arrows
+            .iter()
+            .flatten()
+            .map(|arrow| arrow.response.rect)
+            .chain(bar)
+            .collect();
+        self.menu(&ctx, &response, |at| {
+            area.contains(at) && !covered.iter().any(|rect| rect.contains(at))
+        });
+        self.asked.take()
     }
 
     /// Draws the picture itself, or what stands in for it.
@@ -653,7 +689,9 @@ impl Viewer {
             let scale = self.placing.scale(size, self.space);
             self.placing.centre -= response.drag_delta() * points / scale;
         }
+        // Not the second of two clicks if it is one that opens the menu.
         if response.double_clicked_by(PointerButton::Primary)
+            && !picture_menu::control_held(ui.ctx())
             && let Some(at) = response.interact_pointer_pos()
         {
             let zoom = match self.placing.zoom {

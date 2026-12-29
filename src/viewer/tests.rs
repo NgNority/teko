@@ -3,6 +3,7 @@ use eframe::egui::{Modifiers, MouseWheelUnit, TouchPhase};
 
 use super::*;
 use crate::bars::{self, Top};
+use crate::reveal;
 use crate::testing::TempDir;
 
 const SPACE: Vec2 = Vec2::new(1000.0, 800.0);
@@ -106,6 +107,8 @@ struct Open {
     time: f64,
     /// Whether the top bar is drawn too.
     top: bool,
+    /// What the window was asked to do with the file.
+    asked: Vec<Asked>,
     window: Vec2,
     /// What the last frame told screen readers.
     nodes: Vec<(accesskit::NodeId, accesskit::Node)>,
@@ -132,6 +135,7 @@ impl Open {
             viewer,
             time: 0.0,
             top: false,
+            asked: Vec::new(),
             window: SCREEN,
             nodes: Vec::new(),
             _dir: dir,
@@ -152,6 +156,7 @@ impl Open {
         };
         let mut close = false;
         let mut output = self.ctx.run_ui(input, |ui| {
+            self.viewer.menu_keys(ui.ctx());
             close |= self.viewer.keys(ui.ctx());
             if self.top {
                 let (mut tags, viewer) = (true, &mut self.viewer);
@@ -168,7 +173,9 @@ impl Open {
             }
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
-                .show(ui, |ui| self.viewer.show(ui, None));
+                .show(ui, |ui| {
+                    self.asked.extend(self.viewer.show(ui, None));
+                });
         });
         // There is no GPU to give the font texture to.
         output.textures_delta.clear();
@@ -528,5 +535,299 @@ fn the_bar_takes_the_mouse_from_the_picture_beneath() {
         source: egui::MouseWheelSource::Wheel,
         modifiers: Modifiers::NONE,
     }]);
+    assert_eq!(open.viewer.placing, before);
+}
+
+/// Somewhere on the picture that no menu opened at `MIDDLE` covers.
+const ASIDE: Pos2 = pos2(200.0, 450.0);
+
+impl Open {
+    fn click_with(&mut self, button: PointerButton, at: Pos2, modifiers: Modifiers) {
+        // Not soon enough after the last to be a double one.
+        self.time += 1.0;
+        self.run(vec![
+            Event::ModifiersChanged(modifiers),
+            Event::PointerMoved(at),
+        ]);
+        for pressed in [true, false] {
+            self.run(vec![Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers,
+            }]);
+        }
+        self.run(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        self.until_decoded();
+    }
+
+    fn right_click(&mut self, at: Pos2) {
+        self.click_with(PointerButton::Secondary, at, Modifiers::NONE);
+    }
+
+    /// Where the line of the menu that starts with `name` is drawn.
+    fn line(&self, name: &str) -> Option<Rect> {
+        let mut buttons = self.buttons().into_iter();
+        buttons
+            .find(|(label, _)| label.starts_with(name))
+            .map(|(_, rect)| rect)
+    }
+
+    fn choose(&mut self, name: &str) {
+        let at = self.line(name).expect("the line is shown").center();
+        self.click(at);
+    }
+
+    fn menu_open(&self) -> bool {
+        // Both are so, or neither.
+        let open = self.viewer.menu.is_some();
+        assert_eq!(self.line("Copy picture").is_some(), open);
+        assert_eq!(self.line(reveal::LABEL).is_some(), open);
+        open
+    }
+
+    fn file(&self) -> PathBuf {
+        self.viewer.files[self.viewer.index].clone()
+    }
+}
+
+#[test]
+fn a_right_click_opens_the_menu_at_the_pointer() {
+    let mut open = Open::new("viewer-menu-open", 2);
+    assert!(!open.menu_open());
+    open.right_click(MIDDLE);
+    assert!(open.menu_open());
+    let (copy, show) = (
+        open.line("Copy picture").unwrap(),
+        open.line(reveal::LABEL).unwrap(),
+    );
+    assert!((copy.left() - MIDDLE.x).abs() < 10.0 && (copy.top() - MIDDLE.y).abs() < 10.0);
+    assert!(copy.bottom() <= show.top());
+    // A right click somewhere else moves it there.
+    open.right_click(ASIDE);
+    assert!(open.menu_open());
+    assert!((open.line("Copy picture").unwrap().left() - ASIDE.x).abs() < 10.0);
+    assert!(open.asked.is_empty());
+}
+
+#[test]
+fn it_stays_within_the_window() {
+    let mut open = Open::new("viewer-menu-corner", 1);
+    open.right_click(pos2(798.0, 598.0));
+    let window = Rect::from_min_size(Pos2::ZERO, SCREEN);
+    for name in ["Copy picture", reveal::LABEL] {
+        assert!(window.contains_rect(open.line(name).unwrap()), "{name}");
+    }
+}
+
+#[test]
+fn both_lines_ask_for_the_file_on_screen_and_leave_it_open() {
+    let mut open = Open::new("viewer-menu-lines", 2);
+    open.click(NEXT);
+    // Also zoomed in.
+    open.viewer.zoom_to(Zoom::Scale(1.0));
+    open.run(Vec::new());
+    let before = open.viewer.placing;
+
+    open.right_click(MIDDLE);
+    open.choose("Copy picture");
+    assert_eq!(open.asked, [Asked::Copy(open.file())]);
+    assert!(!open.menu_open());
+
+    open.right_click(MIDDLE);
+    open.choose(reveal::LABEL);
+    assert_eq!(
+        open.asked,
+        [Asked::Copy(open.file()), Asked::Reveal(open.file())]
+    );
+    assert!(!open.menu_open());
+    assert_eq!(open.viewer.index(), 1);
+    assert_eq!(open.viewer.placing, before);
+}
+
+#[test]
+fn the_keys_for_copying_work_with_the_menu_and_without_it() {
+    let mut open = Open::new("viewer-menu-copy", 2);
+    // egui hears Ctrl+C and Cmd+C as this.
+    open.run(vec![Event::Copy]);
+    assert_eq!(open.asked, [Asked::Copy(open.file())]);
+
+    open.right_click(MIDDLE);
+    open.run(vec![Event::Copy]);
+    open.run(Vec::new());
+    assert!(!open.menu_open());
+    assert_eq!(open.asked.len(), 2);
+}
+
+#[test]
+fn the_keys_for_copying_are_for_the_bar_while_typing_there() {
+    let mut open = Open::new("viewer-menu-copy-typing", 1);
+    open.viewer.queue("cat", false, true);
+    open.run(Vec::new());
+    open.click(BAR);
+    assert!(open.typing());
+    open.run(vec![Event::Copy]);
+    assert!(open.asked.is_empty());
+
+    // The menu takes the keys from the box, and keeps what is queued.
+    open.right_click(MIDDLE);
+    assert!(open.menu_open() && !open.typing());
+    open.run(vec![Event::Copy]);
+    assert_eq!(open.asked, [Asked::Copy(open.file())]);
+    assert_eq!(open.viewer.queued("cat"), Some(false));
+}
+
+#[test]
+fn words_selected_in_a_label_are_copied_instead() {
+    let mut open = Open::new("viewer-menu-copy-words", 1);
+    open.top = true;
+    open.run(Vec::new());
+    let place = open
+        .nodes
+        .iter()
+        .find(|(_, node)| node.value() == Some("1 of 1"))
+        .and_then(|(_, node)| node.bounds())
+        .expect("the place in the top bar");
+    let middle = ((place.y0 + place.y1) / 2.0) as f32;
+    let from = pos2(place.x0 as f32 + 1.0, middle);
+    open.drag(from, vec2(place.width() as f32 - 2.0, 0.0));
+    open.run(vec![Event::Copy]);
+    assert!(open.asked.is_empty());
+}
+
+#[test]
+fn escape_closes_only_the_menu() {
+    let mut open = Open::new("viewer-menu-escape", 1);
+    open.viewer.queue("cat", false, true);
+    open.run(Vec::new());
+    open.right_click(MIDDLE);
+    assert!(!open.key(Key::Escape));
+    open.run(Vec::new());
+    assert!(!open.menu_open());
+    assert_eq!(open.viewer.queued("cat"), Some(false));
+    // Then they are for the queue and the picture again.
+    assert!(!open.key(Key::Escape));
+    assert!(open.key(Key::Escape));
+}
+
+#[test]
+fn a_click_outside_closes_only_the_menu() {
+    let mut open = Open::new("viewer-menu-click", 3);
+    open.click(NEXT);
+    open.viewer.queue("cat", false, true);
+    open.viewer.zoom_to(Zoom::Scale(1.0));
+    open.run(Vec::new());
+    let before = open.viewer.placing;
+    // On the picture, on an arrow and on the bar of queued tags.
+    for at in [ASIDE, NEXT, BAR] {
+        open.right_click(MIDDLE);
+        open.click(at);
+        assert!(!open.menu_open(), "a click at {at}");
+        assert_eq!(open.viewer.index(), 1);
+        assert_eq!(open.viewer.placing, before);
+        assert_eq!(open.viewer.queued("cat"), Some(false));
+        assert!(!open.typing());
+    }
+    assert!(open.asked.is_empty());
+}
+
+#[test]
+fn it_does_not_open_on_the_arrows_or_the_bar() {
+    let mut open = Open::new("viewer-menu-arrows", 3);
+    open.viewer.queue("cat", false, true);
+    open.run(Vec::new());
+    for at in [PREVIOUS, NEXT, BAR] {
+        open.right_click(at);
+        assert!(!open.menu_open(), "a right click at {at}");
+        // Nor does it move there.
+        open.right_click(MIDDLE);
+        open.right_click(at);
+        assert!(!open.menu_open(), "a second right click at {at}");
+    }
+    assert_eq!(open.viewer.index(), 0);
+}
+
+#[test]
+fn no_key_or_wheel_changes_the_picture_under_the_menu() {
+    let mut open = Open::new("viewer-menu-keys", 3);
+    open.click(NEXT);
+    open.viewer.zoom_to(Zoom::Scale(1.0));
+    open.run(Vec::new());
+    let before = open.viewer.placing;
+    open.right_click(MIDDLE);
+    for pressed in [
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::ArrowUp,
+        Key::ArrowDown,
+        Key::F,
+        Key::Num0,
+        Key::Num1,
+        Key::Plus,
+        Key::Minus,
+        Key::Enter,
+        Key::Tab,
+        Key::Space,
+    ] {
+        assert!(!open.key(pressed));
+    }
+    for at in [ASIDE, NEXT] {
+        open.run(vec![Event::PointerMoved(at)]);
+        open.run(vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0.0, 1.0),
+            phase: TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        }]);
+        open.run(vec![Event::Zoom(1.5)]);
+    }
+    assert!(open.menu_open());
+    assert_eq!(open.viewer.index(), 1);
+    assert_eq!(open.viewer.placing, before);
+    assert!(open.asked.is_empty());
+}
+
+#[test]
+fn a_mac_takes_a_click_with_ctrl_for_a_right_click_here_too() {
+    let mut open = Open::new("viewer-menu-mac", 2);
+    let control = Modifiers {
+        ctrl: true,
+        ..Modifiers::NONE
+    };
+    open.ctx.set_os(egui::os::OperatingSystem::Nix);
+    open.click_with(PointerButton::Primary, MIDDLE, control);
+    assert!(!open.menu_open());
+
+    open.ctx.set_os(egui::os::OperatingSystem::Mac);
+    open.click_with(PointerButton::Primary, MIDDLE, control);
+    assert!(open.menu_open());
+    // Elsewhere it moves the menu, as a right click does.
+    open.click_with(PointerButton::Primary, ASIDE, control);
+    assert!(open.menu_open());
+    assert!((open.line("Copy picture").unwrap().left() - ASIDE.x).abs() < 10.0);
+    // On an arrow it closes it, and turns no page, with the menu or without.
+    open.click_with(PointerButton::Primary, NEXT, control);
+    assert!(!open.menu_open());
+    open.click_with(PointerButton::Primary, NEXT, control);
+    assert!(!open.menu_open());
+    assert_eq!(open.viewer.index(), 0);
+    open.right_click(MIDDLE);
+
+    // Just after a click, it does not zoom as a second one would.
+    open.key(Key::Escape);
+    open.click(MIDDLE);
+    let before = open.viewer.placing;
+    for pressed in [true, false] {
+        open.run(vec![
+            Event::ModifiersChanged(control),
+            Event::PointerButton {
+                pos: MIDDLE,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: control,
+            },
+        ]);
+    }
     assert_eq!(open.viewer.placing, before);
 }

@@ -1,12 +1,14 @@
 //! The menu that a right click on a picture opens, at the pointer. It acts on
-//! what is selected, and takes all clicks while it is open.
+//! what is selected, and takes all clicks while it is open. The frame, the
+//! lines for a file and the clicks outside are also for the menu on the picture
+//! shown large, in `viewer/menu.rs`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::{
     self, Align, Area, Button, Color32, Event, Id, Key, KeyboardShortcut, Layout, Modifiers, Order,
-    PointerButton, Pos2, RichText, Sense, Separator, Ui, UiKind, WidgetInfo, vec2,
+    PointerButton, Pos2, Response, RichText, Sense, Separator, Ui, UiKind, WidgetInfo, vec2,
 };
 
 use crate::copy;
@@ -25,7 +27,7 @@ const HEART: f32 = 34.0;
 
 /// Copies what is selected, in the grid and while the menu is open. egui hears
 /// these keys, and Ctrl+Insert on Windows, as `Event::Copy`.
-const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C);
+pub const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C);
 
 /// What was chosen that is for the window to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -184,47 +186,32 @@ impl PictureMenu {
             opened.summary = Some(summary);
         }
 
-        let id = Id::unique("picture menu");
-        // It stays within the window.
-        let area = Area::new(id)
-            .kind(UiKind::Modal)
-            .order(Order::Foreground)
-            .sense(Sense::hover())
-            .fixed_pos(opened.at);
-        let frame = egui::Frame::popup(&ctx.global_style())
-            .inner_margin(5.0)
-            .corner_radius(8);
         let summary = opened.summary.clone();
         let (mut open, mut change) = (opened.enter, None);
         let mut copies = opened.copy;
         let (mut reveals, mut exports) = (false, false);
         let (mut tags, mut untags) = (false, false);
-        let modal = egui::Modal::new(id)
-            .area(area)
-            .frame(frame)
-            .backdrop_color(Color32::TRANSPARENT)
-            .show(ctx, |ui| {
-                ui.set_width(WIDTH);
-                let button = Button::new("Open").shortcut_text("Enter");
-                open |= item(ui, true, button).clicked();
-                ui.separator();
-                change = marks(ui, panel.is_some(), summary.as_deref());
-                ui.separator();
-                // Also without a tagger, to get one.
-                let button = Button::new("Tag automatically");
-                tags = item(ui, panel.is_some(), button).clicked();
-                let button = Button::new("Remove automatic tags");
-                untags = item(ui, panel.is_some(), button).clicked();
-                ui.separator();
-                let button = Button::new(copy::label(selection.len()))
-                    .shortcut_text(ui.ctx().format_shortcut(&COPY));
-                copies |= item(ui, true, button).clicked();
-                reveals = item(ui, true, Button::new(reveal::LABEL)).clicked();
-                let button = Button::new("Export tags to text files…");
-                exports = item(ui, export, button)
-                    .on_hover_text(EXPORT_HOVER)
-                    .clicked();
-            });
+        let id = Id::unique("picture menu");
+        let modal = popup(ctx, id, opened.at, |ui| {
+            let button = Button::new("Open").shortcut_text("Enter");
+            open |= item(ui, true, button).clicked();
+            ui.separator();
+            change = marks(ui, panel.is_some(), summary.as_deref());
+            ui.separator();
+            // Also without a tagger, to get one.
+            let button = Button::new("Tag automatically");
+            tags = item(ui, panel.is_some(), button).clicked();
+            let button = Button::new("Remove automatic tags");
+            untags = item(ui, panel.is_some(), button).clicked();
+            ui.separator();
+            let lines = file_lines(ui, selection.len());
+            copies |= lines.copy;
+            reveals = lines.reveal;
+            let button = Button::new("Export tags to text files…");
+            exports = item(ui, export, button)
+                .on_hover_text(EXPORT_HOVER)
+                .clicked();
+        });
 
         if let Some(change) = change
             && let Some(panel) = &mut panel
@@ -232,7 +219,6 @@ impl PictureMenu {
             panel.apply(change, targets);
         }
         let place = opened.place;
-        let outside = &modal.backdrop_response;
         if open {
             self.close();
             return Some(Chosen::Open(place));
@@ -257,26 +243,94 @@ impl PictureMenu {
             self.close();
             return Some(Chosen::Untag);
         }
-        if outside.secondary_clicked()
-            && let Some(at) = outside.interact_pointer_pos()
-        {
-            // On another picture, the menu moves there. Not through the window
-            // for managing tags.
-            let covered = panel.is_some_and(|panel| panel.managing());
-            match (!covered)
-                .then(|| grid.right_click(at, selection))
-                .flatten()
-            {
-                Some(place) => self.open(ctx, at, place, files),
-                None => self.close(),
+        match outside(ctx, &modal.backdrop_response) {
+            Some(Outside::RightClick(at)) => {
+                // On another picture, the menu moves there. Not through the
+                // window for managing tags.
+                let covered = panel.is_some_and(|panel| panel.managing());
+                match (!covered)
+                    .then(|| grid.right_click(at, selection))
+                    .flatten()
+                {
+                    Some(place) => self.open(ctx, at, place, files),
+                    None => self.close(),
+                }
+                ctx.request_repaint();
             }
-            ctx.request_repaint();
-        } else if outside.clicked() || outside.clicked_by(PointerButton::Middle) {
-            self.close();
-            ctx.request_repaint();
+            Some(Outside::Click) => {
+                self.close();
+                ctx.request_repaint();
+            }
+            None => {}
         }
         None
     }
+}
+
+/// Draws a menu on a picture at `at`, or as near as it stays within the window.
+/// It takes all clicks while it is open.
+pub fn popup<R>(
+    ctx: &egui::Context,
+    id: Id,
+    at: Pos2,
+    lines: impl FnOnce(&mut Ui) -> R,
+) -> egui::ModalResponse<R> {
+    let area = Area::new(id)
+        .kind(UiKind::Modal)
+        .order(Order::Foreground)
+        .sense(Sense::hover())
+        .fixed_pos(at);
+    let frame = egui::Frame::popup(&ctx.global_style())
+        .inner_margin(5.0)
+        .corner_radius(8);
+    egui::Modal::new(id)
+        .area(area)
+        .frame(frame)
+        .backdrop_color(Color32::TRANSPARENT)
+        .show(ctx, |ui| {
+            ui.set_width(WIDTH);
+            lines(ui)
+        })
+}
+
+/// What was chosen of the lines for a file.
+pub struct FileLines {
+    pub copy: bool,
+    pub reveal: bool,
+}
+
+/// The lines to copy `count` pictures, and to show the clicked one in the
+/// system's file manager.
+pub fn file_lines(ui: &mut Ui, count: usize) -> FileLines {
+    let button = Button::new(copy::label(count)).shortcut_text(ui.ctx().format_shortcut(&COPY));
+    let copy = item(ui, true, button).clicked();
+    let reveal = item(ui, true, Button::new(reveal::LABEL)).clicked();
+    FileLines { copy, reveal }
+}
+
+/// Whether a click now is how a Mac right-clicks without a second button: with
+/// Ctrl held.
+pub fn control_held(ctx: &egui::Context) -> bool {
+    let held = ctx.input(|input| input.modifiers);
+    ctx.os().is_mac() && held.ctrl && !held.command
+}
+
+/// A click outside an open menu.
+pub enum Outside {
+    /// With the right button, to have the menu there instead.
+    RightClick(Pos2),
+    Click,
+}
+
+/// What was clicked outside a menu, from what is behind it.
+pub fn outside(ctx: &egui::Context, backdrop: &Response) -> Option<Outside> {
+    let control = backdrop.clicked() && control_held(ctx);
+    if (backdrop.secondary_clicked() || control)
+        && let Some(at) = backdrop.interact_pointer_pos()
+    {
+        return Some(Outside::RightClick(at));
+    }
+    (backdrop.clicked() || backdrop.clicked_by(PointerButton::Middle)).then_some(Outside::Click)
 }
 
 /// One line of the menu.

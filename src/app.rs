@@ -1055,6 +1055,13 @@ impl eframe::App for BooruManager {
             self.menu.close();
         }
         self.menu.keys(ui.ctx());
+        // As does the one on the picture shown large.
+        if let Some(viewer) = &mut self.viewer {
+            if covered {
+                viewer.close_menu();
+            }
+            viewer.menu_keys(ui.ctx());
+        }
         if let Some(panel) = &mut self.tagging
             && !covered
             && let Folder::Listed(all, _) = &self.folder
@@ -1158,6 +1165,8 @@ impl eframe::App for BooruManager {
         // The files to copy what is selected of, if the keys for it were
         // pressed.
         let mut copy_of = None;
+        // What was asked to be done with the picture shown large.
+        let mut asked = None;
         // One picture fills its space to the edges.
         let mut central = egui::Frame::central_panel(ui.style());
         if self.viewer.is_some() {
@@ -1187,7 +1196,7 @@ impl eframe::App for BooruManager {
                         Picture::Ready(shown) => Some(shown),
                         Picture::Loading | Picture::Broken => None,
                     };
-                    viewer.show(ui, placeholder);
+                    asked = viewer.show(ui, placeholder);
                     self.sleep = viewer.sleep;
                     if let Some(auto) = &mut self.auto {
                         let files = self.found.as_ref().map_or(&*all, |found| &found.files);
@@ -1251,6 +1260,11 @@ impl eframe::App for BooruManager {
         }
         if let Some(files) = copy_of {
             self.copy_selected(&files, ui.ctx());
+        }
+        match asked {
+            Some(viewer::Asked::Copy(file)) => self.copier.copy(vec![file], ui.ctx()),
+            Some(viewer::Asked::Reveal(file)) => self.reveal.show(file, ui.ctx()),
+            None => {}
         }
         self.messages(ui.ctx(), central.response.rect);
         self.picture_menu(ui.ctx(), frame, right_clicked);

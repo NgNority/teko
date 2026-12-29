@@ -406,6 +406,10 @@ fn a_mac_takes_a_click_with_ctrl_for_a_right_click() {
     app.click_with(PointerButton::Primary, app.picture(1), control);
     assert!(app.menu.is_open());
     assert_eq!(app.selected(), [0, 1]);
+    // And on another picture, it moves the menu there.
+    app.click_with(PointerButton::Primary, app.picture(20), control);
+    assert!(app.menu.is_open());
+    assert_eq!(app.selected(), [20]);
 }
 
 #[test]

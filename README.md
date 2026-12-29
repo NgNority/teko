@@ -206,6 +206,19 @@ switch it. The queue stays while you go from picture to picture.
 
 While you type in the bar, the keys above are for what you type.
 
+Right-click the picture, or Ctrl-click it on a Mac, for a menu with two lines.
+The arrows and the bar of queued tags have none.
+
+- **Copy picture** copies the file on screen, as Cmd+C (Ctrl+C on Windows and
+  Linux) does, also without the menu, unless you are typing or have words
+  selected. See [Copying pictures](#copying-pictures).
+- **Show in Finder**, **Show in File Explorer** or **Show in folder** opens the
+  folder of the picture with it selected, as from the grid.
+
+Esc or a click elsewhere closes only the menu, and a right click elsewhere on
+the picture moves it there. While it is open, no key or wheel changes the
+picture.
+
 ### Tagging
 
 The panel at the right shows the tags, rating, stars and favorite of the selected

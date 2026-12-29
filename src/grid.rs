@@ -8,6 +8,7 @@ use eframe::egui::{
     self, Align2, Color32, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2,
 };
 
+use crate::picture_menu;
 use crate::selection::{Direction, Selection, step};
 use crate::thumbnails::{Picture, View};
 
@@ -290,7 +291,7 @@ impl Grid {
             (self.origin, self.area) = (origin, ui.clip_rect());
             let held = ui.input(|input| input.modifiers);
             // A Mac takes a click with Ctrl held for a right click.
-            let control_click = ui.ctx().os().is_mac() && held.ctrl && !held.command;
+            let control_click = picture_menu::control_held(ui.ctx());
             let primary = response.clicked_by(PointerButton::Primary);
             let secondary = response.secondary_clicked() || (primary && control_click);
             if (primary || secondary)

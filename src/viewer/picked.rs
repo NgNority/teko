@@ -101,14 +101,19 @@ impl Picked {
         }
     }
 
+    /// Where the bar is over `area`.
+    pub fn rect(area: Rect) -> Rect {
+        let width = WIDTH.min(area.width() - 2.0 * SIDES).max(0.0);
+        let left = area.center().x - width / 2.0;
+        Rect::from_min_size(pos2(left, area.top() + TOP).round(), vec2(width, HEIGHT))
+    }
+
     /// Draws the bar over the top of `area`, if something is queued.
     pub fn show(&mut self, ui: &mut egui::Ui, area: Rect) {
         if self.text.is_empty() {
             return;
         }
-        let width = WIDTH.min(area.width() - 2.0 * SIDES).max(0.0);
-        let left = area.center().x - width / 2.0;
-        let rect = Rect::from_min_size(pos2(left, area.top() + TOP).round(), vec2(width, HEIGHT));
+        let rect = Self::rect(area);
         // Or a drag or the wheel on it would move the picture beneath.
         let bar = ui.interact(rect, Self::field().with("bar"), Sense::click_and_drag());
         if bar.clicked() {
