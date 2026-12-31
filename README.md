@@ -16,10 +16,38 @@ folder, sorted by name. Folders given on the command line are added to it.
 
 On a Mac, `assets/macos/package.sh /Applications` builds `booru-manager.app` and
 puts it there, to open like any other app. Run it again after changing the code.
-It is signed for the Mac that builds it, so it is not one to hand out.
 
 On Linux, `assets/icon/linux/install.sh` adds the built app and its icon to your
 desktop's menu. Under Wayland the window has no icon without that.
+
+## Packages
+
+Each system's packages are made on that system, from a checkout of this
+repository. They go into `target/dist`. The version in their names is the one in
+`Cargo.toml`.
+
+| System | Command | Makes | Also needs |
+| --- | --- | --- | --- |
+| macOS | `assets/macos/package.sh --dmg` | a `.dmg` | |
+| Windows | `powershell -ExecutionPolicy Bypass -File assets\windows\package.ps1` | a `setup.exe` and a `.zip` | [Inno Setup 6](https://jrsoftware.org/isinfo.php) for the `setup.exe` |
+| Linux | `assets/linux/package.sh` | a `.deb` and an AppImage | `curl`, `dpkg-dev`, `desktop-file-utils` |
+
+- **macOS:** open the `.dmg` and drag the app to Applications. The app is not
+  notarized, so a Mac that downloaded it blocks it the first time. Allow it under
+  System Settings > Privacy & Security with "Open Anyway". A package is for the
+  kind of processor it was built on.
+- **Windows:** the `setup.exe` installs for the current user, without
+  administrator rights, and can be uninstalled from Settings. The `.zip` is
+  unpacked anywhere and needs no installing. Neither is signed, so Windows may
+  warn about an unknown publisher: "More info", then "Run anyway".
+- **Linux:** the `.deb` installs with `sudo apt install ./<file>.deb`. The
+  AppImage runs as it is once it is made executable. Under Wayland its window has
+  no icon. Both need a system at least as new as the one they were built on. Built
+  on Ubuntu 24.04, that is Ubuntu 24.04, Debian 13 or newer.
+
+Automatic tagging is in the packages for Apple silicon Macs and 64-bit x86
+Windows and Linux. Uninstalling keeps your library, settings and downloaded
+taggers.
 
 The icon is drawn in `assets/icon/cat.svg`. After changing it, run
 `assets/icon/make.py`, which makes the other files there.

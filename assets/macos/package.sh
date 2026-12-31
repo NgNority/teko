@@ -1,23 +1,32 @@
 #!/bin/sh
 # Builds booru-manager.app, which a Mac opens from Finder, Spotlight or the
 # Dock. It is signed for the computer that builds it and not notarized, so
-# another Mac refuses to open a downloaded copy.
+# another Mac blocks a downloaded copy until it is allowed there, under System
+# Settings > Privacy & Security.
 #
-# Usage: assets/macos/package.sh [<folder>]
+# Usage: assets/macos/package.sh [--dmg] [<folder>]
 # The app is put into <folder>, such as /Applications, replacing an older one
 # there. Without a folder it goes into Cargo's release folder.
+# With --dmg a disk image to copy the app from is made instead, and put into
+# <folder>, or without one into dist/ in Cargo's target folder.
 set -eu
 if [ "$(uname -s)" != Darwin ]; then
     echo "This makes a Mac app, so it needs a Mac." >&2
     exit 1
 fi
 root=$(cd "$(dirname "$0")/../.." && pwd)
+dmg=
+if [ "${1:-}" = --dmg ]; then
+    dmg=yes
+    shift
+fi
 destination=${1:+$(cd "$1" && pwd)}
 cd "$root"
 
 cargo build --release --locked
-built=$(cargo metadata --format-version 1 --no-deps |
-    sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')/release
+target=$(cargo metadata --format-version 1 --no-deps |
+    sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+built=$target/release
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 # The oldest macOS that the program and every library beside it were built for.
 # One library can need a newer one than the program does.
@@ -93,6 +102,20 @@ for library in "$app/Contents/MacOS/"*.dylib; do
     fi
 done
 codesign --force --sign - "$app"
+
+if [ -n "$dmg" ]; then
+    destination=${destination:-$target/dist}
+    mkdir -p "$destination"
+    # The app beside a way into Applications, to drag it there.
+    mkdir "$assembly/image"
+    mv "$app" "$assembly/image/"
+    ln -s /Applications "$assembly/image/Applications"
+    image=$destination/booru-manager-$version-macos-$(uname -m).dmg
+    hdiutil create -quiet -ov -format UDZO -volname booru-manager \
+        -srcfolder "$assembly/image" "$image"
+    echo "Made $image"
+    exit 0
+fi
 
 destination=${destination:-$built}
 rm -rf "$destination/booru-manager.app"
