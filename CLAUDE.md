@@ -33,3 +33,11 @@ cargo test
 - The plan lives in GitHub milestones and issues. Only the current milestone is
   planned.
 - Each issue is one pull request.
+
+## A public repository
+
+- Never write personal details, such as email addresses, home folder paths or
+  computer names, in files, commits, pull requests, comments or logs. CI checks
+  for the first two; run `python3 .github/scripts/check-personal.py` too.
+- Claude may merge its own pull requests. Never merge anyone else's: the owner
+  reviews those.

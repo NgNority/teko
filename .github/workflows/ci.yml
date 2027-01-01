@@ -1,16 +1,9 @@
 name: CI
 
-# Linux and Windows run on the owner's own PC, which is not always on. A job for
-# a runner that is off waits for it, and GitHub gives up after a day. The PC is
-# also in everyday use, so the jobs leave most of it free and never pile up.
-# macOS has no runner of its own, so it only runs when started by hand.
-
 on:
   push:
     branches: [main]
   pull_request:
-    # Closing a pull request cancels its runs that are still waiting.
-    types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
 
 permissions:
@@ -22,48 +15,24 @@ concurrency:
 
 jobs:
   check:
-    if: github.event.action != 'closed'
+    # GitHub's machines cost nothing only once the repository is public.
+    if: github.event.repository.private == false
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: Linux
-            shell: bash
-          - os: Windows
-            # Built into Windows. bash may turn out to be the one from WSL, and
-            # PowerShell scripts may be blocked.
-            shell: cmd
-    runs-on: [self-hosted, "${{ matrix.os }}"]
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    defaults:
-      run:
-        shell: ${{ matrix.shell }}
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-rust
 
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
-      - run: cargo build --release --locked
-
-  # On GitHub's machines, which cost minutes (ten for each one on macOS). Start it
-  # from the Actions tab with "Run workflow".
-  macos:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Update Rust
-        run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          rustup component add clippy rustfmt
-      - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked

@@ -207,3 +207,9 @@ picture files, and the app backs it up once a day. See
 
 [Technical details and full reference](docs/technical.md): how every feature
 behaves, making your own tagger work, building packages, and the benchmark.
+
+## License and contributing
+
+The code is under the [MIT License](LICENSE). The screenshots show other people's
+artwork, which that license does not cover. The packages carry the licenses of
+what they are built with. To help, see [CONTRIBUTING.md](CONTRIBUTING.md).

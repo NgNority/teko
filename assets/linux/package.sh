@@ -22,6 +22,11 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 destination=${1:+$(mkdir -p "$1" && cd "$1" && pwd)}
 cd "$root"
 
+# Nobody's folder names go into what is handed out.
+unit=$(printf '\037')
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~$unit--remap-path-prefix=$root=."
+export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$HOME=~"
+
 cargo build --release --locked
 target=$(cargo metadata --format-version 1 --no-deps |
     sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
@@ -76,6 +81,8 @@ fi
 ln -s ../lib/teko/teko "$tree/usr/bin/teko"
 mkdir -p "$tree/usr/share/doc/teko"
 install -m 644 "$target/package-ffmpeg/ffmpeg-licenses.txt" "$tree/usr/share/doc/teko/"
+install -m 644 LICENSE "$tree/usr/share/doc/teko/"
+python3 assets/notices.py "$tree/usr/share/doc/teko/third-party-notices.txt"
 for size in 16 24 32 48 64 128 256 512; do
     folder=$tree/usr/share/icons/hicolor/${size}x$size/apps
     mkdir -p "$folder"

@@ -70,6 +70,12 @@ try {
         Write-Warning "$missing Packing without it: videos will then need an FFmpeg installed on the computer."
         $videoFiles = @()
     }
+    # Nobody's folder names go into what is handed out.
+    $env:CARGO_ENCODED_RUSTFLAGS = @(
+        "--remap-path-prefix=$env:USERPROFILE=~"
+        "--remap-path-prefix=$((Get-Location).Path)=."
+        '-Clink-arg=/PDBALTPATH:%_PDB%'
+    ) -join [char]0x1f
     cargo build --release --locked
     if ($LASTEXITCODE -ne 0) { throw 'The build failed. Nothing was packed.' }
 } finally {
@@ -91,6 +97,10 @@ Copy-Item (Join-Path $built 'teko.exe') $files
 Copy-Item (Join-Path $built '*.dll') $files
 $videoFiles | Copy-Item -Destination $files
 $runtime | Copy-Item -Destination $files
+$repository = Join-Path $PSScriptRoot '..\..'
+Copy-Item (Join-Path $repository 'LICENSE') $files
+python (Join-Path $repository 'assets\notices.py') (Join-Path $files 'third-party-notices.txt')
+if ($LASTEXITCODE -ne 0) { throw 'The licences could not be gathered. Nothing was packed.' }
 
 $zip = Join-Path $Destination "teko-$version-windows-x64.zip"
 Compress-Archive -Path $files -DestinationPath $zip -Force

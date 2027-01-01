@@ -23,6 +23,11 @@ fi
 destination=${1:+$(cd "$1" && pwd)}
 cd "$root"
 
+# Nobody's folder names go into what is handed out.
+unit=$(printf '\037')
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~$unit--remap-path-prefix=$root=."
+export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$HOME=~"
+
 cargo build --release --locked
 target=$(cargo metadata --format-version 1 --no-deps |
     sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
@@ -56,6 +61,8 @@ cp assets/icon/teko.icns "$app/Contents/Resources/"
 # Beside the program, where it looks for them first.
 cp "$target/package-ffmpeg/ffmpeg" "$target/package-ffmpeg/ffprobe" "$app/Contents/MacOS/"
 cp "$target/package-ffmpeg/ffmpeg-licenses.txt" "$app/Contents/Resources/"
+cp LICENSE "$app/Contents/Resources/"
+python3 assets/notices.py "$app/Contents/Resources/third-party-notices.txt"
 
 reason="Teko shows the pictures in your library folders."
 cat >"$app/Contents/Info.plist" <<END

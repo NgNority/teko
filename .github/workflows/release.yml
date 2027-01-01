@@ -2,7 +2,8 @@ name: Release
 
 # Builds the packages for every system and puts them on a release page. It runs
 # only when someone starts it, never on a merge: docs/technical.md, under "Releases".
-# Everything runs on the owner's own runners, on Linux, Windows and a Mac.
+# Everything runs on GitHub's machines, which cost nothing once the repository is
+# public. While it is private nothing here runs.
 # On a pull request that changes how this is done, it builds the packages and
 # releases nothing.
 
@@ -40,8 +41,8 @@ jobs:
   # A draft for the packages to go to. Nobody else sees it, and it has no tag,
   # until the last job publishes it.
   draft:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, Linux]
+    if: github.event_name == 'workflow_dispatch' && github.event.repository.private == false
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
@@ -77,7 +78,9 @@ jobs:
               tag_name: tag,
               target_commitish: context.sha,
               name: `Teko ${version}`,
-              body: 'Nothing is signed, so macOS and Windows warn before the first start. ' +
+              body: (version === '0.1.1' ? 'Teko was called booru-manager before. macOS will probably ask ' +
+                'for folder access again, and on a Mac, delete the old booru-manager.app yourself.\n\n' : '') +
+                'Nothing is signed, so macOS and Windows warn before the first start. ' +
                 `[How to install](${context.payload.repository.html_url}/blob/${tag}/docs/technical.md#packages).`,
               generate_release_notes: true,
               draft: true,
@@ -86,8 +89,8 @@ jobs:
 
   linux:
     needs: draft
-    if: ${{ !cancelled() && (needs.draft.result == 'success' || github.event_name == 'pull_request') }}
-    runs-on: [self-hosted, Linux]
+    if: ${{ !cancelled() && !github.event.repository.private && (needs.draft.result == 'success' || github.event_name == 'pull_request') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: write
@@ -95,13 +98,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # The runner's Ubuntu is newer than most, and what is built on it does not
-      # run on older ones. So this is built in Ubuntu 24.04, kept in a folder.
+      - name: Install what the build needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils dpkg-dev \
+            nasm meson ninja-build pkg-config gcc-mingw-w64-x86-64
+      - uses: ./.github/actions/setup-rust
+      # With FFmpeg at hand, the video tests run too.
+      - run: assets/ffmpeg/build.sh target/package-ffmpeg
+      - run: TEKO_FFMPEG="$PWD/target/package-ffmpeg" cargo test --locked
+      - run: rm -rf dist && assets/linux/package.sh dist
       - run: >-
-          .github/scripts/in-ubuntu-24.04.sh "$RUNNER_TOOL_CACHE/booru-manager/ubuntu-24.04"
-          'assets/ffmpeg/build.sh /root/target/package-ffmpeg &&
-          TEKO_FFMPEG=/root/target/package-ffmpeg cargo test --locked &&
-          rm -rf dist && assets/linux/package.sh dist'
+          python3 .github/scripts/check-personal.py --packages
+          target/release/teko target/release/*.so target/package-ffmpeg
       - run: ls -l dist
       - if: needs.draft.result == 'success'
         uses: ./.github/actions/upload-to-release
@@ -112,16 +121,19 @@ jobs:
   # The FFmpeg that reads videos is built on Linux, also the one for Windows.
   ffmpeg-windows:
     needs: draft
-    if: ${{ !cancelled() && (needs.draft.result == 'success' || github.event_name == 'pull_request') }}
-    runs-on: [self-hosted, Linux]
+    if: ${{ !cancelled() && !github.event.repository.private && (needs.draft.result == 'success' || github.event_name == 'pull_request') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: >-
-          .github/scripts/in-ubuntu-24.04.sh "$RUNNER_TOOL_CACHE/booru-manager/ubuntu-24.04"
-          'rm -rf ffmpeg-windows && assets/ffmpeg/build.sh --windows ffmpeg-windows'
+      - name: Install what the build needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils dpkg-dev \
+            nasm meson ninja-build pkg-config gcc-mingw-w64-x86-64
+      - run: assets/ffmpeg/build.sh --windows ffmpeg-windows
       - uses: actions/upload-artifact@v7
         with:
           name: ffmpeg-windows
@@ -131,25 +143,23 @@ jobs:
 
   windows:
     needs: [draft, ffmpeg-windows]
-    if: ${{ !cancelled() && needs.ffmpeg-windows.result == 'success' }}
-    runs-on: [self-hosted, Windows]
+    if: ${{ !cancelled() && !github.event.repository.private && needs.ffmpeg-windows.result == 'success' }}
+    runs-on: windows-latest
     timeout-minutes: 90
     permissions:
       contents: write
     defaults:
       run:
-        # As in ci.yml: PowerShell scripts may be blocked, and bash may be WSL's.
         shell: cmd
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
-      # The runner's account cannot use an Inno Setup installed for a person, so
-      # it has a portable one of its own in the tool folder.
+      # Not every image of GitHub's has it, and this one is the same each time.
       - name: Set up Inno Setup
         run: |
-          set "DIR=%RUNNER_TOOL_CACHE%\booru-manager\inno-6.7.3"
+          set "DIR=%RUNNER_TOOL_CACHE%\teko\inno-6.7.3"
           set "GET=%RUNNER_TEMP%\innosetup.exe"
           if exist "%DIR%\ISCC.exe" goto found
           curl.exe --proto =https --tlsv1.2 -sSfL https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe -o "%GET%" || exit /b 1
@@ -167,6 +177,7 @@ jobs:
           cargo test --locked
       - run: powershell -ExecutionPolicy Bypass -File assets\windows\package.ps1 dist -FFmpeg ffmpeg-windows
       - run: dir dist
+      - run: python .github/scripts/check-personal.py --packages target\package-windows
       - if: needs.draft.result == 'success'
         uses: ./.github/actions/upload-to-release
         with:
@@ -175,8 +186,8 @@ jobs:
 
   macos:
     needs: draft
-    if: ${{ !cancelled() && (needs.draft.result == 'success' || github.event_name == 'pull_request') }}
-    runs-on: [self-hosted, macOS]
+    if: ${{ !cancelled() && !github.event.repository.private && (needs.draft.result == 'success' || github.event_name == 'pull_request') }}
+    runs-on: macos-latest
     timeout-minutes: 90
     permissions:
       contents: write
@@ -186,9 +197,12 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
       # With FFmpeg at hand, the video tests run too.
-      - run: assets/ffmpeg/build.sh "$CARGO_TARGET_DIR/package-ffmpeg"
-      - run: TEKO_FFMPEG="$CARGO_TARGET_DIR/package-ffmpeg" cargo test --locked
+      - run: assets/ffmpeg/build.sh target/package-ffmpeg
+      - run: TEKO_FFMPEG="$PWD/target/package-ffmpeg" cargo test --locked
       - run: rm -rf dist && mkdir dist && assets/macos/package.sh --dmg dist
+      - run: >-
+          python3 .github/scripts/check-personal.py --packages
+          target/release/teko target/release/*.dylib target/package-ffmpeg
       - run: ls -l dist
       - if: needs.draft.result == 'success'
         uses: ./.github/actions/upload-to-release
@@ -200,7 +214,7 @@ jobs:
   publish:
     needs: [draft, linux, windows, macos]
     if: github.event_name == 'workflow_dispatch' && !inputs.draft
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:

@@ -9,7 +9,7 @@ Windows and on Linux. The Mac was measured on commit `e35a499` and Windows on
 
 **Every bar is met on Windows. On the Mac all are met but one: with 100,000
 pictures that carry both hand-given and automatic tags, the app can take more
-than 2 seconds to be ready.** the owner accepted that on the same day, as the Mac
+than 2 seconds to be ready.** The owner accepted that on the same day, as the Mac
 was very busy and the app was still up in under 5 seconds
 (issue 109).
 
@@ -65,7 +65,7 @@ On the Mac's sample pictures, WD canary gave one GIF two characters who do not
 seem to be in it (at 66% and 64%) and missed the character in another picture.
 RAM++ gives very general words.
 
-the owner then tagged their own pictures and reported that tagging worked
+The owner then tagged their own pictures and reported that tagging worked
 perfectly fine.
 
 ### Windows

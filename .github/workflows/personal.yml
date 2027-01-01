@@ -1,0 +1,34 @@
+name: Personal details
+
+# Catches an email address or a home folder path before it is merged. It is also
+# run on main, in case something was merged without waiting for it.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # GitHub's machines cost nothing only once the repository is public.
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The branch's own commits, not the merge that GitHub makes to test it.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 .github/scripts/check-personal.py
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
