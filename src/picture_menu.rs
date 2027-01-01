@@ -11,7 +11,7 @@ use eframe::egui::{
     PointerButton, Pos2, Response, RichText, Sense, Separator, Ui, UiKind, WidgetInfo, vec2,
 };
 
-use crate::copy;
+use crate::copy::{self, What};
 use crate::grid::Grid;
 use crate::reveal;
 use crate::selection::Selection;
@@ -63,6 +63,8 @@ struct Opened {
     /// The picture that was right-clicked, and its place among the files.
     file: PathBuf,
     place: usize,
+    /// How many files are selected and what they are, once looked at.
+    selected: Option<(usize, What)>,
     /// What the selected pictures have, once the library has said.
     summary: Option<Arc<Summary>>,
     /// Enter was pressed, to open the picture.
@@ -90,6 +92,7 @@ impl PictureMenu {
             at,
             file: file.clone(),
             place,
+            selected: None,
             summary: None,
             enter: false,
             copy: false,
@@ -186,6 +189,18 @@ impl PictureMenu {
             opened.summary = Some(summary);
         }
 
+        // Looked at once, and not in every frame: all may be selected.
+        let count = selection.len();
+        let what = match opened.selected {
+            Some((counted, what)) if counted == count => what,
+            _ => {
+                let chosen = selection.chosen();
+                let what = What::of(chosen.filter_map(|place| files.get(place)));
+                opened.selected = Some((count, what));
+                what
+            }
+        };
+
         let summary = opened.summary.clone();
         let (mut open, mut change) = (opened.enter, None);
         let mut copies = opened.copy;
@@ -204,7 +219,7 @@ impl PictureMenu {
             let button = Button::new("Remove automatic tags");
             untags = item(ui, panel.is_some(), button).clicked();
             ui.separator();
-            let lines = file_lines(ui, selection.len());
+            let lines = file_lines(ui, count, what);
             copies |= lines.copy;
             reveals = lines.reveal;
             let button = Button::new("Export tags to text files…");
@@ -299,10 +314,11 @@ pub struct FileLines {
     pub reveal: bool,
 }
 
-/// The lines to copy `count` pictures, and to show the clicked one in the
+/// The lines to copy `count` files, and to show the clicked one in the
 /// system's file manager.
-pub fn file_lines(ui: &mut Ui, count: usize) -> FileLines {
-    let button = Button::new(copy::label(count)).shortcut_text(ui.ctx().format_shortcut(&COPY));
+pub fn file_lines(ui: &mut Ui, count: usize, what: What) -> FileLines {
+    let button =
+        Button::new(copy::label(count, what)).shortcut_text(ui.ctx().format_shortcut(&COPY));
     let copy = item(ui, true, button).clicked();
     let reveal = item(ui, true, Button::new(reveal::LABEL)).clicked();
     FileLines { copy, reveal }

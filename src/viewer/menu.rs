@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use eframe::egui::{self, Event, Id, Key, PointerButton, Pos2, Response};
 
 use super::Viewer;
+use crate::copy::What;
 use crate::picture_menu::{self, Outside};
 
 /// What is for the window to do with the file on screen.
@@ -89,7 +90,8 @@ impl Viewer {
             return;
         };
         let id = Id::unique("menu on the picture shown large");
-        let modal = picture_menu::popup(ctx, id, at, |ui| picture_menu::file_lines(ui, 1));
+        let what = What::of([&self.files[self.index]]);
+        let modal = picture_menu::popup(ctx, id, at, |ui| picture_menu::file_lines(ui, 1, what));
         if modal.inner.copy {
             self.copy();
             self.close_menu();

@@ -246,7 +246,9 @@ on the whole selection.
   cover this.
 - **Copy picture**, or "Copy 3 pictures" with three selected, copies what is
   selected to paste into another app, as Cmd+C (Ctrl+C on Windows and Linux)
-  does, also without the menu. See [Copying pictures](#copying-pictures).
+  does, also without the menu. With videos the line says "Copy video" or "Copy 3
+  videos", and "Copy 3 files" for some of each. See
+  [Copying pictures](#copying-pictures).
 - **Show in Finder** on a Mac, **Show in File Explorer** on Windows or **Show
   in folder** on Linux opens the folder of the picture you clicked, with it
   selected. On Linux, a file manager that cannot select it only opens the
@@ -258,7 +260,7 @@ Esc or a click elsewhere closes the menu and leaves the selection as it is.
 
 ### Copying pictures
 
-What is copied is the original file, one or many, stills or GIFs. Pasting into a
+What is copied is the original file, one or many, stills, GIFs or videos. Pasting into a
 folder makes copies of the files, in the order of the grid, and a chat app
 attaches them, so a GIF keeps moving where the app plays GIFs. One still picture
 is also copied as an image, at full size, the right way up and with its
@@ -313,9 +315,9 @@ While you type in the bar, the keys above are for what you type.
 Right-click the picture, or Ctrl-click it on a Mac, for a menu with two lines.
 The arrows and the bar of queued tags have none.
 
-- **Copy picture** copies the file on screen, as Cmd+C (Ctrl+C on Windows and
-  Linux) does, also without the menu, unless you are typing or have words
-  selected. See [Copying pictures](#copying-pictures).
+- **Copy picture**, or **Copy video** on a video, copies the file on screen, as
+  Cmd+C (Ctrl+C on Windows and Linux) does, also without the menu, unless you
+  are typing or have words selected. See [Copying pictures](#copying-pictures).
 - **Show in Finder**, **Show in File Explorer** or **Show in folder** opens the
   folder of the picture with it selected, as from the grid.
 

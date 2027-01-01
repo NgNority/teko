@@ -51,9 +51,21 @@ fn copy(files: &[PathBuf]) -> Put {
 
 #[test]
 fn the_line_says_how_many_it_copies() {
-    assert_eq!(label(1), "Copy picture");
-    assert_eq!(label(3), "Copy 3 pictures");
-    assert_eq!(label(12_000), "Copy 12,000 pictures");
+    assert_eq!(label(1, What::Pictures), "Copy picture");
+    assert_eq!(label(3, What::Pictures), "Copy 3 pictures");
+    assert_eq!(label(12_000, What::Pictures), "Copy 12,000 pictures");
+    assert_eq!(label(1, What::Videos), "Copy video");
+    assert_eq!(label(3, What::Videos), "Copy 3 videos");
+    assert_eq!(label(3, What::Both), "Copy 3 files");
+}
+
+#[test]
+fn videos_are_told_from_pictures_by_their_names() {
+    let of = |names: &[&str]| What::of(&names.iter().map(PathBuf::from).collect::<Vec<_>>());
+    assert_eq!(of(&["a.png", "b.gif", "c.webp"]), What::Pictures);
+    assert_eq!(of(&["a.mp4", "b.WEBM"]), What::Videos);
+    assert_eq!(of(&["a.mp4", "b.jpg"]), What::Both);
+    assert_eq!(of(&["b.jpg", "a.mp4"]), What::Both);
 }
 
 #[test]
@@ -185,7 +197,7 @@ fn the_others_are_copied_and_the_missing_are_counted() {
 #[test]
 fn both_reasons_are_counted() {
     assert_eq!(
-        some_are_missing(2_000, 1_200, 1),
+        some_are_missing(2_000, What::Pictures, 1_200, 1),
         "Copied 799 of 2,000 pictures: 1,200 are no longer there and 1 could not be read."
     );
 }

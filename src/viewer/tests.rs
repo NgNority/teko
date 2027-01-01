@@ -750,6 +750,19 @@ fn a_right_click_opens_the_menu_at_the_pointer() {
 }
 
 #[test]
+fn on_a_video_it_copies_a_video() {
+    let mut open = Open::new("viewer-menu-video", 1);
+    // Only its name is looked at for the menu.
+    let mut video = open.file();
+    video.set_extension("mp4");
+    open.viewer.files = Arc::from([video.clone()]);
+    open.right_click(MIDDLE);
+    assert!(open.line("Copy picture").is_none());
+    open.choose("Copy video");
+    assert_eq!(open.asked, [Asked::Copy(video)]);
+}
+
+#[test]
 fn it_stays_within_the_window() {
     let mut open = Open::new("viewer-menu-corner", 1);
     open.right_click(pos2(798.0, 598.0));

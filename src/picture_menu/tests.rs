@@ -449,6 +449,26 @@ fn the_copy_line_says_how_many_and_is_above_show_in_folder() {
 }
 
 #[test]
+fn the_copy_line_calls_a_video_a_video() {
+    let mut app = App::new("menu-copy-video");
+    let (first, second) = (app.picture(0), app.picture(1));
+    let mut files = app.files.to_vec();
+    files[0].set_extension("mp4");
+    app.files = Arc::from(files);
+    app.settle();
+
+    app.right_click(first);
+    app.click(app.find("Copy video"));
+    assert_eq!(app.chosen, [Chosen::Copy]);
+
+    // A video and a picture.
+    app.click(first);
+    app.click_with(PointerButton::Primary, second, Modifiers::COMMAND);
+    app.right_click(second);
+    app.find("Copy 2 files");
+}
+
+#[test]
 fn the_keys_for_copying_work_in_the_grid_and_in_the_menu() {
     let mut app = App::new("menu-copy-keys");
     app.select_two();

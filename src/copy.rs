@@ -24,6 +24,7 @@ use crate::full::LARGEST;
 use crate::moving;
 use crate::number::grouped;
 use crate::priority;
+use crate::video;
 
 #[cfg(all(unix, not(target_os = "macos")))]
 #[path = "copy/linux.rs"]
@@ -37,11 +38,47 @@ mod system;
 #[cfg(windows)]
 pub use system::owned_by;
 
-/// What the menu's line for it says, with this many pictures selected.
-pub fn label(count: usize) -> String {
-    match count {
-        1 => "Copy picture".to_owned(),
-        count => format!("Copy {} pictures", grouped(count)),
+/// What some files are, to call them by name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum What {
+    Pictures,
+    Videos,
+    /// Some of each.
+    Both,
+}
+
+impl What {
+    pub fn of<'a>(files: impl IntoIterator<Item = &'a PathBuf>) -> Self {
+        let (mut pictures, mut videos) = (false, false);
+        for file in files {
+            if video::is_video(file) {
+                videos = true;
+            } else {
+                pictures = true;
+            }
+            if pictures && videos {
+                return Self::Both;
+            }
+        }
+        if videos { Self::Videos } else { Self::Pictures }
+    }
+
+    /// The word for more than one of them.
+    fn many(self) -> &'static str {
+        match self {
+            Self::Pictures => "pictures",
+            Self::Videos => "videos",
+            Self::Both => "files",
+        }
+    }
+}
+
+/// What the menu's line for it says, with this many files selected.
+pub fn label(count: usize, what: What) -> String {
+    match (count, what) {
+        (1, What::Videos) => "Copy video".to_owned(),
+        (1, _) => "Copy picture".to_owned(),
+        (count, what) => format!("Copy {} {}", grouped(count), what.many()),
     }
 }
 
@@ -153,6 +190,7 @@ fn prepare(
     wanted: &dyn Fn() -> bool,
 ) -> Option<(Option<Contents>, Option<String>)> {
     let asked = files.len();
+    let what = What::of(&files);
     let mut there = Vec::with_capacity(asked);
     let (mut gone, mut unreadable) = (0, 0);
     let mut first_problem = None;
@@ -175,7 +213,7 @@ fn prepare(
     }
     let problem = first_problem.map(|(file, error)| {
         if asked > 1 {
-            return some_are_missing(asked, gone, unreadable);
+            return some_are_missing(asked, what, gone, unreadable);
         }
         // Why first, as a long path may be cut off.
         if error.kind() == io::ErrorKind::NotFound {
@@ -206,7 +244,7 @@ fn prepare(
 
 /// What to say when `gone` of `asked` files are not there and `unreadable` of
 /// them cannot be read. The others are copied.
-fn some_are_missing(asked: usize, gone: usize, unreadable: usize) -> String {
+fn some_are_missing(asked: usize, what: What, gone: usize, unreadable: usize) -> String {
     let count = |count: usize, one: &str, more: &str| match count {
         0 => None,
         1 => Some(format!("1 {one}")),
@@ -222,12 +260,17 @@ fn some_are_missing(asked: usize, gone: usize, unreadable: usize) -> String {
     let why = why.join(" and ");
     let copied = asked - gone - unreadable;
     if copied == 0 {
-        format!("None of the {} pictures was copied: {why}.", grouped(asked))
+        format!(
+            "None of the {} {} was copied: {why}.",
+            grouped(asked),
+            what.many()
+        )
     } else {
         format!(
-            "Copied {} of {} pictures: {why}.",
+            "Copied {} of {} {}: {why}.",
             grouped(copied),
-            grouped(asked)
+            grouped(asked),
+            what.many()
         )
     }
 }
