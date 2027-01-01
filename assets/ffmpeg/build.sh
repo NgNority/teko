@@ -92,7 +92,8 @@ if [ ! -f "$stamp" ]; then
     command -v pkg-config >/dev/null 2>&1 || lacking="$lacking pkgconf==2.5.1.post1"
     if [ -n "$lacking" ]; then
         tools=$target/ffmpeg/tools
-        python3 -m venv "$tools"
+        # Afresh: one left from an earlier build, or restored from a cache, may not run.
+        python3 -m venv --clear "$tools"
         # shellcheck disable=SC2086 # One word for each.
         "$tools/bin/pip" install --quiet $lacking
         PATH=$tools/bin:$PATH
