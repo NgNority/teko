@@ -81,6 +81,49 @@ taggers.
 The icon is drawn in `assets/icon/cat.svg`. After changing it, run
 `assets/icon/make.py`, which makes the other files there.
 
+## Releases
+
+A release puts every system's packages on the repository's
+[Releases page](https://github.com/NgNority/booru-manager-v2/releases). It is
+made only when someone decides on one, never by a merge.
+
+1. Set `version` in `Cargo.toml` to the new version, run `cargo check` so that
+   `Cargo.lock` follows, and merge that into `main`. A version that has been
+   released is refused.
+2. Start it: on the Actions tab, "Release", then "Run workflow". Or run
+   `gh api -X POST repos/NgNority/booru-manager-v2/actions/workflows/release.yml/dispatches -f ref=main`.
+
+The packages are built on the self-hosted runners, so those computers have to be
+on, and nothing is paid for. The tests run on each system first.
+
+The release is published once all of the packages are on it. If one system
+fails, it stays a draft, which only collaborators can see: "Re-run failed jobs"
+on the run finishes it. To try the whole thing without publishing, tick "Leave
+the release as a draft", or add `-f 'inputs[draft]=true'` to the command, and
+delete the draft afterwards.
+
+### The runners
+
+What each computer has for this. Everything is in the runner's own folders, and
+no job needs an administrator.
+
+- **Linux** (Ubuntu 26.04 under WSL): its packages would not run on older
+  systems, so they are built in an Ubuntu 24.04, about 2 GB, that the job makes
+  once in the runner's tool folder, under `booru-manager/ubuntu-24.04`. This
+  uses `bubblewrap`, which that Ubuntu already has.
+  The FFmpeg for all of Linux and for Windows is built in it, with `mingw-w64`. Delete the folder to have it
+  made again.
+- **Windows:** the runner's account cannot use a program installed for a person,
+  so the job puts a portable Inno Setup 6.7.3 in the tool folder, under
+  `booru-manager\inno-6.7.3`.
+- **macOS:** a runner added by hand on an Apple silicon Mac with the Xcode
+  command line tools, which FFmpeg's build also uses, in `~/actions-runner-booru-manager`. Follow GitHub's
+  Settings > Actions > Runners > "New self-hosted runner", then
+  `./svc.sh install && ./svc.sh start` there, so that it starts at login.
+  `./svc.sh uninstall` and `./config.sh remove` take it away again.
+
+Each runner also gets a Rust of its own in its tool folder.
+
 ## Settings
 
 The gear near the right end of the top bar, or Cmd or Ctrl+`,`, opens the settings in

@@ -1,0 +1,36 @@
+name: Add packages to the release
+description: Adds every file in a folder to a release, replacing any of the same name
+
+inputs:
+  release:
+    description: The release's id
+    required: true
+  folder:
+    description: The folder with the packages
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # A script, so that it is the same on every system.
+    - uses: actions/github-script@v9
+      env:
+        RELEASE: ${{ inputs.release }}
+        FOLDER: ${{ inputs.folder }}
+      with:
+        script: |
+          const fs = require('fs')
+          const path = require('path')
+          const release = { ...context.repo, release_id: Number(process.env.RELEASE) }
+          const names = fs.readdirSync(process.env.FOLDER)
+          if (!names.length) throw new Error('There are no packages to add.')
+          const assets = await github.paginate(github.rest.repos.listReleaseAssets, release)
+          for (const name of names) {
+            // There from an earlier try of this job.
+            for (const old of assets.filter(asset => asset.name === name)) {
+              await github.rest.repos.deleteReleaseAsset({ ...context.repo, asset_id: old.id })
+            }
+            const data = fs.readFileSync(path.join(process.env.FOLDER, name))
+            await github.rest.repos.uploadReleaseAsset({ ...release, name, data })
+            core.info(`Added ${name}`)
+          }

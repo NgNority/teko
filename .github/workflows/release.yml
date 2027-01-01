@@ -1,0 +1,217 @@
+name: Release
+
+# Builds the packages for every system and puts them on a release page. It runs
+# only when someone starts it, never on a merge: docs/technical.md, under "Releases".
+# Everything runs on the owner's own runners, on Linux, Windows and a Mac.
+# On a pull request that changes how this is done, it builds the packages and
+# releases nothing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Leave the release as a draft, which only collaborators can see
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/actions/**
+      - .github/scripts/**
+      - assets/ffmpeg/**
+      - assets/icon/**
+      - assets/linux/**
+      - assets/macos/**
+      - assets/windows/**
+
+permissions:
+  contents: read
+
+# Releases go one at a time, so that two starts do not work on the same draft.
+concurrency:
+  group: release-${{ github.event.pull_request.number || 'run' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  # A draft for the packages to go to. Nobody else sees it, and it has no tag,
+  # until the last job publishes it.
+  draft:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, Linux]
+    permissions:
+      contents: write
+    outputs:
+      release: ${{ steps.create.outputs.result }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: create
+        uses: actions/github-script@v9
+        env:
+          DRAFT_ONLY: ${{ inputs.draft }}
+        with:
+          result-encoding: string
+          script: |
+            if (context.ref !== 'refs/heads/main' && process.env.DRAFT_ONLY !== 'true') {
+              throw new Error('Only main is released. Another branch can only make a draft.')
+            }
+            const manifest = require('fs').readFileSync('Cargo.toml', 'utf8')
+            const version = manifest.match(/^version = "(.+)"/m)[1]
+            const tag = `v${version}`
+            const taken = `${tag} is already released. Raise the version in Cargo.toml first.`
+            const releases = await github.paginate(github.rest.repos.listReleases, context.repo)
+            for (const old of releases.filter(release => release.tag_name === tag)) {
+              if (!old.draft) throw new Error(taken)
+              await github.rest.repos.deleteRelease({ ...context.repo, release_id: old.id })
+            }
+            // A tag with no release would be released as it is, not this commit.
+            const tags = await github.rest.git.listMatchingRefs({ ...context.repo, ref: `tags/${tag}` })
+            if (tags.data.some(found => found.ref === `refs/tags/${tag}`)) throw new Error(taken)
+            const created = await github.rest.repos.createRelease({
+              ...context.repo,
+              tag_name: tag,
+              target_commitish: context.sha,
+              name: `booru-manager ${version}`,
+              body: 'Nothing is signed, so macOS and Windows warn before the first start. ' +
+                `[How to install](${context.payload.repository.html_url}/blob/${tag}/docs/technical.md#packages).`,
+              generate_release_notes: true,
+              draft: true,
+            })
+            return String(created.data.id)
+
+  linux:
+    needs: draft
+    if: ${{ !cancelled() && (needs.draft.result == 'success' || github.event_name == 'pull_request') }}
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The runner's Ubuntu is newer than most, and what is built on it does not
+      # run on older ones. So this is built in Ubuntu 24.04, kept in a folder.
+      - run: >-
+          .github/scripts/in-ubuntu-24.04.sh "$RUNNER_TOOL_CACHE/booru-manager/ubuntu-24.04"
+          'assets/ffmpeg/build.sh /root/target/package-ffmpeg &&
+          BOORU_MANAGER_FFMPEG=/root/target/package-ffmpeg cargo test --locked &&
+          rm -rf dist && assets/linux/package.sh dist'
+      - run: ls -l dist
+      - if: needs.draft.result == 'success'
+        uses: ./.github/actions/upload-to-release
+        with:
+          release: ${{ needs.draft.outputs.release }}
+          folder: dist
+
+  # The FFmpeg that reads videos is built on Linux, also the one for Windows.
+  ffmpeg-windows:
+    needs: draft
+    if: ${{ !cancelled() && (needs.draft.result == 'success' || github.event_name == 'pull_request') }}
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: >-
+          .github/scripts/in-ubuntu-24.04.sh "$RUNNER_TOOL_CACHE/booru-manager/ubuntu-24.04"
+          'rm -rf ffmpeg-windows && assets/ffmpeg/build.sh --windows ffmpeg-windows'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-windows
+          path: ffmpeg-windows
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    needs: [draft, ffmpeg-windows]
+    if: ${{ !cancelled() && needs.ffmpeg-windows.result == 'success' }}
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    defaults:
+      run:
+        # As in ci.yml: PowerShell scripts may be blocked, and bash may be WSL's.
+        shell: cmd
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      # The runner's account cannot use an Inno Setup installed for a person, so
+      # it has a portable one of its own in the tool folder.
+      - name: Set up Inno Setup
+        run: |
+          set "DIR=%RUNNER_TOOL_CACHE%\booru-manager\inno-6.7.3"
+          set "GET=%RUNNER_TEMP%\innosetup.exe"
+          if exist "%DIR%\ISCC.exe" goto found
+          curl.exe --proto =https --tlsv1.2 -sSfL https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe -o "%GET%" || exit /b 1
+          certutil -hashfile "%GET%" SHA256 | findstr /i /x 9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732 >nul || (echo ::error::Inno Setup's checksum does not match & exit /b 1)
+          "%GET%" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /PORTABLE=1 /DIR="%DIR%" || exit /b 1
+          :found
+          >>"%GITHUB_PATH%" echo %DIR%
+      - uses: actions/download-artifact@v8
+        with:
+          name: ffmpeg-windows
+          path: ffmpeg-windows
+      # With FFmpeg at hand, the video tests run too.
+      - run: |
+          set "BOORU_MANAGER_FFMPEG=%CD%\ffmpeg-windows"
+          cargo test --locked
+      - run: powershell -ExecutionPolicy Bypass -File assets\windows\package.ps1 dist -FFmpeg ffmpeg-windows
+      - run: dir dist
+      - if: needs.draft.result == 'success'
+        uses: ./.github/actions/upload-to-release
+        with:
+          release: ${{ needs.draft.outputs.release }}
+          folder: dist
+
+  macos:
+    needs: draft
+    if: ${{ !cancelled() && (needs.draft.result == 'success' || github.event_name == 'pull_request') }}
+    runs-on: [self-hosted, macOS]
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      # With FFmpeg at hand, the video tests run too.
+      - run: assets/ffmpeg/build.sh "$CARGO_TARGET_DIR/package-ffmpeg"
+      - run: BOORU_MANAGER_FFMPEG="$CARGO_TARGET_DIR/package-ffmpeg" cargo test --locked
+      - run: rm -rf dist && mkdir dist && assets/macos/package.sh --dmg dist
+      - run: ls -l dist
+      - if: needs.draft.result == 'success'
+        uses: ./.github/actions/upload-to-release
+        with:
+          release: ${{ needs.draft.outputs.release }}
+          folder: dist
+
+  # Only once every system's packages are there.
+  publish:
+    needs: [draft, linux, windows, macos]
+    if: github.event_name == 'workflow_dispatch' && !inputs.draft
+    runs-on: [self-hosted, Linux]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/github-script@v9
+        env:
+          RELEASE: ${{ needs.draft.outputs.release }}
+        with:
+          script: |
+            await github.rest.repos.updateRelease({
+              ...context.repo,
+              release_id: Number(process.env.RELEASE),
+              draft: false,
+              make_latest: 'true',
+            })
