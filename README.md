@@ -4,7 +4,9 @@ A desktop app that tags your picture collection by itself and lets you search it
 the way you would search a booru. It is made for anime and illustrations, works
 on photos too, and runs on macOS, Windows and Linux.
 
-![The grid of pictures, with common tags at the left and the selected picture's tags at the right](docs/screenshot.png)
+![The grid of pictures, with common tags at the left, the selected picture's tags at the right and its right-click menu open](docs/screenshot.png)
+
+![One picture opened, with the tags a tagger gave it and how sure it was of each](docs/screenshot-picture.png)
 
 Your pictures stay where they are and are never changed. Everything, tagging
 included, happens on your own computer. The one thing it uses the
