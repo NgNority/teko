@@ -151,6 +151,17 @@ impl SearchBar {
         &self.text
     }
 
+    /// Whether the grid has yet to be told the answer to what was last asked.
+    pub fn waiting(&self) -> bool {
+        let unanswered = !self.asked.is_empty() && self.answered != self.number;
+        self.cleared || (unanswered && self.searcher.failed().is_none())
+    }
+
+    /// Whether the box has the keys.
+    pub fn typing(&self, ctx: &egui::Context) -> bool {
+        ctx.memory(|memory| memory.has_focus(Id::unique(FIELD)))
+    }
+
     /// Searches for `text`, afresh even if it is what was searched for, and
     /// remembers it as the latest.
     pub fn put(&mut self, ctx: &egui::Context, text: String) {

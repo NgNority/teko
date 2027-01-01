@@ -266,6 +266,23 @@ Esc or a click elsewhere closes only the menu, and a right click elsewhere on
 the picture moves it there. While it is open, no key or wheel changes the
 picture.
 
+### Back and forward
+
+The searches and pictures you visit are places to go back and forward through, as
+in a browser.
+
+| Goes | Mac | Windows and Linux |
+| --- | --- | --- |
+| back | Cmd+Left or Cmd+`[` | Alt+Left or Ctrl+`[` |
+| forward | Cmd+Right or Cmd+`]` | Alt+Right or Ctrl+`]` |
+
+A search is a place once you leave the box, with Enter or a click elsewhere, and
+going back to one scrolls the grid to where it was. A picture shown large is one
+place, however many you look at with the arrows, and closing it with Esc or
+"Back" is the same as going back, so that forward opens it again. While you type
+in a text box the side arrows move the cursor, and the brackets still go back and
+forward.
+
 ### Tagging
 
 The panel at the right shows the tags, rating, stars and favorite of the selected

@@ -1,7 +1,7 @@
 //! One file shown large, in place of the grid.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -222,6 +222,11 @@ impl Viewer {
     /// The file on screen.
     pub fn index(&self) -> usize {
         self.index
+    }
+
+    /// The path of the file on screen.
+    pub fn file(&self) -> &Path {
+        &self.files[self.index]
     }
 
     /// Whether the tag `name` is queued for the search, and if so whether to

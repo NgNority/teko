@@ -138,6 +138,8 @@ pub struct Grid {
     reveal: Option<usize>,
     /// Set after the grid was out of sight, to put it back where it was.
     restore: bool,
+    /// An offset to go back to in the next frame.
+    put_back: Option<f32>,
     /// The top left of the first cell, as last drawn.
     origin: Pos2,
     /// The part of the window that the grid was last drawn in.
@@ -155,6 +157,7 @@ impl Default for Grid {
             driven: None,
             reveal: None,
             restore: false,
+            put_back: None,
             origin: Pos2::ZERO,
             area: Rect::NOTHING,
         }
@@ -186,11 +189,24 @@ impl Grid {
         self.reveal = reveal;
     }
 
+    /// How far down the grid is, or is about to be put.
+    pub fn offset(&self) -> f32 {
+        self.put_back.unwrap_or(self.offset)
+    }
+
+    /// Scrolls to `offset` in the next frame drawn, as on going back to a
+    /// search.
+    pub fn put_back(&mut self, offset: f32) {
+        self.put_back = Some(offset);
+        self.reveal = None;
+    }
+
     /// Shows the first files again, as for a new search.
     pub fn scroll_to_top(&mut self) {
         self.anchor = 0;
         self.offset = 0.0;
         self.reveal = None;
+        self.put_back = None;
         // The next frame scrolls there.
         self.restore = true;
     }
@@ -245,7 +261,7 @@ impl Grid {
         self.layout = Some(layout);
         self.view_height = ui.available_height();
         let (mut open, copy) = self.keys(ui, layout, selection);
-        if reflowed {
+        if reflowed || self.put_back.is_some() {
             // egui springs an offset that is past the end of the previous
             // frame's content back to that end. A taller layout needs it to
             // stay where it is put.
@@ -262,7 +278,10 @@ impl Grid {
                 .vertical_scroll_offset(offset);
         } else {
             let lowest = (layout.height() - self.view_height).max(0.0);
-            let mut offset = if reflowed {
+            let mut offset = if let Some(offset) = self.put_back.take() {
+                self.anchor = (offset / layout.pitch()) as usize * layout.columns;
+                Some(offset.min(lowest))
+            } else if reflowed {
                 let row = self.anchor / layout.columns;
                 Some((row as f32 * layout.pitch()).min(lowest))
             } else {

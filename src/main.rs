@@ -29,6 +29,7 @@ mod number;
 mod own_taggers;
 mod panels;
 mod picture_menu;
+mod places;
 mod playback;
 mod player;
 mod preview;

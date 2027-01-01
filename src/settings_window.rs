@@ -335,8 +335,11 @@ fn beside<R>(
 }
 
 /// The app's keys, in groups.
-fn keys(command: &str) -> [(&'static str, Vec<(&'static str, String)>); 3] {
+fn keys(command: &str) -> [(&'static str, Vec<(&'static str, String)>); 4] {
     let with = |key: &str| format!("{command} {key}");
+    // Windows and Linux browsers go back with Alt and an arrow.
+    let sideways = if command == "Cmd" { "Cmd" } else { "Alt" };
+    let browse = |bracket: &str, arrow: &str| format!("{}  or  {sideways} {arrow}", with(bracket));
     let plain = str::to_owned;
     [
         (
@@ -374,6 +377,13 @@ fn keys(command: &str) -> [(&'static str, Vec<(&'static str, String)>); 3] {
                 ("Actual size", plain("1")),
                 ("Zoom in, out", plain("+  −")),
                 ("Back to the grid", plain("Esc")),
+            ],
+        ),
+        (
+            "Searches and pictures visited",
+            vec![
+                ("Back", browse("[", "Left")),
+                ("Forward", browse("]", "Right")),
             ],
         ),
     ]

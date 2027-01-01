@@ -152,6 +152,7 @@ Keys that save time (Cmd on a Mac, Ctrl elsewhere):
 | Key | Does |
 | --- | --- |
 | `/` | search |
+| Cmd or Ctrl + `[` `]` | back and forward, also Cmd or Alt + arrows |
 | `Enter` | open the picture |
 | `T` | type tags |
 | `G` `S` `Q` `E` | rate general, sensitive, questionable or explicit |

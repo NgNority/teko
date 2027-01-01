@@ -24,6 +24,7 @@ use crate::number::grouped;
 use crate::own_taggers::{self, Adding};
 use crate::panels::Panels;
 use crate::picture_menu::{Around, Chosen, PictureMenu};
+use crate::places::Places;
 use crate::preview::is_gif;
 use crate::readout::Readout;
 use crate::reveal::Reveal;
@@ -41,6 +42,8 @@ use crate::taggers::Store;
 use crate::tagging::{ForSearch, Panel, Targets};
 use crate::thumbnails::{Picture, Thumbnails};
 use crate::viewer::{self, Viewer};
+
+mod navigate;
 
 /// How soon the window shows how far a download has got.
 const DOWNLOAD_NEWS: Duration = Duration::from_millis(100);
@@ -98,6 +101,10 @@ pub struct BooruManager {
     messages: Messages,
     /// The file shown large, in place of the grid.
     viewer: Option<Viewer>,
+    /// The searches and pictures visited, to go back and forward through.
+    places: Places,
+    /// One gone to that is not on screen yet.
+    arriving: Option<navigate::Arriving>,
     clock: Clock,
     readout: Readout,
     bench: Option<Bench>,
@@ -188,6 +195,8 @@ impl BooruManager {
             copier: Copier::default(),
             messages: Messages::default(),
             viewer: None,
+            places: Places::default(),
+            arriving: None,
             moving: 0,
             sleep: None,
             settled: false,
@@ -1062,6 +1071,8 @@ impl eframe::App for BooruManager {
             }
             viewer.menu_keys(ui.ctx());
         }
+        // Before the grid and the picture, whose arrow keys these include.
+        self.navigate(ui.ctx(), covered);
         if let Some(panel) = &mut self.tagging
             && !covered
             && let Folder::Listed(all, _) = &self.folder

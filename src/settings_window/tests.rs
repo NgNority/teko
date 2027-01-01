@@ -393,6 +393,25 @@ fn a_mac_is_told_of_cmd() {
 }
 
 #[test]
+fn back_and_forward_are_listed_for_each_system() {
+    let listed = |command| {
+        let groups = super::keys(command).into_iter();
+        let keys = groups.flat_map(|(_, keys)| keys);
+        keys.filter(|(does, _)| *does == "Back" || *does == "Forward")
+            .map(|(_, key)| key)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        listed("Cmd"),
+        ["Cmd [  or  Cmd Left", "Cmd ]  or  Cmd Right"]
+    );
+    assert_eq!(
+        listed("Ctrl"),
+        ["Ctrl [  or  Alt Left", "Ctrl ]  or  Alt Right"]
+    );
+}
+
+#[test]
 fn the_switch_turns_the_numbers_on() {
     let mut app = App::new();
     app.open_at("General");
