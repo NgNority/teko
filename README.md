@@ -224,12 +224,15 @@ search bar over the top of the picture, where you can also edit them. The button
 of a queued tag is blue: press it again to take the tag out, or the other one to
 switch it. The queue stays while you go from picture to picture.
 
+`/` opens that bar to type a search in, after whatever is queued. It takes the
+same words as the [search box](#search), without its suggestions.
+
 - Enter adds the queue to what is already searched for and shows the results in
   the grid, as one search among the recent ones. A tag that is already in the
   search is not added twice, and one that is there the other way round is
   switched.
-- Esc empties the queue and stays on the picture. Another Esc goes back to the
-  grid.
+- Esc empties the queue, closes the bar and stays on the picture. Another Esc
+  goes back to the grid.
 - "Back" drops the queue.
 
 While you type in the bar, the keys above are for what you type.

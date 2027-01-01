@@ -368,6 +368,7 @@ fn keys(command: &str) -> [(&'static str, Vec<(&'static str, String)>); 3] {
         (
             "One picture",
             vec![
+                ("Search", plain("/")),
                 ("Previous, next", plain("Left, Right")),
                 ("Fit to the window", plain("F  or  0")),
                 ("Actual size", plain("1")),

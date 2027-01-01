@@ -330,7 +330,7 @@ impl Viewer {
         // Only the queue's box can be typed in, so no other control keeps the
         // keys.
         let field = Picked::field();
-        let typing = !self.picked.is_empty() && ctx.memory(|memory| memory.has_focus(field));
+        let mut typing = self.picked.is_shown() && ctx.memory(|memory| memory.has_focus(field));
         // The keys for copying are for the text being typed, or for words that
         // are selected in a label, which egui copies.
         let words =
@@ -344,9 +344,16 @@ impl Viewer {
         });
         let mut used = Vec::new();
         let mut copy = false;
+        let mut slashed = false;
         ctx.input_mut(|input| {
             input.events.retain(|event| {
                 copy |= *event == Event::Copy && !words;
+                // A `/` typed into the box is only a `/`. Else it opens the
+                // box, and what follows is typed there.
+                if !typing && matches!(event, Event::Text(text) if text == "/") {
+                    (slashed, typing) = (true, true);
+                    return false;
+                }
                 let Event::Key {
                     key,
                     pressed: true,
@@ -371,16 +378,20 @@ impl Viewer {
         if copy {
             self.copy();
         }
+        if slashed {
+            self.picked.open(ctx);
+        }
         let mut close = false;
         for key in used {
             match key {
-                // With tags queued, Enter and Esc are for them.
-                Key::Escape if !self.picked.is_empty() => {
+                // With the bar shown, Enter and Esc are for it.
+                Key::Escape if self.picked.is_shown() => {
                     self.picked.take();
                     ctx.memory_mut(|memory| memory.surrender_focus(field));
                 }
-                Key::Enter if !self.picked.is_empty() => {
+                Key::Enter if self.picked.is_shown() => {
                     let queued = self.picked.take();
+                    ctx.memory_mut(|memory| memory.surrender_focus(field));
                     if !queued.trim().is_empty() {
                         self.search = Some(queued);
                         close = true;
@@ -573,10 +584,11 @@ impl Viewer {
         for arrow in arrows.iter().flatten() {
             arrow.paint(ui);
         }
-        let queued = !self.picked.is_empty();
+        let shown = self.picked.is_shown();
         self.picked.show(ui, area);
-        // Typing may have emptied it, which it shows in the next frame.
-        if queued && self.picked.is_empty() {
+        // Typing or a click elsewhere may have closed it, which it shows in the
+        // next frame.
+        if shown && !self.picked.is_shown() {
             ctx.request_repaint();
         }
         // A Mac's click with Ctrl is a right click, which does nothing here.
@@ -599,7 +611,7 @@ impl Viewer {
             ctx.request_repaint();
         }
         // Not on the arrows or the queue's bar, which are over the picture.
-        let bar = (!self.picked.is_empty()).then(|| Picked::rect(area));
+        let bar = self.picked.is_shown().then(|| Picked::rect(area));
         let covered: Vec<Rect> = arrows
             .iter()
             .flatten()

@@ -397,7 +397,7 @@ fn a_tag_is_queued_switched_and_taken_out() {
     assert_eq!(picked.holds("cat"), Some(true));
     // The same button again takes it out.
     picked.press("cat", true);
-    assert!(picked.is_empty());
+    assert!(!picked.is_shown());
     // The menu's "Add to the search" never does.
     picked.add("cat", false);
     picked.add("cat", false);
@@ -536,6 +536,64 @@ fn the_bar_takes_the_mouse_from_the_picture_beneath() {
         modifiers: Modifiers::NONE,
     }]);
     assert_eq!(open.viewer.placing, before);
+}
+
+fn slash() -> Event {
+    Event::Text("/".to_owned())
+}
+
+#[test]
+fn slash_opens_the_bar_to_type_a_search_in() {
+    let mut open = Open::new("viewer-slash", 1);
+    open.run(vec![slash()]);
+    assert!(open.bar_shown() && open.typing());
+    // The `/` that opened it is not in it, but one typed there is.
+    open.run(vec![Event::Text("fate/stay_night".to_owned())]);
+    assert!(open.key(Key::Enter));
+    assert_eq!(
+        open.viewer.take_search().as_deref(),
+        Some("fate/stay_night")
+    );
+}
+
+#[test]
+fn slash_types_after_what_is_queued() {
+    let mut open = Open::new("viewer-slash-queued", 1);
+    open.viewer.queue("cat", false, true);
+    open.run(Vec::new());
+    // All in one frame, as fast typing is.
+    open.run(vec![slash(), Event::Text("dog".to_owned())]);
+    assert!(open.typing());
+    assert!(open.key(Key::Enter));
+    assert_eq!(open.viewer.take_search().as_deref(), Some("cat dog"));
+}
+
+#[test]
+fn an_empty_bar_goes_with_escape_enter_or_a_click_elsewhere() {
+    let mut open = Open::new("viewer-slash-closed", 1);
+    for key in [Key::Escape, Key::Enter] {
+        open.run(vec![slash()]);
+        assert!(!open.key(key), "{key:?} left the picture");
+        open.run(Vec::new());
+        assert!(!open.bar_shown() && !open.typing(), "{key:?}");
+    }
+    assert_eq!(open.viewer.take_search(), None);
+
+    open.run(vec![slash()]);
+    open.click(MIDDLE);
+    assert!(!open.bar_shown());
+    assert!(open.key(Key::Escape));
+}
+
+#[test]
+fn a_bar_opened_by_slash_stays_while_it_is_emptied_by_hand() {
+    let mut open = Open::new("viewer-slash-emptied", 1);
+    open.run(vec![slash()]);
+    open.run(vec![Event::Text("a".to_owned())]);
+    open.key(Key::Backspace);
+    open.run(Vec::new());
+    assert!(open.bar_shown() && open.typing());
+    assert!(open.viewer.picked.take().is_empty());
 }
 
 /// Somewhere on the picture that no menu opened at `MIDDLE` covers.

@@ -630,7 +630,8 @@ fn seed() -> u64 {
         .map_or(0, |since| since.as_nanos() as u64)
 }
 
-fn cursor_to_end(ctx: &egui::Context, id: Id, text: &str) {
+/// Puts the cursor of the box `id` after `text`.
+pub fn cursor_to_end(ctx: &egui::Context, id: Id, text: &str) {
     let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
     let end = CCursor::new(CharIndex(text.chars().count()));
     state.cursor.set_char_range(Some(CCursorRange::one(end)));

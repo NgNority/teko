@@ -1,5 +1,6 @@
-//! Tags picked from those of the picture on screen, waiting in a small search
-//! bar over its top until Enter adds them to the search.
+//! A small search bar over the top of the picture on screen. Tags picked from
+//! those of the picture wait in it, and `/` opens it to type in, until Enter
+//! adds what it has to the search.
 
 use eframe::egui::{
     self, Align2, Color32, Id, Margin, Rect, Role, Sense, Shadow, Stroke, StrokeKind, TextEdit,
@@ -7,6 +8,7 @@ use eframe::egui::{
 };
 
 use crate::icons::Icon;
+use crate::search_bar::cursor_to_end;
 
 /// The most the bar is wide, and how far it keeps from the sides.
 const WIDTH: f32 = 440.0;
@@ -28,6 +30,9 @@ const FAINT: Color32 = Color32::from_gray(0xa0);
 #[derive(Default)]
 pub struct Picked {
     text: String,
+    /// `/` opened the bar, which stays with nothing in it for as long as its
+    /// box has the keys.
+    open: bool,
 }
 
 impl Picked {
@@ -36,13 +41,25 @@ impl Picked {
         Id::unique("picked tags")
     }
 
-    /// Nothing is queued, so there is no bar.
-    pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
+    /// Whether there is a bar: something is queued, or `/` opened it.
+    pub fn is_shown(&self) -> bool {
+        self.open || !self.text.is_empty()
     }
 
-    /// Empties it, and returns what it had.
+    /// Shows the bar with the keys in its box, ready for a word after what is
+    /// queued.
+    pub fn open(&mut self, ctx: &egui::Context) {
+        self.open = true;
+        if !self.text.is_empty() && !self.text.ends_with(char::is_whitespace) {
+            self.text.push(' ');
+        }
+        ctx.memory_mut(|memory| memory.request_focus(Self::field()));
+        cursor_to_end(ctx, Self::field(), &self.text);
+    }
+
+    /// Empties and closes it, and returns what it had.
     pub fn take(&mut self) -> String {
+        self.open = false;
         std::mem::take(&mut self.text)
     }
 
@@ -108,9 +125,9 @@ impl Picked {
         Rect::from_min_size(pos2(left, area.top() + TOP).round(), vec2(width, HEIGHT))
     }
 
-    /// Draws the bar over the top of `area`, if something is queued.
+    /// Draws the bar over the top of `area`, if it is shown.
     pub fn show(&mut self, ui: &mut egui::Ui, area: Rect) {
-        if self.text.is_empty() {
+        if !self.is_shown() {
             return;
         }
         let rect = Self::rect(area);
@@ -151,6 +168,7 @@ impl Picked {
             *ui.visuals_mut() = egui::Visuals::dark();
             let edit = TextEdit::singleline(&mut self.text)
                 .id(Self::field())
+                .hint_text("Search tags and filters")
                 .frame(egui::Frame::NONE)
                 .margin(Margin::ZERO)
                 .min_size(field.size())
@@ -159,5 +177,7 @@ impl Picked {
                 .desired_width(field.width());
             ui.put(field, edit);
         });
+        // Left for something else, so that an empty one goes.
+        self.open &= ui.memory(|memory| memory.has_focus(Self::field()));
     }
 }
