@@ -19,6 +19,8 @@ concurrency:
 
 jobs:
   check:
+    # The branch rule asks for this check by name.
+    name: personal details
     # GitHub's machines cost nothing only once the repository is public.
     if: github.event.repository.private == false
     runs-on: ubuntu-latest
