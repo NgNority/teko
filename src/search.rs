@@ -1,7 +1,7 @@
 //! Search: text in, an ordered list of pictures out.
 //!
 //! The syntax is Danbooru's: `long_hair -hat (cat_ears or dog_ears) *_hair
-//! rating:q,e width:>=1920 order:filesize`. The README lists all of it.
+//! rating:q,e width:>=1920 order:filesize`. `docs/technical.md` lists all of it.
 //!
 //! [`Index::build`] reads the library into memory, and [`Index::search`] answers
 //! from there without touching the database. After an edit, tell the index what

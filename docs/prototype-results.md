@@ -116,4 +116,4 @@ cargo run --release -- <folder> --cell 80 --bench summary.txt
 ```
 
 Delete the thumbnail cache first to time a first open. See the
-[README](../README.md) for where it is.
+[technical details](technical.md#gifs-in-the-grid) for where it is.
