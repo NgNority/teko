@@ -539,44 +539,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "booru-manager"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "clipboard-win",
- "cpal",
- "dirs",
- "eframe",
- "embed-resource",
- "fast_image_resize",
- "futures",
- "gif",
- "image",
- "jiff",
- "libc",
- "notify",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "ort",
- "png",
- "pollster",
- "pulseaudio",
- "raw-window-handle",
- "rfd",
- "rusqlite",
- "serde_json",
- "sha2",
- "unicode-normalization",
- "ureq",
- "windows-sys 0.61.2",
- "wl-clipboard-rs",
- "x11rb",
- "zbus",
- "zune-jpeg",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4045,6 +4007,44 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "teko"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "clipboard-win",
+ "cpal",
+ "dirs",
+ "eframe",
+ "embed-resource",
+ "fast_image_resize",
+ "futures",
+ "gif",
+ "image",
+ "jiff",
+ "libc",
+ "notify",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "ort",
+ "png",
+ "pollster",
+ "pulseaudio",
+ "raw-window-handle",
+ "rfd",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "unicode-normalization",
+ "ureq",
+ "windows-sys 0.61.2",
+ "wl-clipboard-rs",
+ "x11rb",
+ "zbus",
+ "zune-jpeg",
 ]
 
 [[package]]

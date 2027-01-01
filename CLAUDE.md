@@ -1,4 +1,4 @@
-# booru-manager
+# Teko
 
 A local desktop app: load your own images, tag them automatically, then search
 and sort by booru-style tags from a search bar. Images are mostly anime and

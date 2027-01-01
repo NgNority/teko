@@ -8,6 +8,7 @@ use std::io;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+use crate::data_folders;
 use crate::own_taggers;
 use crate::preview::{DEFAULT_FPS, FPS};
 use crate::taggers::{BUILT_IN, Kind, Tagger};
@@ -202,11 +203,10 @@ impl Settings {
 
     /// The file inside the system's folder for settings.
     pub fn default_file() -> Option<PathBuf> {
-        Some(
-            dirs::config_dir()?
-                .join("booru-manager")
-                .join("settings.txt"),
-        )
+        Some(data_folders::place(
+            &dirs::config_dir()?,
+            data_folders::SETTINGS,
+        ))
     }
 
     pub fn load(file: &Path) -> Self {

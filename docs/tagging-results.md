@@ -1,12 +1,12 @@
 # Tags and search results
 
-Measured on 27 December 2026 for [issue 26](https://github.com/NgNority/booru-manager-v2/issues/26),
+Measured on 27 December 2026 for issue 26,
 on the code of commit `51731f2`, on a Mac.
 
 ## Answer
 
 **Nearly every target is met. Two miss, both just after the app opens**, and
-they have their own issue, [39](https://github.com/NgNority/booru-manager-v2/issues/39).
+they have an issue of their own, 39.
 Both have been fixed since: see [Since then](#since-then-opening-and-the-first-search).
 
 | Target, with 100,000 pictures | Measured | Result |

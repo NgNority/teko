@@ -13,6 +13,7 @@ use std::time::UNIX_EPOCH;
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ImageFormat};
 
+use crate::data_folders;
 use crate::preview;
 use crate::thumbnail::Result;
 
@@ -75,7 +76,10 @@ impl Cache {
 
     /// The folder for thumbnails inside the system's cache folder.
     pub fn default_folder() -> Option<PathBuf> {
-        Some(dirs::cache_dir()?.join("booru-manager").join("thumbnails"))
+        Some(data_folders::place(
+            &dirs::cache_dir()?,
+            data_folders::THUMBNAILS,
+        ))
     }
 
     /// Whether there is an entry for this version of `original`, without

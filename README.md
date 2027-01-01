@@ -1,4 +1,4 @@
-# booru-manager
+# Teko
 
 A desktop app that tags your picture collection by itself and lets you search it
 the way you would search a booru. It is made for anime and illustrations, works
@@ -12,7 +12,7 @@ Your pictures stay where they are and are never changed. Everything, tagging
 included, happens on your own computer. The one thing it uses the
 internet for is downloading a tagger when you ask it to.
 
-booru-manager is an early version, so expect things to change.
+Teko is an early version, so expect things to change.
 
 ## Features
 
@@ -36,13 +36,13 @@ and animated GIF and WebP files move in the grid.
 
 ## Install
 
-Download booru-manager from the
-[Releases page](https://github.com/NgNority/booru-manager-v2/releases/latest):
+Download Teko from the
+[Releases page](https://github.com/NgNority/Teko/releases/latest):
 
 | System | File | Then |
 | --- | --- | --- |
 | macOS, Apple silicon | `.dmg` | open it and drag the app to Applications |
-| Windows, 64-bit | `setup.exe`, or `.zip` | run the installer, or unzip anywhere and run `booru-manager.exe` |
+| Windows, 64-bit | `setup.exe`, or `.zip` | run the installer, or unzip anywhere and run `teko.exe` |
 | Linux, 64-bit Intel or AMD: Ubuntu 24.04, Debian 13 or newer | `.deb` or `.AppImage` | `sudo apt install ./<file>.deb`, or make the AppImage executable and run it |
 
 Videos need nothing else. The packages are not signed, so the first start is
@@ -71,8 +71,8 @@ You need [Git](https://git-scm.com/downloads) and
 Then get the source:
 
 ```sh
-git clone https://github.com/NgNority/booru-manager-v2.git
-cd booru-manager-v2
+git clone https://github.com/NgNority/Teko.git
+cd Teko
 ```
 
 #### macOS
@@ -81,7 +81,7 @@ cd booru-manager-v2
 assets/macos/package.sh /Applications
 ```
 
-This puts `booru-manager.app` in Applications. Open it like any other app. It
+This puts `Teko.app` in Applications. Open it like any other app. It
 also builds the part that reads videos, which takes a few minutes more the first
 time. On an Intel Mac that needs `nasm` (`brew install nasm`).
 
@@ -92,7 +92,7 @@ powershell -ExecutionPolicy Bypass -File assets\windows\package.ps1 -ZipOnly
 ```
 
 This makes a `.zip` in `target\dist`. Unzip it wherever you like and run
-`booru-manager.exe`. To make an installer instead, see
+`teko.exe`. To make an installer instead, see
 [Packages](docs/technical.md#packages).
 
 For videos, also install FFmpeg (`winget install Gyan.FFmpeg`), then restart
@@ -108,7 +108,7 @@ assets/icon/linux/install.sh
 sudo apt install ffmpeg    # for videos
 ```
 
-This adds booru-manager to your app menu. The menu entry runs the program inside
+This adds Teko to your app menu. The menu entry runs the program inside
 this folder, so keep the folder. To make a `.deb` or an AppImage instead, see
 [Packages](docs/technical.md#packages).
 

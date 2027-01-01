@@ -40,6 +40,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
+use crate::data_folders;
+
 // Some are for the tagger runs still to be built.
 #[allow(unused_imports)]
 pub use automatic::{
@@ -89,10 +91,10 @@ impl fmt::Display for Error {
         match self {
             Self::Database(error) => write!(f, "the library database failed: {error}"),
             Self::Io(error) => write!(f, "the library could not be read or written: {error}"),
-            Self::NotALibrary => write!(f, "this file is not a booru-manager library"),
+            Self::NotALibrary => write!(f, "this file is not a Teko library"),
             Self::Newer { found, supported } => write!(
                 f,
-                "this library was made by a newer version of booru-manager \
+                "this library was made by a newer version of Teko \
                  (layout {found}, this version knows {supported}); update the app to open it"
             ),
             Self::Refused(why) => f.write_str(why),
@@ -132,11 +134,31 @@ impl Library {
     pub fn default_file() -> Option<PathBuf> {
         // The local folder: on Windows the other one may be copied between
         // computers while the database is in use.
-        Some(
-            dirs::data_local_dir()?
-                .join("booru-manager")
-                .join("library.db"),
-        )
+        Some(data_folders::place(
+            &dirs::data_local_dir()?,
+            data_folders::LIBRARY,
+        ))
+    }
+
+    /// Writes all of the library in `file` into that one file, so that it can
+    /// be moved. Fails while anything else has it open. Returns false, and
+    /// leaves it alone, if it is not one of this app's.
+    pub fn settle(file: &Path) -> Result<bool> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let db = Connection::open_with_flags(file, flags)?;
+        db.busy_timeout(Duration::ZERO)?;
+        // Set before anything is read, so that reading takes the file for this
+        // connection alone.
+        db.pragma_update_and_check(None, "locking_mode", "EXCLUSIVE", |_| Ok(()))?;
+        match schema::version(&db, schema::MIGRATIONS) {
+            Ok(_) | Err(Error::Newer { .. }) => {}
+            Err(Error::NotALibrary) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        // Closing removes the log, once all of it is in the file.
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        db.close().map_err(|(_, error)| error)?;
+        Ok(true)
     }
 
     /// Opens the library in `file`, making an empty one if there is none, and

@@ -22,7 +22,7 @@ use super::store::{SETTINGS, remove};
 use super::{File, Store, Tagger};
 
 /// Sent with every request. It names the app and nothing about the computer.
-const CLIENT: &str = "booru-manager";
+const CLIENT: &str = "teko";
 /// Left free on the disk beyond what the files need.
 const SPARE: u64 = 100_000_000;
 /// The version a half-finished download was of.
@@ -102,7 +102,7 @@ impl fmt::Display for Failure {
             Self::Gone { server, file } => write!(
                 f,
                 "{file} is no longer on {server}. It may have been taken down. A newer \
-                 version of booru-manager may know another address."
+                 version of Teko may know another address."
             ),
             Self::Refused { server, status } => {
                 write!(f, "{server} answered with error {status}. Try again later.")

@@ -22,7 +22,7 @@ use crate::library::{
 use crate::search::KEYS;
 use crate::tagging::{PREFIXES, split_category};
 
-pub use bar::{EXPORT_HOVER, TagFiles};
+pub use bar::{DECLINED, EXPORT_HOVER, TagFiles};
 
 /// A bigger file than this is not a list of tags.
 const MAX_BYTES: u64 = 64 * 1024;

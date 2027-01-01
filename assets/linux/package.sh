@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds booru-manager and packs it for Linux, as a .deb and as an AppImage.
+# Builds Teko and packs it for Linux, as a .deb and as an AppImage.
 # Both need a system at least as new as the one they are built on.
 #
 # Usage: assets/linux/package.sh [<folder>]
@@ -58,9 +58,9 @@ umask 022
 
 # The files as they lie on an installed system.
 tree=$assembly/tree
-own=$tree/usr/lib/booru-manager
+own=$tree/usr/lib/teko
 mkdir -p "$own" "$tree/usr/bin" "$tree/usr/share/applications"
-install -m 755 "$built/booru-manager" "$own/"
+install -m 755 "$built/teko" "$own/"
 # Beside the program, where it looks for them first.
 install -m 755 "$target/package-ffmpeg/ffmpeg" "$target/package-ffmpeg/ffprobe" "$own/"
 # What runs the automatic taggers on the graphics card is a library beside the
@@ -73,34 +73,35 @@ done
 if command -v strip >/dev/null 2>&1; then
     strip --strip-unneeded "$own"/*
 fi
-ln -s ../lib/booru-manager/booru-manager "$tree/usr/bin/booru-manager"
-mkdir -p "$tree/usr/share/doc/booru-manager"
-install -m 644 "$target/package-ffmpeg/ffmpeg-licenses.txt" "$tree/usr/share/doc/booru-manager/"
+ln -s ../lib/teko/teko "$tree/usr/bin/teko"
+mkdir -p "$tree/usr/share/doc/teko"
+install -m 644 "$target/package-ffmpeg/ffmpeg-licenses.txt" "$tree/usr/share/doc/teko/"
 for size in 16 24 32 48 64 128 256 512; do
     folder=$tree/usr/share/icons/hicolor/${size}x$size/apps
     mkdir -p "$folder"
-    install -m 644 "assets/icon/linux/$size.png" "$folder/booru-manager.png"
+    install -m 644 "assets/icon/linux/$size.png" "$folder/teko.png"
 done
-cat >"$tree/usr/share/applications/booru-manager.desktop" <<END
+cat >"$tree/usr/share/applications/teko.desktop" <<END
 [Desktop Entry]
 Type=Application
-Name=booru-manager
+Name=Teko
 Comment=Browse your own images by booru-style tags
-Exec=booru-manager
-Icon=booru-manager
-StartupWMClass=booru-manager
+Exec=teko
+Icon=teko
+StartupWMClass=teko
 Terminal=false
 Categories=Graphics;Viewer;
 END
 
-# The .deb. What the program is linked to is worked out from the program. What it
+# The .deb. Installing it removes the one of booru-manager, which the app was
+# called before. What the program is linked to is worked out from the program. What it
 # loads only once it runs, for the window and the graphics card, is named here.
 mkdir -p "$assembly/shlibs/debian"
-printf 'Source: booru-manager\n\nPackage: booru-manager\nArchitecture: amd64\n' \
+printf 'Source: teko\n\nPackage: teko\nArchitecture: amd64\n' \
     >"$assembly/shlibs/debian/control"
 # It warns about the libraries beside the program, so it is heard only if it fails.
 linked=$(cd "$assembly/shlibs" &&
-    dpkg-shlibdeps -O -l"$own" "$own/booru-manager" "$own/ffmpeg" "$own/ffprobe" "$own"/*.so \
+    dpkg-shlibdeps -O -l"$own" "$own/teko" "$own/ffmpeg" "$own/ffprobe" "$own"/*.so \
         2>"$assembly/shlibs.log" |
     sed -n 's/^shlibs:Depends=//p')
 if [ -z "$linked" ]; then
@@ -113,12 +114,14 @@ libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon
 cp -a "$tree" "$assembly/deb"
 mkdir "$assembly/deb/DEBIAN"
 cat >"$assembly/deb/DEBIAN/control" <<END
-Package: booru-manager
+Package: teko
 Version: $version
 Architecture: amd64
 Maintainer: NgNority <15368803+NgNority@users.noreply.github.com>
 Installed-Size: $(du -sk "$tree" | cut -f 1)
 Depends: $linked, $loaded
+Conflicts: booru-manager
+Replaces: booru-manager
 Recommends: xdg-desktop-portal-gtk | xdg-desktop-portal-backend | zenity
 Section: graphics
 Priority: optional
@@ -126,17 +129,17 @@ Description: Browse your own images by booru-style tags
  Loads your own images, tags them automatically, and searches and sorts them
  by booru-style tags.
 END
-deb=$destination/booru-manager_${version}_amd64.deb
+deb=$destination/teko_${version}_amd64.deb
 dpkg-deb --root-owner-group --build "$assembly/deb" "$deb"
 
 # The AppImage: the same files, with what starts it at the top.
-appdir=$assembly/booru-manager.AppDir
+appdir=$assembly/teko.AppDir
 cp -a "$tree" "$appdir"
-ln -s usr/lib/booru-manager/booru-manager "$appdir/AppRun"
-cp "$appdir/usr/share/applications/booru-manager.desktop" "$appdir/"
-cp assets/icon/linux/256.png "$appdir/booru-manager.png"
-ln -s booru-manager.png "$appdir/.DirIcon"
-appimage=$destination/booru-manager-$version-x86_64.AppImage
+ln -s usr/lib/teko/teko "$appdir/AppRun"
+cp "$appdir/usr/share/applications/teko.desktop" "$appdir/"
+cp assets/icon/linux/256.png "$appdir/teko.png"
+ln -s teko.png "$appdir/.DirIcon"
+appimage=$destination/teko-$version-x86_64.AppImage
 # The tool is an AppImage itself, and unpacks itself where it cannot be mounted.
 ARCH=x86_64 VERSION=$version "$tools/appimagetool-1.9.0" --appimage-extract-and-run \
     --no-appstream --runtime-file "$tools/runtime-20251108" "$appdir" "$appimage"

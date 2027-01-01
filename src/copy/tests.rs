@@ -268,7 +268,7 @@ fn the_pasteboard_has_each_file_and_the_image_of_one() {
     let dir = TempDir::new("copy-mac");
     let first = save(&dir, "a b #1 é.png", RgbImage::new(2, 2));
     let second = save(&dir, "b.gif", RgbImage::new(2, 2));
-    let name = format!("booru-manager test {}", std::process::id());
+    let name = format!("teko test {}", std::process::id());
     let mut clipboard = system::Clipboard {
         named: Some(name.clone()),
     };

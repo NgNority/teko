@@ -5,6 +5,8 @@
 use std::fs;
 use std::path::PathBuf;
 
+use crate::data_folders;
+
 /// The most that are kept.
 const MOST: usize = 200;
 
@@ -25,11 +27,10 @@ pub struct History {
 impl History {
     /// The file inside the system's folder for settings.
     pub fn default_file() -> Option<PathBuf> {
-        Some(
-            dirs::config_dir()?
-                .join("booru-manager")
-                .join("searches.txt"),
-        )
+        Some(data_folders::place(
+            &dirs::config_dir()?,
+            data_folders::SEARCHES,
+        ))
     }
 
     pub fn load(file: Option<PathBuf>) -> Self {

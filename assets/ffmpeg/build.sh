@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the ffmpeg and ffprobe that booru-manager reads videos with: only the
+# Builds the ffmpeg and ffprobe that Teko reads videos with: only the
 # parts that decode MP4 and WebM, with dav1d for AV1, under the LGPL. The
 # packaging scripts run this. It is also the way to get video in an app built
 # with `cargo run --release`, on a computer without FFmpeg.
@@ -157,11 +157,11 @@ for program in ffmpeg ffprobe; do
     "${cross}strip" "$destination/$program$suffix"
 done
 {
-    echo "booru-manager reads videos with FFmpeg ($ffmpeg_tag) and dav1d ($dav1d_tag),"
+    echo "Teko reads videos with FFmpeg ($ffmpeg_tag) and dav1d ($dav1d_tag),"
     echo "which run as programs of their own beside it. Their source is at"
     echo "https://github.com/FFmpeg/FFmpeg/tree/$ffmpeg_commit"
     echo "https://github.com/videolan/dav1d/tree/$dav1d_commit"
-    echo "and they are built from it by assets/ffmpeg/build.sh in booru-manager."
+    echo "and they are built from it by assets/ffmpeg/build.sh in Teko."
     echo
     echo "==== FFmpeg: GNU Lesser General Public License, version 2.1 or later ===="
     cat "$work/ffmpeg/COPYING.LGPLv2.1"

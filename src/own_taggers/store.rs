@@ -17,7 +17,7 @@ pub const FOLDER: &str = "own";
 pub const ID: &str = "own-";
 /// What the folder of one being tried starts with.
 const TRYING: &str = ".trying-";
-const NOTE: &str = "# Written by booru-manager. The files are used where they are.\n";
+const NOTE: &str = "# Written by Teko. The files are used where they are.\n";
 
 /// One of the user's own taggers.
 #[derive(Clone, Debug, PartialEq, Eq)]

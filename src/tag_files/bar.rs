@@ -22,7 +22,7 @@ const NEWS: Duration = Duration::from_millis(100);
 pub const EXPORT_HOVER: &str = "Writes picture.jpg.txt files into a folder you choose. \
                                 Files already there are never written over.";
 /// Kept beside the library: the text files the user did not want.
-const DECLINED: &str = "declined-text-files.txt";
+pub const DECLINED: &str = "declined-text-files.txt";
 
 enum Report {
     Progress(String),

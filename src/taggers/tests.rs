@@ -321,7 +321,7 @@ fn sends_nothing_but_plain_requests_for_the_files() {
         for line in head.lines().skip(1).filter(|line| !line.is_empty()) {
             let (name, value) = line.split_once(": ").unwrap();
             match name.to_ascii_lowercase().as_str() {
-                "user-agent" => assert_eq!(value, "booru-manager"),
+                "user-agent" => assert_eq!(value, "teko"),
                 "accept" => assert_eq!(value, "*/*"),
                 "host" | "range" => {}
                 _ => panic!("sent {line}"),

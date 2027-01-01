@@ -92,7 +92,7 @@ mod system {
     }
 
     pub fn open(mut fill: impl FnMut(&mut [f32]) + Send + 'static) -> Result<(Stream, u32)> {
-        let client = Client::from_env(c"booru-manager")?;
+        let client = Client::from_env(c"Teko")?;
         let params = protocol::PlaybackStreamParams {
             sample_spec: protocol::SampleSpec {
                 format: protocol::SampleFormat::Float32Le,

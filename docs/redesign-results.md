@@ -1,6 +1,6 @@
 # Redesign results
 
-Measured on 28 December 2026 for [issue 51](https://github.com/NgNority/booru-manager-v2/issues/51),
+Measured on 28 December 2026 for issue 51,
 on the code of commit `a2124bb`, on a Mac and on Windows.
 
 ## Answer
@@ -86,7 +86,7 @@ opening a picture and the arrow keys. "Show in Finder" and "Show in File
 Explorer" each selected the right file.
 
 One row of the table is not built, as planned: the choice of tagger
-([issue 52](https://github.com/NgNority/booru-manager-v2/issues/52)).
+(issue 52).
 
 ### Fixed with this report
 
@@ -98,11 +98,11 @@ One row of the table is not built, as planned: the choice of tagger
 
 ### Filed
 
-- [Issue 74](https://github.com/NgNority/booru-manager-v2/issues/74): at the
+- Issue 74: at the
   smallest window size, the two side panels leave no room for pictures. This is
   older than the redesign. It was fixed while this check ran, after the commit
-  measured here ([pull request 75](https://github.com/NgNority/booru-manager-v2/pull/75)).
-- [Issue 76](https://github.com/NgNority/booru-manager-v2/issues/76): a long
+  measured here (pull request 75).
+- Issue 76: a long
   folder path under Settings, Library loses the folder's name.
 
 ## Not tried

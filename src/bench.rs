@@ -236,7 +236,7 @@ fn write_summary(
     } else {
         "release"
     };
-    writeln!(text, "booru-manager benchmark")?;
+    writeln!(text, "Teko benchmark")?;
     writeln!(text, "folder:    {}", Path::new(&setup.folder).display())?;
     writeln!(
         text,

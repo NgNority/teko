@@ -1,6 +1,6 @@
 # Tagger results
 
-Measured on 28 December 2026 for [issue 65](https://github.com/NgNority/booru-manager-v2/issues/65),
+Measured on 28 December 2026 for issue 65,
 with [`examples/try-tagger.rs`](../examples/try-tagger.rs).
 
 Both computers are measured: the Mac first, then the Windows PC the same day.
@@ -33,7 +33,7 @@ Both computers are measured: the Mac first, then the Windows PC the same day.
   Windows the ready-made WebGPU build does not link: it needs Microsoft's build
   tools 14.50 or newer, and the PC has 14.44. So the two were never compared.
   DirectML runs all four taggers without trouble, and the app uses it since
-  [#92](https://github.com/NgNority/booru-manager-v2/pull/92).
+  #92.
 - **Linux** has not been timed. It uses WebGPU.
 
 ## Test machines
@@ -242,7 +242,7 @@ planes (`[1, 3, side, side]`, 32-bit floats).
   - Windows, graphics card: `model_fp16_mha.onnx`. It is 15% faster, takes
     1 GB less graphics memory, gives the same tags and leaves the grid as
     smooth. The app downloads it since
-    [#96](https://github.com/NgNority/booru-manager-v2/issues/96); a
+    #96; a
     `model_fp16.onnx` downloaded before stays in use until the tagger is removed
     and downloaded again.
   - Linux, graphics card: `model_fp16.onnx`, not having been timed.

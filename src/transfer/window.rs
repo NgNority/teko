@@ -104,7 +104,7 @@ impl Transfer {
     pub fn import(&mut self, ctx: &egui::Context) {
         let dialog = rfd::AsyncFileDialog::new()
             .set_title("The exported library")
-            .add_filter("booru-manager library", &["db"]);
+            .add_filter("Teko library", &["db"]);
         let chosen = dialog.pick_file();
         self.state = State::ChoosingFile(waiting(ctx, move || {
             pollster::block_on(chosen).map(|file| file.path().to_owned())

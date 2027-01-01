@@ -1,4 +1,4 @@
-# Builds booru-manager and packs it for Windows: as an installer, and as a zip to
+# Builds Teko and packs it for Windows: as an installer, and as a zip to
 # unpack anywhere.
 #
 # Usage: powershell -ExecutionPolicy Bypass -File assets\windows\package.ps1 [<folder>] [-ZipOnly]
@@ -76,28 +76,28 @@ try {
     Pop-Location
 }
 $built = Join-Path $metadata.target_directory 'release'
-$version = ($metadata.packages | Where-Object name -eq 'booru-manager').version
+$version = ($metadata.packages | Where-Object name -eq 'teko').version
 if (-not $Destination) { $Destination = Join-Path $metadata.target_directory 'dist' }
 New-Item -ItemType Directory -Force $Destination | Out-Null
 
 # The files as they lie once installed.
 $assembly = Join-Path $metadata.target_directory 'package-windows'
-$files = Join-Path $assembly 'booru-manager'
+$files = Join-Path $assembly 'Teko'
 if (Test-Path $assembly) { Remove-Item $assembly -Recurse -Force }
 New-Item -ItemType Directory -Force $files | Out-Null
-Copy-Item (Join-Path $built 'booru-manager.exe') $files
+Copy-Item (Join-Path $built 'teko.exe') $files
 # What runs the automatic taggers on the graphics card is a library beside the
 # program.
 Copy-Item (Join-Path $built '*.dll') $files
 $videoFiles | Copy-Item -Destination $files
 $runtime | Copy-Item -Destination $files
 
-$zip = Join-Path $Destination "booru-manager-$version-windows-x64.zip"
+$zip = Join-Path $Destination "teko-$version-windows-x64.zip"
 Compress-Archive -Path $files -DestinationPath $zip -Force
 Write-Host "Made $zip"
 
 if (-not $ZipOnly) {
     & $compiler /Q "/DVersion=$version" "/DFiles=$files" "/DOut=$Destination" (Join-Path $PSScriptRoot 'installer.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup could not make the installer.' }
-    Write-Host "Made $(Join-Path $Destination "booru-manager-$version-windows-x64-setup.exe")"
+    Write-Host "Made $(Join-Path $Destination "teko-$version-windows-x64-setup.exe")"
 }

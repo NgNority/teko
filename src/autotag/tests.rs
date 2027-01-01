@@ -20,8 +20,8 @@ use crate::own_taggers::{Ask, OwnStore, Run, recognise, try_tagger};
 use crate::testing::TempDir;
 use crate::thumbnail::Gate;
 
-const STAND_IN: &str = "BOORU_MANAGER_STAND_IN";
-const MARKER: &str = "BOORU_MANAGER_STAND_IN_MARKER";
+const STAND_IN: &str = "TEKO_STAND_IN";
+const MARKER: &str = "TEKO_STAND_IN_MARKER";
 const LONG: Duration = Duration::from_secs(600);
 
 /// Not a test: what the tests start as the tagger's process. `STAND_IN` says
@@ -359,12 +359,12 @@ fn a_folder_that_does_not_fit_together_is_an_error_that_says_why() {
 /// examples.
 ///
 /// ```sh
-/// BOORU_MANAGER_TAGGERS=<folder of taggers' folders> \
-/// BOORU_MANAGER_PICTURES=<folder of pictures> \
+/// TEKO_TAGGERS=<folder of taggers' folders> \
+/// TEKO_PICTURES=<folder of pictures> \
 ///     cargo test --release real_taggers -- --ignored --nocapture
 /// ```
 ///
-/// With `BOORU_MANAGER_DEVICE=processor`, without the graphics card.
+/// With `TEKO_DEVICE=processor`, without the graphics card.
 #[test]
 #[ignore = "needs taggers that are downloaded"]
 fn real_taggers() {
@@ -378,13 +378,13 @@ fn real_taggers() {
         entries.sort();
         entries
     };
-    let first = match std::env::var("BOORU_MANAGER_DEVICE").as_deref() {
+    let first = match std::env::var("TEKO_DEVICE").as_deref() {
         Ok("processor") => Device::Processor,
         _ => Device::Graphics,
     };
-    let pictures = folder("BOORU_MANAGER_PICTURES");
+    let pictures = folder("TEKO_PICTURES");
     // Downloads keep a lock file beside each tagger's folder.
-    let taggers = folder("BOORU_MANAGER_TAGGERS");
+    let taggers = folder("TEKO_TAGGERS");
     for tagger in taggers.into_iter().filter(|path| path.is_dir()) {
         let model = Arc::new(Model::open(&tagger).unwrap());
         let runner = Runner::with(model, launch("serve", &tagger), first, LONG);
@@ -428,17 +428,17 @@ fn real_taggers() {
 /// and prints what each says of the pictures. Fails if one would ask a question.
 ///
 /// ```sh
-/// BOORU_MANAGER_MODELS=<a/model.onnx:b/model.onnx> \
-/// BOORU_MANAGER_PICTURES=<folder of pictures> \
+/// TEKO_MODELS=<a/model.onnx:b/model.onnx> \
+/// TEKO_PICTURES=<folder of pictures> \
 ///     cargo test --release taggers_by_hand -- --ignored --nocapture
 /// ```
 ///
-/// With `BOORU_MANAGER_DEVICE=processor`, without the graphics card.
+/// With `TEKO_DEVICE=processor`, without the graphics card.
 #[test]
 #[ignore = "needs taggers that are downloaded"]
 fn taggers_by_hand() {
     let set = |name: &str| std::env::var_os(name).unwrap_or_else(|| panic!("set {name}"));
-    let first = match std::env::var("BOORU_MANAGER_DEVICE").as_deref() {
+    let first = match std::env::var("TEKO_DEVICE").as_deref() {
         Ok("processor") => Device::Processor,
         _ => Device::Graphics,
     };
@@ -455,10 +455,10 @@ fn taggers_by_hand() {
         }
         scores
     });
-    for model in std::env::split_paths(&set("BOORU_MANAGER_MODELS")) {
+    for model in std::env::split_paths(&set("TEKO_MODELS")) {
         let found = recognise(&model).unwrap();
         assert_eq!(found.ask, Ask::default(), "{}", model.display());
-        for entry in fs::read_dir(set("BOORU_MANAGER_PICTURES")).unwrap() {
+        for entry in fs::read_dir(set("TEKO_PICTURES")).unwrap() {
             let picture = entry.unwrap().path();
             println!("\n{} | {}", model.display(), picture.display());
             let start = Instant::now();

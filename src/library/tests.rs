@@ -63,7 +63,8 @@ fn names(library: &Library, picture: PictureId) -> Vec<String> {
 #[test]
 fn the_library_is_kept_with_the_data_not_the_cache() {
     let file = Library::default_file().unwrap();
-    assert!(file.ends_with("booru-manager/library.db"));
+    // On a computer where booru-manager ran, it can still be in that folder.
+    assert!(file.ends_with("teko/library.db") || file.ends_with("booru-manager/library.db"));
     // On Windows the two folders are one, so compare with what is deleted.
     let thumbnails = crate::cache::Cache::default_folder().unwrap();
     assert!(!file.starts_with(thumbnails));
@@ -455,7 +456,7 @@ fn a_failed_edit_changes_nothing() {
 }
 
 /// Set for the copy of this test that stops in the middle of a write.
-const INTERRUPT: &str = "BOORU_MANAGER_INTERRUPT_WRITE";
+const INTERRUPT: &str = "TEKO_INTERRUPT_WRITE";
 const INTERRUPTED: i32 = 86;
 
 /// The test runs itself again as another process, which ends part way through a

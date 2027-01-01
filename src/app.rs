@@ -60,7 +60,7 @@ enum Folder {
     Failed(String),
 }
 
-pub struct BooruManager {
+pub struct Teko {
     /// The benchmark's folder.
     path: Option<PathBuf>,
     folder: Folder,
@@ -120,7 +120,7 @@ pub struct BooruManager {
     settled: bool,
 }
 
-impl BooruManager {
+impl Teko {
     /// `paths` are folders to add to the library. With `bench` set, the app
     /// instead runs the scroll test on the first of them and then closes,
     /// without opening the library. `cell` is the size of the cells to start
@@ -966,7 +966,7 @@ fn open_viewer(files: Arc<[PathBuf]>, index: usize, muted: bool, ctx: &egui::Con
     viewer
 }
 
-impl eframe::App for BooruManager {
+impl eframe::App for Teko {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let now = Instant::now();
         let timing = self

@@ -12,6 +12,7 @@ mod bars;
 mod bench;
 mod cache;
 mod copy;
+mod data_folders;
 mod dialog;
 mod folders;
 mod full;
@@ -70,8 +71,8 @@ use std::process::ExitCode;
 use eframe::egui;
 
 const USAGE: &str = "\
-Usage: booru-manager [<folder>...] [--cell <points>]
-       booru-manager <folder> --bench <file> [--cell <points>] [--tagger <tagger>]
+Usage: teko [<folder>...] [--cell <points>]
+       teko <folder> --bench <file> [--cell <points>] [--tagger <tagger>]
 
 Each <folder> is added to the library, with its subfolders.
 
@@ -105,6 +106,8 @@ fn main() -> ExitCode {
     };
 
     let mut viewport = app_icon::on(egui::ViewportBuilder::default())
+        // How a Linux desktop matches the window with its entry in the menu.
+        .with_app_id("teko")
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([480.0, 320.0]);
     if options.bench.is_some() {
@@ -114,18 +117,22 @@ fn main() -> ExitCode {
             .with_window_level(egui::WindowLevel::AlwaysOnTop)
             .with_resizable(false);
     }
+    // A benchmark uses none of what is kept, and so moves none of it.
+    if options.bench.is_none() {
+        data_folders::carry_over();
+    }
     let native = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
 
     let result = eframe::run_native(
-        "booru-manager",
+        "Teko",
         native,
         Box::new(|cc| {
             #[cfg(windows)]
             copy::owned_by(cc);
-            Ok(Box::new(app::BooruManager::new(
+            Ok(Box::new(app::Teko::new(
                 &cc.egui_ctx,
                 options.folders,
                 options.bench,

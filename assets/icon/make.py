@@ -117,10 +117,10 @@ def icns():
 
 def main():
     # Windows: the program file.
-    (HERE / "booru-manager.ico").write_bytes(ico([16, 20, 24, 32, 40, 48, 64, 256]))
+    (HERE / "teko.ico").write_bytes(ico([16, 20, 24, 32, 40, 48, 64, 256]))
     # The Dock on a Mac, and the icon of the Mac app.
     (HERE / "dock.png").write_bytes(png(512, DOCK_VIEW))
-    (HERE / "booru-manager.icns").write_bytes(icns())
+    (HERE / "teko.icns").write_bytes(icns())
     # Linux: the desktop's menus and docks. The app itself uses 256.png for
     # the window, on Windows too.
     for size in [16, 24, 32, 48, 64, 128, 256, 512]:

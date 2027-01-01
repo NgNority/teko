@@ -615,7 +615,7 @@ fn pictures_are_found_by_name_and_folder() {
             // From the added folder down, and nothing above it, where the
             // test's own folder is.
             ("folder:/pictures/old/", &["old/wallpaper.gif"]),
-            ("folder:booru-manager", &[]),
+            ("folder:teko", &[]),
             ("folder:pic*/old", &["old/wallpaper.gif"]),
             ("folder:\"pictures/old\"", &["old/wallpaper.gif"]),
             (

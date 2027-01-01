@@ -31,7 +31,7 @@ const FORMATS: &str = "mov,matroska";
 /// The most frames a second that are decoded.
 const FASTEST: f64 = 60.0;
 /// Says where `ffmpeg` and `ffprobe` are, ahead of everywhere else.
-const FOLDER_VARIABLE: &str = "BOORU_MANAGER_FFMPEG";
+const FOLDER_VARIABLE: &str = "TEKO_FFMPEG";
 const NOT_FOUND: &str = "FFmpeg, which reads videos, was not found";
 
 pub fn is_video(path: &Path) -> bool {

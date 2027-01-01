@@ -304,7 +304,7 @@ mod tests {
             "a b, 'c' \"d\" é 絵"
         };
         // Left behind, as the window shows it.
-        let folder = std::env::temp_dir().join(format!("booru-manager reveal {name}"));
+        let folder = std::env::temp_dir().join(format!("teko reveal {name}"));
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join(format!("{name}.png"));
         fs::write(folder.join("another.png"), b"").unwrap();

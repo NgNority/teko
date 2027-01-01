@@ -8,6 +8,8 @@ use std::time::Duration;
 use super::download::VERSION;
 use super::{BUILT_IN, Failure, Tagger, space};
 
+use crate::data_folders;
+
 /// The settings file in a tagger's folder.
 pub(super) use crate::autotag::SETTINGS;
 
@@ -81,11 +83,10 @@ impl Store {
     /// The taggers' place inside the system's folder for data, beside the
     /// library.
     pub fn default_folder() -> Option<PathBuf> {
-        Some(
-            dirs::data_local_dir()?
-                .join("booru-manager")
-                .join("taggers"),
-        )
+        Some(data_folders::place(
+            &dirs::data_local_dir()?,
+            data_folders::TAGGERS,
+        ))
     }
 
     /// The folder of `tagger`, if it is downloaded.

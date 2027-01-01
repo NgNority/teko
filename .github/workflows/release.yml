@@ -76,7 +76,7 @@ jobs:
               ...context.repo,
               tag_name: tag,
               target_commitish: context.sha,
-              name: `booru-manager ${version}`,
+              name: `Teko ${version}`,
               body: 'Nothing is signed, so macOS and Windows warn before the first start. ' +
                 `[How to install](${context.payload.repository.html_url}/blob/${tag}/docs/technical.md#packages).`,
               generate_release_notes: true,
@@ -100,7 +100,7 @@ jobs:
       - run: >-
           .github/scripts/in-ubuntu-24.04.sh "$RUNNER_TOOL_CACHE/booru-manager/ubuntu-24.04"
           'assets/ffmpeg/build.sh /root/target/package-ffmpeg &&
-          BOORU_MANAGER_FFMPEG=/root/target/package-ffmpeg cargo test --locked &&
+          TEKO_FFMPEG=/root/target/package-ffmpeg cargo test --locked &&
           rm -rf dist && assets/linux/package.sh dist'
       - run: ls -l dist
       - if: needs.draft.result == 'success'
@@ -163,7 +163,7 @@ jobs:
           path: ffmpeg-windows
       # With FFmpeg at hand, the video tests run too.
       - run: |
-          set "BOORU_MANAGER_FFMPEG=%CD%\ffmpeg-windows"
+          set "TEKO_FFMPEG=%CD%\ffmpeg-windows"
           cargo test --locked
       - run: powershell -ExecutionPolicy Bypass -File assets\windows\package.ps1 dist -FFmpeg ffmpeg-windows
       - run: dir dist
@@ -187,7 +187,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
       # With FFmpeg at hand, the video tests run too.
       - run: assets/ffmpeg/build.sh "$CARGO_TARGET_DIR/package-ffmpeg"
-      - run: BOORU_MANAGER_FFMPEG="$CARGO_TARGET_DIR/package-ffmpeg" cargo test --locked
+      - run: TEKO_FFMPEG="$CARGO_TARGET_DIR/package-ffmpeg" cargo test --locked
       - run: rm -rf dist && mkdir dist && assets/macos/package.sh --dmg dist
       - run: ls -l dist
       - if: needs.draft.result == 'success'

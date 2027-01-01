@@ -1,6 +1,6 @@
 # Prototype results
 
-Measured on 27 December 2026 for [issue 8](https://github.com/NgNority/booru-manager-v2/issues/8),
+Measured on 27 December 2026 for issue 8,
 on the code of commit `38188c8`.
 
 ## Answer

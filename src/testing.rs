@@ -9,8 +9,7 @@ pub struct TempDir(PathBuf);
 impl TempDir {
     /// `label` must differ between tests, which run at the same time.
     pub fn new(label: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("booru-manager-{label}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("teko-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         Self(dir)

@@ -2,7 +2,7 @@
 
 use eframe::egui;
 
-use super::{BooruManager, Folder, open_viewer};
+use super::{Folder, Teko, open_viewer};
 use crate::places::{self, Place};
 use crate::viewer::Viewer;
 
@@ -13,7 +13,7 @@ pub(super) struct Arriving {
     new_search: bool,
 }
 
-impl BooruManager {
+impl Teko {
     /// Takes note of where we are, and goes back or forward if the keys ask.
     /// With `covered`, a window over this one has the keys.
     pub(super) fn navigate(&mut self, ctx: &egui::Context, covered: bool) {

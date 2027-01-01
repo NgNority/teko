@@ -1,7 +1,7 @@
 # Automatic tagging results
 
 Measured on 28 December 2026 for
-[issue 73](https://github.com/NgNority/booru-manager-v2/issues/73), on a Mac, on
+issue 73, on a Mac, on
 Windows and on Linux. The Mac was measured on commit `e35a499` and Windows on
 `0b63fd4`, after the fixes listed under [Problems](#problems).
 
@@ -11,7 +11,7 @@ Windows and on Linux. The Mac was measured on commit `e35a499` and Windows on
 pictures that carry both hand-given and automatic tags, the app can take more
 than 2 seconds to be ready.** the owner accepted that on the same day, as the Mac
 was very busy and the app was still up in under 5 seconds
-([issue 109](https://github.com/NgNority/booru-manager-v2/issues/109)).
+(issue 109).
 
 | Milestone's bar | Mac | Windows | Result |
 | --- | --- | --- | --- |
@@ -114,24 +114,24 @@ slow, and pictures are tagged. Times a picture on 4 cores: JoyTag 0.8 s, RAM++
 ## Problems
 
 Accepted by the owner and not being changed: start-up over 2 s on the Mac
-([issue 109](https://github.com/NgNority/booru-manager-v2/issues/109)).
+(issue 109).
 
 Found during this check and fixed while it ran:
 
 - An exported library still held the old folder path in unused space
-  ([pull request 112](https://github.com/NgNority/booru-manager-v2/pull/112),
+  (pull request 112,
   merged after the export and import above were tried).
 - Windows did not link ONNX Runtime
-  ([pull request 92](https://github.com/NgNority/booru-manager-v2/pull/92)).
+  (pull request 92).
 - A software graphics driver was taken for a graphics card, which made WD canary
   take 78 s a picture on Linux
-  ([pull request 91](https://github.com/NgNority/booru-manager-v2/pull/91)).
+  (pull request 91).
 - "Retag all" with a tagger that gives no ratings removed the ratings
-  ([pull request 102](https://github.com/NgNority/booru-manager-v2/pull/102),
+  (pull request 102,
   not tried again in the app for this report).
 - A stalled download said nothing for minutes, messages showed raw error text,
   and an unfinished download was not listed
-  ([pull request 103](https://github.com/NgNority/booru-manager-v2/pull/103)).
+  (pull request 103).
 
 ## Not tried
 

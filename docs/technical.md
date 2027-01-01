@@ -1,4 +1,4 @@
-# booru-manager: technical details and full reference
+# Teko: technical details and full reference
 
 How each part of the app behaves, and how to build, package and measure it. For
 what the app is and how to get started, read the [README](../README.md).
@@ -30,7 +30,7 @@ cargo test
 Shows the JPEG, PNG, WebP, GIF, MP4 and WebM files in your library as a grid,
 folder by folder, sorted by name. Folders given on the command line are added to it.
 
-On a Mac, `assets/macos/package.sh /Applications` builds `booru-manager.app` and
+On a Mac, `assets/macos/package.sh /Applications` builds `Teko.app` and
 puts it there, to open like any other app. Run it again after changing the code.
 
 On Linux, `assets/icon/linux/install.sh` adds the built app and its icon to your
@@ -84,14 +84,14 @@ The icon is drawn in `assets/icon/cat.svg`. After changing it, run
 ## Releases
 
 A release puts every system's packages on the repository's
-[Releases page](https://github.com/NgNority/booru-manager-v2/releases). It is
+[Releases page](https://github.com/NgNority/Teko/releases). It is
 made only when someone decides on one, never by a merge.
 
 1. Set `version` in `Cargo.toml` to the new version, run `cargo check` so that
    `Cargo.lock` follows, and merge that into `main`. A version that has been
    released is refused.
 2. Start it: on the Actions tab, "Release", then "Run workflow". Or run
-   `gh api -X POST repos/NgNority/booru-manager-v2/actions/workflows/release.yml/dispatches -f ref=main`.
+   `gh api -X POST repos/NgNority/Teko/actions/workflows/release.yml/dispatches -f ref=main`.
 
 The packages are built on the self-hosted runners, so those computers have to be
 on, and nothing is paid for. The tests run on each system first.
@@ -143,7 +143,7 @@ section you last looked at.
   running a tagger, described under [Automatic tagging](#automatic-tagging).
 - **Shortcuts:** a list of the app's keys.
 
-They are kept in `booru-manager/settings.txt` inside:
+They are kept in `teko/settings.txt` inside:
 
 - macOS: `~/Library/Application Support`
 - Linux: `$XDG_CONFIG_HOME`, or `~/.config`
@@ -461,7 +461,7 @@ bar's button starts it over. The previews in the grid loop either way.
 
 Videos are read by FFmpeg, run as a program of its own. The packages carry it.
 A build from source looks beside the app, then on the `PATH`, then in the usual
-places such as Homebrew's. The folder in `BOORU_MANAGER_FFMPEG` comes before all
+places such as Homebrew's. The folder in `TEKO_FFMPEG` comes before all
 of them. `assets/ffmpeg/build.sh` puts the packages' FFmpeg beside a
 `cargo run --release` build. Without FFmpeg, videos have no thumbnail and
 opening one says why.
@@ -481,7 +481,7 @@ let go. Both numbers can also be typed, after a click on them.
 
 Each file gets a small thumbnail, made in the background and kept in the app's
 cache folder until the file changes, and so does each preview. Your own files are only read. The cache is
-in `booru-manager/thumbnails` inside:
+in `teko/thumbnails` inside:
 
 - macOS: `~/Library/Caches`
 - Linux: `$XDG_CACHE_HOME`, or `~/.cache`
@@ -498,7 +498,7 @@ frames are not counted against the frame rate.
 ## Library
 
 Tags, ratings and the places of your pictures are kept in one SQLite database,
-`booru-manager/library.db` inside:
+`teko/library.db` inside:
 
 - macOS: `~/Library/Application Support`
 - Linux: `$XDG_DATA_HOME`, or `~/.local/share`
@@ -508,6 +508,21 @@ Copies are kept in `backups` beside it: one a day, the last seven, and the last
 three from before an upgrade changed the database. To go back to one, close the
 app, delete `library.db` and any `library.db-wal` and `library.db-shm` beside
 it, and copy the backup to `library.db`.
+
+### Coming from booru-manager
+
+Teko was called booru-manager up to version 0.1.0. At its first start it moves
+the library, its backups, the settings, the searches, the thumbnails and the
+downloaded taggers from the `booru-manager` folders to the `teko` folders. Each
+is moved by one rename, so nothing is copied or written over, and files in those
+folders that are not the app's stay there. While booru-manager is open, nothing
+is moved: Teko uses the files where they are and moves them at a later start.
+
+On Windows the setup uninstalls booru-manager first, and installing the `.deb`
+removes its package. On a Mac, drag `booru-manager.app` to the Bin yourself
+after installing from the `.dmg`; `assets/macos/package.sh` removes it. Delete
+an old AppImage or unzipped folder yourself. Opened again after the move,
+booru-manager starts with an empty library of its own.
 
 ### Moving to another computer
 

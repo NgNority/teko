@@ -9,7 +9,7 @@ fn main() {
     let target = |name: &str| std::env::var(format!("CARGO_CFG_TARGET_{name}")).unwrap_or_default();
     let (os, arch, env) = (target("OS"), target("ARCH"), target("ENV"));
     if os == "windows" {
-        println!("cargo::rerun-if-changed=assets/icon/booru-manager.ico");
+        println!("cargo::rerun-if-changed=assets/icon/teko.ico");
         embed_resource::compile("assets/icon/windows.rc", embed_resource::NONE)
             .manifest_optional()
             .expect("the program's icon could not be compiled");
