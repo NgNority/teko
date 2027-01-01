@@ -20,7 +20,7 @@ use crate::number::grouped;
 use crate::saved_menu::SavedMenu;
 use crate::search::{By, Order, Problem, Vocabulary, order_terms, with_term, with_terms};
 use crate::searcher::{Changes, Query, Results, Searcher};
-use crate::suggest;
+use crate::suggest::{self, LIST_HEIGHT};
 
 /// The text field, so that it can be given the keys.
 const FIELD: &str = "search";
@@ -31,8 +31,6 @@ const NARROW: f32 = 440.0;
 const SHORT: f32 = 240.0;
 /// A box at least this wide has room to say that Enter searches again.
 const LONG: f32 = 360.0;
-/// The most height of the list of suggestions.
-const LIST_HEIGHT: f32 = 340.0;
 /// What the sort picker offers, by name and by what follows `order:`.
 const SORTS: [(&str, &str); 13] = [
     ("Date added", "added"),
@@ -99,8 +97,8 @@ pub struct SearchBar {
     /// A search gone back to, for which nothing is suggested until it is
     /// changed: the arrows are still going through past searches.
     recalled: Option<String>,
-    /// The suggestions last made, and what for.
-    suggested: (String, Arc<Vocabulary>, Vec<egui::Suggestion>),
+    /// The list of suggestions, as last made.
+    suggested: suggest::Lines,
 }
 
 impl SearchBar {
@@ -412,18 +410,7 @@ impl SearchBar {
                 if recalled.as_deref() == Some(query.text) {
                     return Vec::new();
                 }
-                if suggested.0 != query.word || !Arc::ptr_eq(&suggested.1, &vocabulary) {
-                    let found = suggest::for_search(&vocabulary, query.word);
-                    *suggested = (
-                        query.word.to_owned(),
-                        Arc::clone(&vocabulary),
-                        found
-                            .into_iter()
-                            .map(|found| suggest::line(found, dark))
-                            .collect(),
-                    );
-                }
-                suggested.2.clone()
+                suggested.for_word(&vocabulary, query.word, dark)
             });
         self.open = output.is_open;
         if let Some(rect) = output.text_edit.response.rect(magnifier) {

@@ -3,7 +3,9 @@ use eframe::egui::{Modifiers, MouseWheelUnit, TouchPhase};
 
 use super::*;
 use crate::bars::{self, Top};
+use crate::library::Category;
 use crate::reveal;
+use crate::search::Word;
 use crate::testing::TempDir;
 
 const SPACE: Vec2 = Vec2::new(1000.0, 800.0);
@@ -104,6 +106,8 @@ const MIDDLE: Pos2 = pos2(400.0, 300.0);
 struct Open {
     ctx: egui::Context,
     viewer: Viewer,
+    /// What the search bar over the picture suggests from.
+    vocabulary: Arc<Vocabulary>,
     time: f64,
     /// Whether the top bar is drawn too.
     top: bool,
@@ -133,6 +137,7 @@ impl Open {
         let mut open = Self {
             ctx,
             viewer,
+            vocabulary: Arc::default(),
             time: 0.0,
             top: false,
             asked: Vec::new(),
@@ -174,7 +179,8 @@ impl Open {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
-                    self.asked.extend(self.viewer.show(ui, None));
+                    self.asked
+                        .extend(self.viewer.show(ui, None, &self.vocabulary));
                 });
         });
         // There is no GPU to give the font texture to.
@@ -594,6 +600,81 @@ fn a_bar_opened_by_slash_stays_while_it_is_emptied_by_hand() {
     open.run(Vec::new());
     assert!(open.bar_shown() && open.typing());
     assert!(open.viewer.picked.take().is_empty());
+}
+
+impl Open {
+    /// Has the search bar suggest these tags, the most used first.
+    fn knows(&mut self, names: &[&str]) {
+        let tags = names.iter().map(|&name| Word {
+            name: name.to_owned(),
+            category: Category::General,
+            count: 1,
+            aliases: Vec::new(),
+        });
+        self.vocabulary = Arc::new(Vocabulary {
+            tags: tags.collect(),
+            ..Default::default()
+        });
+    }
+
+    /// Types into the box, and gives the list under it a frame to open.
+    fn write(&mut self, text: &str) {
+        self.run(vec![Event::Text(text.to_owned())]);
+        self.run(Vec::new());
+    }
+}
+
+#[test]
+fn a_word_typed_in_the_bar_is_completed_as_in_the_main_one() {
+    let mut open = Open::new("viewer-suggest", 2);
+    open.knows(&["long_hair", "long_sleeves"]);
+    open.run(vec![slash()]);
+    open.write("lon");
+    assert!(open.viewer.picked.suggesting());
+    // The arrows go through the list, not through the pictures, and Enter
+    // takes what is chosen without leaving.
+    open.key(Key::ArrowDown);
+    assert!(!open.key(Key::Enter));
+    assert_eq!(open.viewer.index(), 0);
+    open.write("-lon");
+    assert!(!open.key(Key::Tab));
+    assert!(open.typing());
+    // With nothing more to complete, Enter searches.
+    assert!(open.key(Key::Enter));
+    assert_eq!(
+        open.viewer.take_search().as_deref(),
+        Some("long_sleeves -long_hair ")
+    );
+}
+
+#[test]
+fn escape_closes_the_list_before_the_bar() {
+    let mut open = Open::new("viewer-suggest-escape", 1);
+    open.knows(&["cat"]);
+    open.run(vec![slash()]);
+    open.write("ca");
+    assert!(!open.key(Key::Escape));
+    assert!(!open.viewer.picked.suggesting());
+    assert!(open.bar_shown() && open.typing());
+    assert!(!open.key(Key::Escape));
+    open.run(Vec::new());
+    assert!(!open.bar_shown());
+}
+
+#[test]
+fn nothing_is_suggested_for_tags_picked_with_the_buttons() {
+    let mut open = Open::new("viewer-suggest-picked", 1);
+    open.knows(&["cat", "cat_ears"]);
+    open.viewer.queue("cat", false, true);
+    open.run(Vec::new());
+    open.click(pos2(
+        400.0,
+        Picked::rect(open.ctx.content_rect()).center().y,
+    ));
+    open.run(Vec::new());
+    assert!(open.typing() && !open.viewer.picked.suggesting());
+    assert!(open.key(Key::Enter));
+    assert_eq!(open.viewer.take_search().as_deref(), Some("cat"));
 }
 
 /// Somewhere on the picture that no menu opened at `MIDDLE` covers.

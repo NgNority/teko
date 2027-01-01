@@ -2,13 +2,17 @@
 //! those of the picture wait in it, and `/` opens it to type in, until Enter
 //! adds what it has to the search.
 
+use std::sync::Arc;
+
 use eframe::egui::{
-    self, Align2, Color32, Id, Margin, Rect, Role, Sense, Shadow, Stroke, StrokeKind, TextEdit,
-    Vec2, WidgetInfo, pos2, vec2,
+    self, Align2, Color32, CompletionPopup, Id, Margin, Rect, RectAlign, Role, Sense, Shadow,
+    Stroke, StrokeKind, TextEdit, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::icons::Icon;
+use crate::search::Vocabulary;
 use crate::search_bar::cursor_to_end;
+use crate::suggest::{self, LIST_HEIGHT};
 
 /// The most the bar is wide, and how far it keeps from the sides.
 const WIDTH: f32 = 440.0;
@@ -33,6 +37,12 @@ pub struct Picked {
     /// `/` opened the bar, which stays with nothing in it for as long as its
     /// box has the keys.
     open: bool,
+    /// The text as a button or `/` left it. Nothing is suggested for it until
+    /// it is typed in.
+    untyped: String,
+    /// The list of suggestions is open, and has Enter, Esc and the arrows.
+    suggesting: bool,
+    suggested: suggest::Lines,
 }
 
 impl Picked {
@@ -46,6 +56,11 @@ impl Picked {
         self.open || !self.text.is_empty()
     }
 
+    /// Whether its list of suggestions is open.
+    pub fn suggesting(&self) -> bool {
+        self.suggesting
+    }
+
     /// Shows the bar with the keys in its box, ready for a word after what is
     /// queued.
     pub fn open(&mut self, ctx: &egui::Context) {
@@ -53,6 +68,7 @@ impl Picked {
         if !self.text.is_empty() && !self.text.ends_with(char::is_whitespace) {
             self.text.push(' ');
         }
+        self.untyped.clone_from(&self.text);
         ctx.memory_mut(|memory| memory.request_focus(Self::field()));
         cursor_to_end(ctx, Self::field(), &self.text);
     }
@@ -60,6 +76,7 @@ impl Picked {
     /// Empties and closes it, and returns what it had.
     pub fn take(&mut self) -> String {
         self.open = false;
+        self.suggesting = false;
         std::mem::take(&mut self.text)
     }
 
@@ -88,6 +105,7 @@ impl Picked {
                 self.text.push('-');
             }
             self.text.push_str(name);
+            self.untyped.clone_from(&self.text);
         }
     }
 
@@ -115,6 +133,7 @@ impl Picked {
                 .filter(|word| !is_it(word))
                 .collect();
             self.text = kept.join(" ");
+            self.untyped.clone_from(&self.text);
         }
     }
 
@@ -125,18 +144,14 @@ impl Picked {
         Rect::from_min_size(pos2(left, area.top() + TOP).round(), vec2(width, HEIGHT))
     }
 
-    /// Draws the bar over the top of `area`, if it is shown.
-    pub fn show(&mut self, ui: &mut egui::Ui, area: Rect) {
+    /// Draws the bar over the top of `area`, if it is shown, with suggestions
+    /// from `vocabulary` under it while a word is typed.
+    pub fn show(&mut self, ui: &mut egui::Ui, area: Rect, vocabulary: &Arc<Vocabulary>) {
         if !self.is_shown() {
+            self.suggesting = false;
             return;
         }
         let rect = Self::rect(area);
-        // Or a drag or the wheel on it would move the picture beneath.
-        let bar = ui.interact(rect, Self::field().with("bar"), Sense::click_and_drag());
-        if bar.clicked() {
-            ui.memory_mut(|memory| memory.request_focus(Self::field()));
-        }
-
         let painter = ui.painter();
         let shadow = Shadow {
             offset: [0, 8],
@@ -154,29 +169,49 @@ impl Picked {
         Icon::Search.paint(painter, search, SEARCH_ICON, FAINT);
         let enter = icon(rect.right() - PADDING - ENTER_ICON, ENTER_ICON);
         Icon::Enter.paint(painter, enter, ENTER_ICON, FAINT);
+
+        // The list follows the window's theme, not the bar's.
+        let dark = ui.visuals().dark_mode;
+        // The box is the whole bar, so that the list is as wide and under it,
+        // and a drag or the wheel on it leaves the picture beneath alone.
+        let margin = Margin {
+            left: (PADDING + SEARCH_ICON + GAP) as i8,
+            right: (PADDING + ENTER_ICON + GAP) as i8,
+            top: 0,
+            bottom: 0,
+        };
+        let (untyped, suggested) = (&self.untyped, &mut self.suggested);
+        let output = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                *ui.visuals_mut() = egui::Visuals::dark();
+                let edit = TextEdit::singleline(&mut self.text)
+                    .hint_text("Search tags and filters")
+                    .frame(egui::Frame::NONE.inner_margin(margin))
+                    .min_size(rect.size())
+                    .align(Align2::LEFT_CENTER)
+                    .text_color(Color32::WHITE)
+                    .desired_width(rect.width());
+                CompletionPopup::new(Self::field())
+                    .align(RectAlign::BOTTOM_START)
+                    .max_height(LIST_HEIGHT)
+                    .show(ui, edit, |query| {
+                        if query.text == untyped {
+                            return Vec::new();
+                        }
+                        suggested.for_word(vocabulary, query.word, dark)
+                    })
+            })
+            .inner;
+        self.suggesting = output.is_open;
+        if output.text_edit.response.response.changed() || output.accepted.is_some() {
+            self.untyped.clear();
+        }
+
         // A hint, not a button.
         let hint = "Press Enter to search";
         let hover = ui.interact(enter, Self::field().with("enter"), Sense::hover());
         hover.widget_info(|| WidgetInfo::labeled(Role::Image, true, hint));
         hover.on_hover_text(hint);
-
-        let field = Rect::from_x_y_ranges(
-            search.right() + GAP..=enter.left() - GAP,
-            rect.center().y - 14.0..=rect.center().y + 14.0,
-        );
-        ui.scope(|ui| {
-            *ui.visuals_mut() = egui::Visuals::dark();
-            let edit = TextEdit::singleline(&mut self.text)
-                .id(Self::field())
-                .hint_text("Search tags and filters")
-                .frame(egui::Frame::NONE)
-                .margin(Margin::ZERO)
-                .min_size(field.size())
-                .align(Align2::LEFT_CENTER)
-                .text_color(Color32::WHITE)
-                .desired_width(field.width());
-            ui.put(field, edit);
-        });
         // Left for something else, so that an empty one goes.
         self.open &= ui.memory(|memory| memory.has_focus(Self::field()));
     }

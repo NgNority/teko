@@ -1191,6 +1191,11 @@ impl eframe::App for BooruManager {
             central = central.inner_margin(0).fill(viewer::BACKDROP);
         }
         let central = egui::CentralPanel::default().frame(central);
+        let vocabulary = self
+            .search
+            .as_ref()
+            .map(SearchBar::vocabulary)
+            .unwrap_or_default();
         let central = central.show(ui, |ui| match &mut self.folder {
             Folder::Opening | Folder::Scanning(_) => {
                 ui.centered_and_justified(|ui| ui.spinner());
@@ -1214,7 +1219,7 @@ impl eframe::App for BooruManager {
                         Picture::Ready(shown) => Some(shown),
                         Picture::Loading | Picture::Broken => None,
                     };
-                    asked = viewer.show(ui, placeholder);
+                    asked = viewer.show(ui, placeholder, &vocabulary);
                     self.sleep = viewer.sleep;
                     if let Some(auto) = &mut self.auto {
                         let files = self.found.as_ref().map_or(&*all, |found| &found.files);

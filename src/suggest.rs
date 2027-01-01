@@ -3,6 +3,8 @@
 //! Made on the UI thread, from the [`Vocabulary`] the search thread hands over,
 //! so that the list is there in the same frame as the letter.
 
+use std::sync::Arc;
+
 use eframe::egui::{self, Color32, RichText};
 
 use crate::library::Category;
@@ -10,6 +12,8 @@ use crate::search::{KEYS, ORDERS, Vocabulary, Word, values};
 
 /// The most that is suggested at once.
 pub const MOST: usize = 12;
+/// The most height of a search box's list of suggestions.
+pub const LIST_HEIGHT: f32 = 340.0;
 
 #[derive(Debug, PartialEq)]
 pub struct Suggestion {
@@ -176,6 +180,30 @@ pub fn line(suggestion: Suggestion, dark: bool) -> egui::Suggestion {
     egui::Suggestion::new(suggestion.insert)
         .content(text)
         .description(note)
+}
+
+/// The list under a search box, made once for each word typed.
+#[derive(Default)]
+pub struct Lines {
+    /// The lines last made, and what for.
+    made: (String, Arc<Vocabulary>, Vec<egui::Suggestion>),
+}
+
+impl Lines {
+    /// What to suggest for `word`, as lines of egui's completion popup.
+    pub fn for_word(
+        &mut self,
+        vocabulary: &Arc<Vocabulary>,
+        word: &str,
+        dark: bool,
+    ) -> Vec<egui::Suggestion> {
+        if self.made.0 != word || !Arc::ptr_eq(&self.made.1, vocabulary) {
+            let found = for_search(vocabulary, word);
+            let lines = found.into_iter().map(|found| line(found, dark)).collect();
+            self.made = (word.to_owned(), Arc::clone(vocabulary), lines);
+        }
+        self.made.2.clone()
+    }
 }
 
 #[cfg(test)]

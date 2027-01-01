@@ -297,7 +297,8 @@ of a queued tag is blue: press it again to take the tag out, or the other one to
 switch it. The queue stays while you go from picture to picture.
 
 `/` opens that bar to type a search in, after whatever is queued. It takes the
-same words as the [search box](#search), without its suggestions.
+same words as the [search box](#search), and suggests them the same way: pick
+with the arrows, Enter or Tab, or a click. Esc closes the list first.
 
 - Enter adds the queue to what is already searched for and shows the results in
   the grid, as one search among the recent ones. A tag that is already in the

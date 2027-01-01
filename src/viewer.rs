@@ -16,6 +16,7 @@ use crate::full::{AHEAD, Decoded, Decoders, Request};
 use crate::icons::Icon;
 use crate::number::grouped;
 use crate::picture_menu;
+use crate::search::Vocabulary;
 use crate::thumbnails::Shown;
 use crate::tiles::Tiles;
 use crate::video::session::Session;
@@ -352,6 +353,8 @@ impl Viewer {
         // keys.
         let field = Picked::field();
         let mut typing = self.picked.is_shown() && ctx.memory(|memory| memory.has_focus(field));
+        // With its list of suggestions open, Enter and Esc are for the list.
+        let suggesting = typing && self.picked.suggesting();
         // The keys for copying are for the text being typed, or for words that
         // are selected in a label, which egui copies.
         let words =
@@ -390,7 +393,7 @@ impl Viewer {
                 let ours = !modifiers.command
                     && !modifiers.ctrl
                     && (KEYS.contains(&key) || (video && VIDEO_KEYS.contains(&key)))
-                    && (!typing || matches!(key, Key::Enter | Key::Escape));
+                    && (!typing || (!suggesting && matches!(key, Key::Enter | Key::Escape)));
                 if ours {
                     used.push(key);
                 }
@@ -584,9 +587,15 @@ impl Viewer {
     }
 
     /// Draws the picture, and its menu while that is open. `placeholder` is
-    /// what the grid has of the file, to show until it is decoded. Returns what
-    /// was asked to be done with the file.
-    pub fn show(&mut self, ui: &mut egui::Ui, placeholder: Option<Shown>) -> Option<Asked> {
+    /// what the grid has of the file, to show until it is decoded, and
+    /// `vocabulary` what to suggest in the search bar over it. Returns what was
+    /// asked to be done with the file.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        placeholder: Option<Shown>,
+        vocabulary: &Arc<Vocabulary>,
+    ) -> Option<Asked> {
         let area = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(area, Sense::CLICK | Sense::DRAG);
         let ctx = ui.ctx().clone();
@@ -613,7 +622,7 @@ impl Viewer {
             self.controls(ui, rect);
         }
         let shown = self.picked.is_shown();
-        self.picked.show(ui, area);
+        self.picked.show(ui, area, vocabulary);
         // Typing or a click elsewhere may have closed it, which it shows in the
         // next frame.
         if shown && !self.picked.is_shown() {
