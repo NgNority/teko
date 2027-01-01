@@ -34,8 +34,28 @@ and animated GIF and WebP files move in the grid.
 
 ## Install
 
-There are no ready-made downloads yet, so you build the app from its source. It
-takes a few commands, and the first build takes a few minutes.
+Download booru-manager from the
+[Releases page](https://github.com/NgNority/booru-manager-v2/releases/latest):
+
+| System | File | Then |
+| --- | --- | --- |
+| macOS, Apple silicon | `.dmg` | open it and drag the app to Applications |
+| Windows, 64-bit | `setup.exe`, or `.zip` | run the installer, or unzip anywhere and run `booru-manager.exe` |
+| Linux, 64-bit Intel or AMD: Ubuntu 24.04, Debian 13 or newer | `.deb` or `.AppImage` | `sudo apt install ./<file>.deb`, or make the AppImage executable and run it |
+
+Videos need nothing else. The packages are not signed, so the first start is
+blocked or warned about:
+
+- **macOS:** open System Settings > Privacy & Security and press "Open Anyway".
+- **Windows:** press "More info", then "Run anyway".
+
+To update, download the new version and install it over the old one. Your
+library, tags and settings are kept.
+
+### Build it from source
+
+Instead, for example on an Intel Mac, you can build the app yourself. It takes a
+few commands, and the first build takes a few minutes.
 
 You need [Git](https://git-scm.com/downloads) and
 [Rust](https://rustup.rs) 1.96 or newer, plus the build tools for your system:
@@ -53,7 +73,7 @@ git clone https://github.com/NgNority/booru-manager-v2.git
 cd booru-manager-v2
 ```
 
-### macOS
+#### macOS
 
 ```sh
 assets/macos/package.sh /Applications
@@ -63,7 +83,7 @@ This puts `booru-manager.app` in Applications. Open it like any other app. It
 also builds the part that reads videos, which takes a few minutes more the first
 time. On an Intel Mac that needs `nasm` (`brew install nasm`).
 
-### Windows
+#### Windows
 
 ```bat
 powershell -ExecutionPolicy Bypass -File assets\windows\package.ps1 -ZipOnly
@@ -76,7 +96,7 @@ This makes a `.zip` in `target\dist`. Unzip it wherever you like and run
 For videos, also install FFmpeg (`winget install Gyan.FFmpeg`), then restart
 the app. The command warns that it packs without it, which is expected.
 
-### Linux
+#### Linux
 
 Linux needs Ubuntu 24.04, or a distribution at least as new.
 
@@ -90,7 +110,7 @@ This adds booru-manager to your app menu. The menu entry runs the program inside
 this folder, so keep the folder. To make a `.deb` or an AppImage instead, see
 [Packages](docs/technical.md#packages).
 
-### Updating
+#### Updating a build
 
 Run `git pull` in the folder, then the commands for your system again. Your
 library, tags and settings are kept.
