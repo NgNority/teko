@@ -376,6 +376,8 @@ fn keys(command: &str) -> [(&'static str, Vec<(&'static str, String)>); 4] {
                 ("Fit to the window", plain("F  or  0")),
                 ("Actual size", plain("1")),
                 ("Zoom in, out", plain("+  −")),
+                ("Play, pause a video", plain("Space")),
+                ("Silence videos", plain("M")),
                 ("Back to the grid", plain("Esc")),
             ],
         ),

@@ -2,8 +2,9 @@
 //! the UI thread never decodes.
 //!
 //! A still picture comes back whole, with smaller copies for showing it
-//! smaller than it is. A GIF comes back as its size only, because it is
-//! decoded a frame at a time as it plays. See [`crate::animation`].
+//! smaller than it is. One that moves comes back as its size only, because it
+//! is decoded a frame at a time as it plays. See [`crate::animation`], and for
+//! videos [`crate::video::session`].
 
 use std::collections::HashSet;
 use std::fs::File;
@@ -19,6 +20,7 @@ use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
 use crate::thumbnail::{self, Result};
+use crate::{moving, video};
 
 /// The longest side of the smallest copy of a picture, which is shown while
 /// the sharper parts are still on their way to the graphics card.
@@ -61,8 +63,9 @@ impl Still {
 
 pub enum Decoded {
     Still(Still),
-    /// A GIF, with its width and height.
-    Gif([u32; 2]),
+    /// A GIF or a WebP that moves, with its width and height.
+    Moving([u32; 2]),
+    Video(video::Info),
     /// Too large to decode before it is asked for.
     Later,
     /// Why it cannot be shown.
@@ -197,6 +200,9 @@ fn run(shared: &Shared, ctx: &egui::Context) {
 }
 
 fn decode(path: &Path, request: Request) -> Result<Decoded> {
+    if video::is_video(path) {
+        return Ok(Decoded::Video(video::probe(path)?));
+    }
     let mut start = Vec::new();
     File::open(path)?.take(16).read_to_end(&mut start)?;
     // Go by the contents, because extensions are sometimes wrong.
@@ -207,9 +213,10 @@ fn decode(path: &Path, request: Request) -> Result<Decoded> {
     limits.max_alloc = Some(LARGEST);
     reader.limits(limits);
     let mut decoder = reader.into_decoder()?;
-    if format == ImageFormat::Gif {
+    if format == ImageFormat::Gif || (format == ImageFormat::WebP && moving::is_animated_webp(path))
+    {
         let (width, height) = decoder.dimensions();
-        return Ok(Decoded::Gif([width, height]));
+        return Ok(Decoded::Moving([width, height]));
     }
     let bytes = decoder.total_bytes();
     if request.ahead && bytes > AHEAD {
@@ -353,7 +360,7 @@ mod tests {
             panic!("not a still")
         };
         assert!(clear.levels[0].color().has_alpha());
-        assert!(matches!(done[2].1, Decoded::Gif([6, 2])));
+        assert!(matches!(done[2].1, Decoded::Moving([6, 2])));
         assert!(matches!(done[3].1, Decoded::Failed(_)));
     }
 

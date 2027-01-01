@@ -27,6 +27,8 @@ cargo build --release --locked
 target=$(cargo metadata --format-version 1 --no-deps |
     sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
 built=$target/release
+# The FFmpeg that reads videos.
+"$root/assets/ffmpeg/build.sh" "$target/package-ffmpeg"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 # The oldest macOS that the program and every library beside it were built for.
 # One library can need a newer one than the program does.
@@ -51,6 +53,9 @@ for library in "$built"/*.dylib; do
     fi
 done
 cp assets/icon/booru-manager.icns "$app/Contents/Resources/"
+# Beside the program, where it looks for them first.
+cp "$target/package-ffmpeg/ffmpeg" "$target/package-ffmpeg/ffprobe" "$app/Contents/MacOS/"
+cp "$target/package-ffmpeg/ffmpeg-licenses.txt" "$app/Contents/Resources/"
 
 reason="booru-manager shows the pictures in your library folders."
 cat >"$app/Contents/Info.plist" <<END
@@ -96,7 +101,7 @@ END
 plutil -lint -s "$app/Contents/Info.plist"
 
 # An Apple silicon Mac runs only signed programs. "-" signs for this computer.
-for library in "$app/Contents/MacOS/"*.dylib; do
+for library in "$app/Contents/MacOS/"*.dylib "$app/Contents/MacOS/ffmpeg" "$app/Contents/MacOS/ffprobe"; do
     if [ -e "$library" ]; then
         codesign --force --sign - "$library"
     fi

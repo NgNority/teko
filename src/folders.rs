@@ -211,7 +211,7 @@ impl Folders {
         } else if self.status.folders.is_empty() {
             "Add a folder of pictures, or drop one on this window."
         } else {
-            "No JPEG, PNG, WebP or GIF files in your folders."
+            "No pictures or videos in your folders."
         };
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() / 2.0 - 30.0);

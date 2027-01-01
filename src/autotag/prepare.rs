@@ -6,15 +6,13 @@ use std::io::{BufReader, Read};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 
-use image::codecs::gif::GifDecoder;
 use image::metadata::Orientation;
-use image::{
-    AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbImage, RgbaImage,
-};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbImage, RgbaImage};
 
 use super::Model;
 use super::model::Input;
 use crate::thumbnail::{self, Gate};
+use crate::{moving, video};
 
 /// The most frames of an animation that are looked at.
 const FRAMES: usize = 4;
@@ -42,7 +40,8 @@ impl Prepared {
 impl Model {
     /// Reads the picture at `path` and shrinks it to what this tagger takes:
     /// turned the way its EXIF data says, on white where it is see-through, and
-    /// for an animation up to 4 frames spread over its length. `memory` holds it
+    /// for an animation or a video up to 4 frames spread over its length.
+    /// `memory` holds it
     /// back while other originals take up much memory.
     ///
     /// An error is about the file: the tagger can go on with the next.
@@ -55,16 +54,23 @@ impl Model {
 }
 
 fn prepare(input: &Input, path: &Path, memory: &Gate) -> Result<Prepared> {
-    let mut start = Vec::new();
-    File::open(path)?.take(16).read_to_end(&mut start)?;
-    // Go by the contents, because extensions are sometimes wrong.
-    let format = image::guess_format(&start)?;
     let mut picture = Prepared {
         side: input.side,
         pixels: Vec::new(),
     };
-    if format == ImageFormat::Gif {
-        let count = count_frames(path)?;
+    if video::is_video(path) {
+        of_video(input, path, memory, &mut picture)?;
+        return Ok(picture);
+    }
+    let mut start = Vec::new();
+    File::open(path)?.take(16).read_to_end(&mut start)?;
+    // Go by the contents, because extensions are sometimes wrong.
+    let format = image::guess_format(&start)?;
+    if format == ImageFormat::Gif || format == ImageFormat::WebP {
+        let count = match format {
+            ImageFormat::Gif => count_frames(path)?,
+            _ => count_webp_frames(path)?,
+        };
         if count > 1 {
             animation(input, path, &spread(count), memory, &mut picture)?;
             return Ok(picture);
@@ -94,6 +100,32 @@ fn count_frames(path: &Path) -> Result<usize> {
     Ok(count)
 }
 
+/// How many frames a WebP has, without decoding them. 0 if it does not move.
+fn count_webp_frames(path: &Path) -> Result<usize> {
+    Ok(moving::webp_delays(&std::fs::read(path)?).count())
+}
+
+/// Adds frames spread over the length of a video to `picture`.
+fn of_video(input: &Input, path: &Path, memory: &Gate, picture: &mut Prepared) -> Result<()> {
+    let info = video::probe(path)?;
+    let _room = memory.enter(moving::DECODING_A_VIDEO);
+    // Twice what the tagger takes, so that shrinking to that stays smooth.
+    let longest = input.side.saturating_mul(2);
+    let length = info.duration.unwrap_or_default();
+    for part in 0..FRAMES as u32 {
+        // The middle of each of as many equal parts.
+        let at = length * (2 * part + 1) / (2 * FRAMES as u32);
+        let frame = match video::frame_at(path, &info, at, longest) {
+            Ok(frame) => frame,
+            Err(_) if !picture.pixels.is_empty() => break,
+            Err(error) => return Err(error),
+        };
+        let image = over_white(DynamicImage::ImageRgba8(frame));
+        fit(input, image, Orientation::NoTransforms, &mut picture.pixels)?;
+    }
+    Ok(())
+}
+
 /// Which of `count` frames to look at: the first, the last and some between,
 /// evenly apart.
 fn spread(count: usize) -> Vec<usize> {
@@ -112,21 +144,21 @@ fn animation(
     memory: &Gate,
     picture: &mut Prepared,
 ) -> Result<()> {
-    let decoder = GifDecoder::new(BufReader::new(File::open(path)?))?;
-    let (width, height) = decoder.dimensions();
+    let frames = moving::frames(path)?;
+    let [width, height] = frames.size;
     // The frame being built, the one before, and the copy made of it.
     let _room = memory.enter(u64::from(width) * u64::from(height) * 4 * 3);
     let mut wanted = wanted.iter().copied().peekable();
-    for (number, frame) in decoder.into_frames().enumerate() {
+    for (number, frame) in frames.enumerate() {
         let frame = match frame {
             Ok(frame) => frame,
             // A file cut short is looked at as far as it goes.
             Err(_) if !picture.pixels.is_empty() => break,
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error),
         };
         if wanted.peek() == Some(&number) {
             wanted.next();
-            let image = over_white(DynamicImage::ImageRgba8(frame.into_buffer()));
+            let image = over_white(DynamicImage::ImageRgba8(frame.picture));
             fit(input, image, Orientation::NoTransforms, &mut picture.pixels)?;
         }
         if wanted.peek().is_none() {

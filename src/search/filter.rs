@@ -33,7 +33,14 @@ pub fn values(key: &str) -> &'static [(&'static str, &'static str)] {
             ("animated", "moves"),
             ("favorite", "your favorites"),
         ],
-        "filetype" => &[("jpg", ""), ("png", ""), ("webp", ""), ("gif", "")],
+        "filetype" => &[
+            ("jpg", ""),
+            ("png", ""),
+            ("webp", ""),
+            ("gif", ""),
+            ("mp4", "video"),
+            ("webm", "video"),
+        ],
         "tagcount" => &[("0", "untagged"), ("<10", "few tags"), (">30", "many tags")],
         "gentags" | "chartags" | "copytags" | "arttags" | "metatags" => {
             &[("0", "none"), (">=1", "at least one")]
@@ -432,9 +439,11 @@ pub fn parse(key: &str, value: &str, zone: &TimeZone) -> Result<Filter, String> 
                 "png" => Some(Kind::Png),
                 "webp" => Some(Kind::Webp),
                 "gif" => Some(Kind::Gif),
+                "mp4" => Some(Kind::Mp4),
+                "webm" => Some(Kind::Webm),
                 _ => None,
             },
-            "jpg, png, webp and gif",
+            "jpg, png, webp, gif, mp4 and webm",
         )?),
         "duration" => Filter::Duration(ranges(value, duration)?),
         "date" => Filter::Date(ranges(value, |text| date(text, zone))?),

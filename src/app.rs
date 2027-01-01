@@ -820,7 +820,7 @@ impl BooruManager {
         };
         match self.menu.show(ctx, around, right_clicked) {
             Some(Chosen::Open(place)) => {
-                self.viewer = Some(Viewer::open(files, place, ctx));
+                self.viewer = Some(open_viewer(files, place, self.settings.muted, ctx));
                 ctx.request_repaint();
             }
             Some(Chosen::Copy) => self.copy_selected(&files, ctx),
@@ -957,6 +957,13 @@ impl BooruManager {
         self.load = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
+}
+
+/// The file at `index` shown large, as silent as the last one was left.
+fn open_viewer(files: Arc<[PathBuf]>, index: usize, muted: bool, ctx: &egui::Context) -> Viewer {
+    let mut viewer = Viewer::open(files, index, ctx);
+    viewer.set_muted(muted);
+    viewer
 }
 
 impl eframe::App for BooruManager {
@@ -1194,7 +1201,7 @@ impl eframe::App for BooruManager {
             Folder::Failed(error) => message(ui, &format!("Could not open {path}: {error}")),
             Folder::Listed(files, _) if files.is_empty() => match &mut self.folders {
                 Some(folders) => folders.empty(ui, frame),
-                None => message(ui, &format!("No JPEG, PNG, WebP or GIF files in {path}")),
+                None => message(ui, &format!("No pictures or videos in {path}")),
             },
             Folder::Listed(all, thumbnails) if self.viewer.is_some() => {
                 if let Some(viewer) = &mut self.viewer {
@@ -1237,7 +1244,12 @@ impl eframe::App for BooruManager {
                 if let Some(index) = shown.open
                     && self.bench.is_none()
                 {
-                    self.viewer = Some(Viewer::open(Arc::clone(files), index, ui.ctx()));
+                    self.viewer = Some(open_viewer(
+                        Arc::clone(files),
+                        index,
+                        self.settings.muted,
+                        ui.ctx(),
+                    ));
                     ui.ctx().request_repaint();
                 }
                 let mut view = shown.view;
@@ -1268,6 +1280,13 @@ impl eframe::App for BooruManager {
         });
         if let Some(auto) = &mut self.auto {
             auto.hold(thumbnails_first);
+        }
+        // Silencing a video lasts.
+        if let Some(muted) = self.viewer.as_ref().map(Viewer::muted)
+            && muted != self.settings.muted
+        {
+            self.settings.muted = muted;
+            self.save_settings();
         }
         if let Some(files) = copy_of {
             self.copy_selected(&files, ui.ctx());

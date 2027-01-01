@@ -188,7 +188,7 @@ impl Loader {
     ) -> Self {
         let total = if cache.is_some() { files.len() } else { 0 };
         let gifs: Vec<usize> = (0..total)
-            .filter(|&index| preview::is_gif(&files[index]))
+            .filter(|&index| preview::may_move(&files[index]))
             .collect();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {

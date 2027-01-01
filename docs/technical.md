@@ -7,7 +7,7 @@ Early prototype. The plan lives in this repository's GitHub milestones and issue
 
 - Building: [Run](#run), [Packages](#packages), [Benchmark](#benchmark),
   [Test library](#test-library)
-- Using: [Settings](#settings), [Folders](#folders), [Tagging](#tagging),
+- Using: [Settings](#settings), [Folders](#folders), [Videos](#videos), [Tagging](#tagging),
   [Managing tags](#managing-tags), [Search](#search),
   [Automatic tagging](#automatic-tagging), [Library](#library)
 
@@ -27,8 +27,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Shows the JPEG, PNG, WebP and GIF files in your library as a grid, folder by
-folder, sorted by name. Folders given on the command line are added to it.
+Shows the JPEG, PNG, WebP, GIF, MP4 and WebM files in your library as a grid,
+folder by folder, sorted by name. Folders given on the command line are added to it.
 
 On a Mac, `assets/macos/package.sh /Applications` builds `booru-manager.app` and
 puts it there, to open like any other app. Run it again after changing the code.
@@ -44,9 +44,9 @@ repository. They go into `target/dist`. The version in their names is the one in
 
 | System | Command | Makes | Also needs |
 | --- | --- | --- | --- |
-| macOS | `assets/macos/package.sh --dmg` | a `.dmg` | |
+| macOS | `assets/macos/package.sh --dmg` | a `.dmg` | `nasm` on an Intel Mac |
 | Windows | `powershell -ExecutionPolicy Bypass -File assets\windows\package.ps1` | a `setup.exe` and a `.zip` | [Inno Setup 6](https://jrsoftware.org/isinfo.php) for the `setup.exe` |
-| Linux | `assets/linux/package.sh` | a `.deb` and an AppImage | `curl`, `dpkg-dev`, `desktop-file-utils` |
+| Linux | `assets/linux/package.sh` | a `.deb` and an AppImage | `curl`, `dpkg-dev`, `desktop-file-utils`, `git`, `make`, `python3`, `nasm` |
 
 - **macOS:** open the `.dmg` and drag the app to Applications. The app is not
   notarized, so a Mac that downloaded it blocks it the first time. Allow it under
@@ -60,6 +60,19 @@ repository. They go into `target/dist`. The version in their names is the one in
   AppImage runs as it is once it is made executable. Under Wayland its window has
   no icon. Both need a system at least as new as the one they were built on. Built
   on Ubuntu 24.04, that is Ubuntu 24.04, Debian 13 or newer.
+
+The packages carry the FFmpeg that reads [videos](#videos), which adds about
+10 MB to each. `assets/ffmpeg/build.sh` builds it from source: only what decodes
+MP4 and WebM, with dav1d for AV1, under the LGPL. Its licences go in with it.
+The Mac and Linux scripts run it themselves. For Windows it is built on Linux,
+such as in WSL, and needs `mingw-w64` there:
+
+```sh
+assets/ffmpeg/build.sh --windows
+```
+
+`package.ps1` takes the files from `target\ffmpeg\windows`, or from the folder
+given with `-FFmpeg`, and without them packs the app without video.
 
 Automatic tagging is in the packages for Apple silicon Macs and 64-bit x86
 Windows and Linux. Uninstalling keeps your library, settings and downloaded
@@ -230,8 +243,8 @@ bar shows the zoom and the picture's size in pixels.
 A picture starts fitted to the window. F or 0 fits it again, 1 shows it at its
 actual size, and + and - zoom. So do a mouse wheel and a pinch on a trackpad,
 and a double click switches between fitted and actual size. Drag, or scroll
-with two fingers on a trackpad, to move around. GIFs play at full size and at
-their own speed.
+with two fingers on a trackpad, to move around. GIFs and animated WebP files
+play at full size and at their own speed, and so do [videos](#videos).
 
 To search for tags of the picture, press the `+` or `−` before them in the panel
 at the right, or pick "Add to the search" or "Leave out of the search" from a
@@ -380,9 +393,32 @@ Each change shows in the search at once. The undo and redo arrows at the top of
 the window, or their keys, take back changes made here and tagging done by hand,
 newest first.
 
+### Videos
+
+MP4 and WebM files are part of the library like pictures: they are tagged by
+hand or automatically, searched with `filetype:mp4` or `filetype:webm`, and
+found by `is:animated` and `duration:`. A tagger looks at four frames spread
+over the video.
+
+A video opened large plays at once, with its sound, round and round. The bar
+over its bottom pauses it, goes to another place in it and silences it. It shows
+while the pointer moves and while the video is paused. Space pauses and plays,
+and M silences, which is remembered. The arrow keys go to the previous and next
+file, as with pictures. Videos larger than 2560 pixels on a side are shown at
+that size.
+
+Videos are read by FFmpeg, run as a program of its own. The packages carry it.
+A build from source looks beside the app, then on the `PATH`, then in the usual
+places such as Homebrew's. The folder in `BOORU_MANAGER_FFMPEG` comes before all
+of them. `assets/ffmpeg/build.sh` puts the packages' FFmpeg beside a
+`cargo run --release` build. Without FFmpeg, videos have no thumbnail and
+opening one says why.
+
 ### GIFs in the grid
 
-GIFs move in the grid. "GIFs moving at once", under Viewport in the settings,
+GIFs move in the grid, and so do animated WebP files and videos. A video's
+preview is of its first ten seconds, and everything below about GIFs holds for
+all three. "GIFs moving at once", under Viewport in the settings,
 limits how many do, from 0 to 500, 100 unless changed. The rest show their first
 frame and move while the pointer is over them.
 
@@ -518,8 +554,8 @@ Numbers and dates take `10`, `>10`, `>=10`, `<10`, `<=10`, `5..20`, `..20`,
 | `tagcount:0`, `gentags:`, `chartags:`, `copytags:`, `arttags:`, `metatags:` | how many tags, implied ones included |
 | `width:`, `height:`, `mpixels:`, `ratio:16:9` | dimensions and shape |
 | `filesize:>2mb` | size, in b, kb, mb or gb |
-| `filetype:jpg,png,webp,gif`, `is:animated` | kind of file |
-| `duration:>5` | length of an animation, in seconds unless `ms` or `m` is given |
+| `filetype:jpg,png,webp,gif,mp4,webm`, `is:animated` | kind of file |
+| `duration:>5` | length of an animation or a video, in seconds unless `ms` or `m` is given |
 | `date:2026-12`, `added:>=2026-12-27` | the file's date, or when it was added: a year, month or day |
 | `age:<2w` | how long ago it was added: `s`, `mi`, `h`, `d`, `w`, `mo`, `y` |
 | `folder:wallpapers`, `name:blue`, `name:*.png` | where the file is, from the added folder down, and what it is called; put quotes round spaces: `name:"my cat"` |

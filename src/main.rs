@@ -25,6 +25,7 @@ mod library;
 mod loader;
 mod memory;
 mod messages;
+mod moving;
 mod number;
 mod own_taggers;
 mod panels;
@@ -59,6 +60,7 @@ mod thumbnail;
 mod thumbnails;
 mod tiles;
 mod transfer;
+mod video;
 mod viewer;
 
 use std::ffi::OsString;

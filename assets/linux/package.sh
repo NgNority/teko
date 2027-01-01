@@ -4,8 +4,9 @@
 #
 # Usage: assets/linux/package.sh [<folder>]
 # The two files are put into <folder>, or without one into dist/ in Cargo's
-# target folder. Needs curl, dpkg-dev and desktop-file-utils. The first run downloads the tool that
-# makes AppImages.
+# target folder. Needs curl, dpkg-dev and desktop-file-utils, and what
+# assets/ffmpeg/build.sh needs. The first run downloads the tool that makes
+# AppImages.
 set -eu
 if [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ]; then
     echo "This makes packages for 64-bit x86 Linux, so it needs one." >&2
@@ -28,6 +29,8 @@ built=$target/release
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 destination=${destination:-$target/dist}
 mkdir -p "$destination"
+# The FFmpeg that reads videos.
+"$root/assets/ffmpeg/build.sh" "$target/package-ffmpeg"
 
 # The tool that makes AppImages, and the part of an AppImage that runs it. Both
 # are checked against what was downloaded when this was written.
@@ -58,6 +61,8 @@ tree=$assembly/tree
 own=$tree/usr/lib/booru-manager
 mkdir -p "$own" "$tree/usr/bin" "$tree/usr/share/applications"
 install -m 755 "$built/booru-manager" "$own/"
+# Beside the program, where it looks for them first.
+install -m 755 "$target/package-ffmpeg/ffmpeg" "$target/package-ffmpeg/ffprobe" "$own/"
 # What runs the automatic taggers on the graphics card is a library beside the
 # program. Cargo may have put a link there, so copy what it points to.
 for library in "$built"/*.so; do
@@ -69,6 +74,8 @@ if command -v strip >/dev/null 2>&1; then
     strip --strip-unneeded "$own"/*
 fi
 ln -s ../lib/booru-manager/booru-manager "$tree/usr/bin/booru-manager"
+mkdir -p "$tree/usr/share/doc/booru-manager"
+install -m 644 "$target/package-ffmpeg/ffmpeg-licenses.txt" "$tree/usr/share/doc/booru-manager/"
 for size in 16 24 32 48 64 128 256 512; do
     folder=$tree/usr/share/icons/hicolor/${size}x$size/apps
     mkdir -p "$folder"
@@ -93,7 +100,8 @@ printf 'Source: booru-manager\n\nPackage: booru-manager\nArchitecture: amd64\n' 
     >"$assembly/shlibs/debian/control"
 # It warns about the libraries beside the program, so it is heard only if it fails.
 linked=$(cd "$assembly/shlibs" &&
-    dpkg-shlibdeps -O -l"$own" "$own/booru-manager" "$own"/*.so 2>"$assembly/shlibs.log" |
+    dpkg-shlibdeps -O -l"$own" "$own/booru-manager" "$own/ffmpeg" "$own/ffprobe" "$own"/*.so \
+        2>"$assembly/shlibs.log" |
     sed -n 's/^shlibs:Depends=//p')
 if [ -z "$linked" ]; then
     cat "$assembly/shlibs.log" >&2

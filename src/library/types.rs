@@ -128,12 +128,14 @@ words!(
 );
 
 words!(
-    /// The type of an image file.
+    /// The type of a file.
     Kind {
         Jpeg = "jpg",
         Png = "png",
         Webp = "webp",
-        Gif = "gif"
+        Gif = "gif",
+        Mp4 = "mp4",
+        Webm = "webm"
     }
 );
 

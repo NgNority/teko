@@ -42,6 +42,11 @@ pub enum Icon {
     Check,
     /// The key that sends off what is in a box.
     Enter,
+    Play,
+    Pause,
+    /// A speaker, heard and not.
+    Sound,
+    Muted,
 }
 
 impl Icon {
@@ -132,6 +137,35 @@ impl Icon {
                 line(&[(3.0, 13.3), (13.0, 13.3)]);
             }
             Self::Check => line(&[(3.5, 8.5), (6.5, 11.5), (12.5, 4.5)]),
+            Self::Play => {
+                let points = vec![at(5.0, 3.0), at(13.0, 8.0), at(5.0, 13.0)];
+                painter.add(Shape::convex_polygon(points, colour, stroke));
+            }
+            Self::Pause => {
+                for x in [4.0, 9.5] {
+                    let bar = Rect::from_min_max(at(x, 3.0), at(x + 2.5, 13.0));
+                    painter.rect_filled(bar, 0.5 * scale, colour);
+                }
+            }
+            Self::Sound | Self::Muted => {
+                let speaker = [
+                    (2.0, 6.0),
+                    (4.5, 6.0),
+                    (8.0, 3.0),
+                    (8.0, 13.0),
+                    (4.5, 10.0),
+                    (2.0, 10.0),
+                ];
+                let speaker = speaker.iter().map(|&(x, y)| at(x, y)).collect();
+                painter.add(Shape::closed_line(speaker, stroke));
+                if self == Self::Sound {
+                    line(&[(10.5, 5.8), (11.6, 8.0), (10.5, 10.2)]);
+                    line(&[(12.4, 4.2), (14.2, 8.0), (12.4, 11.8)]);
+                } else {
+                    line(&[(10.3, 6.0), (14.3, 10.0)]);
+                    line(&[(14.3, 6.0), (10.3, 10.0)]);
+                }
+            }
             Self::Enter => {
                 // Down the right side, round the corner and back to the left.
                 let mut tail = vec![at(13.0, 3.5)];
@@ -230,6 +264,10 @@ mod tests {
             Icon::Download,
             Icon::Check,
             Icon::Enter,
+            Icon::Play,
+            Icon::Pause,
+            Icon::Sound,
+            Icon::Muted,
         ] {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 icon.paint(ui.painter(), square, 32.0, Color32::WHITE);

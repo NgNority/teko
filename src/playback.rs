@@ -13,7 +13,7 @@ use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, TextureOption
 
 use crate::loader::Progress;
 use crate::player::{Frame, Next, Player, Stream};
-use crate::preview::is_gif;
+use crate::preview::may_move;
 use crate::thumbnails::{Shown, View};
 
 /// Width and height of a shared texture.
@@ -348,7 +348,7 @@ impl Playback {
         let hovered = view.hovered.map(|at| (view.file(at), true));
         for (index, hovered) in visible.chain(hovered) {
             let room = hovered || chosen.len() < scene.most;
-            if !room || !self.files.get(index).is_some_and(|path| is_gif(path)) {
+            if !room || !self.files.get(index).is_some_and(|path| may_move(path)) {
                 continue;
             }
             if self.still.contains(&index) || chosen.contains(&index) {

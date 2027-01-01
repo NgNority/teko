@@ -25,6 +25,7 @@ mod watch;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
+use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -38,6 +39,7 @@ use crate::library::{
     UNVERIFIED,
 };
 use crate::searcher::Changes;
+use crate::video;
 use apart::Apart;
 pub use walk::Mark;
 use watch::Watching;
@@ -1358,15 +1360,18 @@ fn forget_old_places(edit: &Edit, picture: PictureId) -> Result<()> {
 
 /// Reads one file. `None` if it cannot be opened.
 fn read_file(job: &Job) -> Option<NewPicture> {
-    let data = match fs::read(&job.file) {
-        Ok(data) => data,
-        Err(error) => {
-            eprintln!("could not read {}: {error}", job.file.display());
-            return None;
-        }
+    let picture = if video::is_video(&job.file) {
+        probe::describe_video(&job.file)
+    } else {
+        fs::read(&job.file).and_then(|data| {
+            // A decoder that panics on a damaged file must not end the pass.
+            panic::catch_unwind(AssertUnwindSafe(|| probe::describe(&job.file, &data)))
+                .map_err(|_| io::Error::other("it could not be decoded"))
+        })
     };
-    // A decoder that panics on a damaged file must not end the pass.
-    panic::catch_unwind(AssertUnwindSafe(|| probe::describe(&job.file, &data))).ok()
+    picture
+        .inspect_err(|error| eprintln!("could not read {}: {error}", job.file.display()))
+        .ok()
 }
 
 /// By name, without regard to case, with what is in a folder kept together.

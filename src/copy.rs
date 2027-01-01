@@ -21,6 +21,7 @@ use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Lim
 use png::BitDepth;
 
 use crate::full::LARGEST;
+use crate::moving;
 use crate::number::grouped;
 use crate::priority;
 
@@ -239,10 +240,11 @@ fn picture(file: &Path) -> Option<Image> {
         .take(16)
         .read_to_end(&mut start)
         .ok()?;
-    // Go by the contents, because extensions are sometimes wrong. A GIF only
-    // goes as its file, or it would stop moving.
+    // Go by the contents, because extensions are sometimes wrong. What moves
+    // only goes as its file, or it would stop moving.
     let format = image::guess_format(&start).ok()?;
-    if format == ImageFormat::Gif {
+    if format == ImageFormat::Gif || (format == ImageFormat::WebP && moving::is_animated_webp(file))
+    {
         return None;
     }
     let mut reader = ImageReader::with_format(BufReader::new(File::open(file).ok()?), format);

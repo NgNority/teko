@@ -18,7 +18,9 @@ use crate::number::grouped;
 use crate::picture_menu;
 use crate::thumbnails::Shown;
 use crate::tiles::Tiles;
+use crate::video::session::Session;
 
+mod controls;
 mod menu;
 mod picked;
 
@@ -55,6 +57,8 @@ const KEYS: [Key; 12] = [
     Key::Minus,
     Key::Enter,
 ];
+/// And what it does besides with a video.
+const VIDEO_KEYS: [Key; 2] = [Key::Space, Key::M];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Zoom {
@@ -185,6 +189,11 @@ pub struct Viewer {
     decoded: HashMap<usize, Decoded>,
     tiles: Tiles,
     playing: Option<Playing>,
+    video: Option<Session>,
+    muted: bool,
+    /// When the pointer last moved over a video, by egui's clock.
+    stirred: Option<f64>,
+    controls_shown: bool,
     /// The size of the space in pixels, when last drawn.
     space: Vec2,
     /// The tags queued for the search, which stay from one file to the next.
@@ -210,6 +219,10 @@ impl Viewer {
             decoded: HashMap::new(),
             tiles: Tiles::default(),
             playing: None,
+            video: None,
+            muted: false,
+            stirred: None,
+            controls_shown: false,
             space: ctx.content_rect().size() * ctx.pixels_per_point(),
             picked: Picked::default(),
             search: None,
@@ -275,6 +288,7 @@ impl Viewer {
         } else {
             self.tiles = Tiles::default();
             self.playing = None;
+            self.video = None;
         }
         self.opened = moved(self.opened).unwrap_or(index);
         self.index = index;
@@ -291,6 +305,7 @@ impl Viewer {
             self.placing = Placing::default();
             self.tiles = Tiles::default();
             self.playing = None;
+            self.video = None;
             self.menu = None;
         }
     }
@@ -307,7 +322,8 @@ impl Viewer {
     fn size(&self) -> Option<Vec2> {
         let [width, height] = match self.decoded.get(&self.index)? {
             Decoded::Still(still) => still.size(),
-            Decoded::Gif(size) => *size,
+            Decoded::Moving(size) => *size,
+            Decoded::Video(info) => [info.width, info.height],
             Decoded::Later | Decoded::Failed(_) => return None,
         };
         Some(vec2(width as f32, height as f32))
@@ -350,6 +366,7 @@ impl Viewer {
         let mut used = Vec::new();
         let mut copy = false;
         let mut slashed = false;
+        let video = self.is_video();
         ctx.input_mut(|input| {
             input.events.retain(|event| {
                 copy |= *event == Event::Copy && !words;
@@ -372,7 +389,7 @@ impl Viewer {
                 // the box, only Enter and Esc are not for what is typed.
                 let ours = !modifiers.command
                     && !modifiers.ctrl
-                    && KEYS.contains(&key)
+                    && (KEYS.contains(&key) || (video && VIDEO_KEYS.contains(&key)))
                     && (!typing || matches!(key, Key::Enter | Key::Escape));
                 if ours {
                     used.push(key);
@@ -410,6 +427,8 @@ impl Viewer {
                 Key::Num1 => self.zoom_to(Zoom::Scale(1.0)),
                 Key::Plus | Key::Equals => self.zoom_by(ZOOM_STEP),
                 Key::Minus => self.zoom_by(1.0 / ZOOM_STEP),
+                Key::Space => self.pause_or_play(),
+                Key::M => self.set_muted(!self.muted),
                 _ => {}
             }
         }
@@ -589,6 +608,10 @@ impl Viewer {
         for arrow in arrows.iter().flatten() {
             arrow.paint(ui);
         }
+        let controls = self.controls_rect(&ctx, area);
+        if let Some(rect) = controls {
+            self.controls(ui, rect);
+        }
         let shown = self.picked.is_shown();
         self.picked.show(ui, area);
         // Typing or a click elsewhere may have closed it, which it shows in the
@@ -615,13 +638,14 @@ impl Viewer {
         if self.details() != told {
             ctx.request_repaint();
         }
-        // Not on the arrows or the queue's bar, which are over the picture.
+        // Not on the arrows or the bars, which are over the picture.
         let bar = self.picked.is_shown().then(|| Picked::rect(area));
         let covered: Vec<Rect> = arrows
             .iter()
             .flatten()
             .map(|arrow| arrow.response.rect)
             .chain(bar)
+            .chain(controls)
             .collect();
         self.menu(&ctx, &response, |at| {
             area.contains(at) && !covered.iter().any(|rect| rect.contains(at))
@@ -677,7 +701,17 @@ impl Viewer {
                     ctx.request_repaint();
                 }
             }
-            Some(Decoded::Gif(_)) => {
+            Some(Decoded::Video(_)) => {
+                let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                let picture = self
+                    .play_video(&ctx, Instant::now())
+                    .map(|texture| (texture, all))
+                    .or(placeholder.map(|shown| (shown.texture, shown.uv)));
+                if let Some((texture, uv)) = picture {
+                    painter.image(texture, whole, uv, Color32::WHITE);
+                }
+            }
+            Some(Decoded::Moving(_)) => {
                 let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
                 let picture = self
                     .play(&ctx, Instant::now())
@@ -758,7 +792,7 @@ impl Viewer {
         }
     }
 
-    /// Moves the GIF on, and returns its texture once it has a picture.
+    /// Moves what moves on, and returns its texture once it has a picture.
     fn play(&mut self, ctx: &egui::Context, now: Instant) -> Option<egui::TextureId> {
         let playing = self.playing.get_or_insert_with(|| Playing {
             animation: Animation::start(self.files[self.index].clone(), ctx.clone()),
@@ -776,7 +810,7 @@ impl Viewer {
                 Next::NotYet => return playing.texture.as_ref().map(TextureHandle::id),
                 Next::Over => {
                     if playing.texture.is_none() {
-                        let error = "it cannot be read as a GIF".to_owned();
+                        let error = "it cannot be read".to_owned();
                         self.decoded.insert(self.index, Decoded::Failed(error));
                         ctx.request_repaint();
                     }
@@ -785,7 +819,8 @@ impl Viewer {
             };
             match (&mut playing.texture, frame.part) {
                 (None, Some((_, picture))) => {
-                    let texture = ctx.load_texture("full GIF", picture, TextureOptions::LINEAR);
+                    let texture =
+                        ctx.load_texture("moving picture", picture, TextureOptions::LINEAR);
                     playing.texture = Some(texture);
                     playing.due = now;
                 }

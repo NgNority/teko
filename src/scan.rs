@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-const EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
+const EXTENSIONS: [&str; 7] = ["jpg", "jpeg", "png", "webp", "gif", "mp4", "webm"];
 
 /// How many files are found between two progress repaints.
 const PROGRESS_STEP: usize = 256;
@@ -120,6 +120,8 @@ mod tests {
             "c.jpeg",
             "d.webp",
             "e.GIF",
+            "f.mp4",
+            "g.WebM",
             "notes.txt",
             "noext",
             ".hidden.png",
@@ -135,9 +137,11 @@ mod tests {
 
         assert_eq!(
             names(&files),
-            ["A.jpg", "b.PNG", "c.jpeg", "d.webp", "e.GIF"]
+            [
+                "A.jpg", "b.PNG", "c.jpeg", "d.webp", "e.GIF", "f.mp4", "g.WebM"
+            ]
         );
-        assert_eq!(found, 5);
+        assert_eq!(found, 7);
     }
 
     #[test]

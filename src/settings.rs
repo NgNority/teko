@@ -77,6 +77,8 @@ pub struct Settings {
     pub unapplied: BTreeSet<String>,
     /// Whether background tagging is paused.
     pub tagging_paused: bool,
+    /// Whether videos play without their sound.
+    pub muted: bool,
 }
 
 impl Default for Settings {
@@ -96,6 +98,7 @@ impl Default for Settings {
             thresholds: BTreeMap::new(),
             unapplied: BTreeSet::new(),
             tagging_paused: false,
+            muted: false,
         }
     }
 }
@@ -213,7 +216,7 @@ impl Settings {
         }
         let mut text = format!(
             "preview_fps = {}\nmoving_gifs = {}\ndetails = {}\nsidebar = {}\n\
-             recent_searches = {}\nspeed_and_memory = {}\ntagging_paused = {}\n\
+             recent_searches = {}\nspeed_and_memory = {}\ntagging_paused = {}\nmuted = {}\n\
              tag_with = {}\ngeneral_tagger = {}\n",
             self.preview_fps,
             self.moving_gifs,
@@ -222,6 +225,7 @@ impl Settings {
             u8::from(self.recent_searches),
             u8::from(self.speed_and_memory),
             u8::from(self.tagging_paused),
+            u8::from(self.muted),
             word(self.tag_with),
             self.general_tagger.id
         );
@@ -308,6 +312,7 @@ impl Settings {
                 "recent_searches" => settings.recent_searches = number != 0,
                 "speed_and_memory" => settings.speed_and_memory = number != 0,
                 "tagging_paused" => settings.tagging_paused = number != 0,
+                "muted" => settings.muted = number != 0,
                 _ => {}
             }
         }
@@ -350,6 +355,7 @@ mod tests {
                 .into(),
             unapplied: ["pixai-v1", "own-0123"].map(str::to_owned).into(),
             tagging_paused: true,
+            muted: true,
         };
         chosen.save(&file).unwrap();
         assert_eq!(Settings::load(&file), chosen);

@@ -1,4 +1,5 @@
-//! Turns an animated GIF into a small animation that is cheap to play.
+//! Turns an animated GIF or WebP, or a video, into a small animation that is
+//! cheap to play.
 //!
 //! A preview is as large as a thumbnail and changes no more often than the
 //! frame cap it was made with. After the first, a frame holds only the rectangle
@@ -12,17 +13,17 @@
 //! its codec (`u8`), the rectangle as x, y, width and height (`u16`), the
 //! length of the picture (`u32`) and the picture.
 
-use std::fs::File;
-use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::time::Duration;
 
-use image::codecs::gif::GifDecoder;
 use image::codecs::jpeg::JpegEncoder;
-use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, Limits, RgbaImage};
+use image::{DynamicImage, ImageFormat, RgbaImage};
 
+use crate::moving;
 use crate::thumbnail::{self, Gate, Result, SIZE};
+use crate::video;
 
 /// The most frames a second a preview shows, unless the user chooses another
 /// cap.
@@ -31,12 +32,26 @@ pub const DEFAULT_FPS: u8 = 20;
 pub const FPS: RangeInclusive<u8> = 1..=50;
 const QUALITY: u8 = 90;
 
+/// The most of a video a preview holds, from its start. The whole of a long one
+/// would take minutes to make and much disk space.
+const OF_A_VIDEO: Duration = Duration::from_secs(10);
+
 const QOI: u8 = 0;
 const JPEG: u8 = 1;
 
 pub fn is_gif(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("gif"))
+}
+
+/// Whether the file may be one that moves, going by its name. A WebP may turn
+/// out to hold a single picture, and its preview then does too.
+pub fn may_move(path: &Path) -> bool {
+    is_gif(path)
+        || path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("webp"))
+        || video::is_video(path)
 }
 
 /// A frame as it is stored, without the duration that is only known once the
@@ -47,7 +62,7 @@ struct Encoded {
     data: Vec<u8>,
 }
 
-/// Writes the preview of the GIF at `path` to `out`, showing at most `fps`
+/// Writes the preview of the file at `path` to `out`, showing at most `fps`
 /// frames a second. Gives up with an error once `stop` says so.
 ///
 /// A GIF that breaks off part of the way through gets a preview of what comes
@@ -59,12 +74,52 @@ pub fn make(
     stop: &dyn Fn() -> bool,
     out: &mut (impl Write + Seek),
 ) -> Result<()> {
-    let mut decoder = GifDecoder::new(BufReader::new(File::open(path)?))?;
-    // Refuses sizes that only a damaged or hostile file would have.
-    decoder.set_limits(Limits::default())?;
-    // The canvas, the frame being read, and the copy handed out.
-    let _room = memory.enter(decoder.total_bytes().saturating_mul(3));
+    if video::is_video(path) {
+        let _room = memory.enter(moving::DECODING_A_VIDEO);
+        write(of_video(path, fps)?, fps, stop, out)
+    } else {
+        let frames = moving::frames(path)?;
+        let [width, height] = frames.size;
+        // The canvas, the frame being read, and the copy handed out.
+        let _room = memory.enter(u64::from(width) * u64::from(height) * 4 * 3);
+        write(frames, fps, stop, out)
+    }
+}
 
+/// The start of a video, already no larger than a thumbnail and no faster than
+/// the cap.
+fn of_video(path: &Path, fps: u8) -> Result<impl Iterator<Item = Result<moving::Frame>>> {
+    let info = video::probe(path)?;
+    let fps = info.fps.min(f64::from(fps.max(1)));
+    let wanted = video::Wanted {
+        from: Duration::ZERO,
+        length: Some(OF_A_VIDEO),
+        size: video::within([info.width, info.height], SIZE),
+        fps,
+        threads: 2,
+    };
+    let mut frames = video::Frames::start(path, &info, wanted)?;
+    // Whole milliseconds that add up to the true time.
+    let at = move |number: u64| (number as f64 * 1000.0 / fps).round() as u64;
+    let mut number = 0;
+    Ok(std::iter::from_fn(move || {
+        let picture = frames.next_frame().transpose()?;
+        let delay = at(number + 1) - at(number);
+        number += 1;
+        Some(
+            picture
+                .map(|picture| moving::Frame { picture, delay })
+                .map_err(Into::into),
+        )
+    }))
+}
+
+fn write(
+    frames: impl Iterator<Item = Result<moving::Frame>>,
+    fps: u8,
+    stop: &dyn Fn() -> bool,
+    out: &mut (impl Write + Seek),
+) -> Result<()> {
     // The shortest time a frame of the preview stays, in milliseconds, except
     // for the last one of a loop. Rounded up, so that the cap holds.
     let shortest = 1000u64.div_ceil(fps.max(1).into());
@@ -73,35 +128,28 @@ pub fn make(
     // Width, height and number of frames, filled in at the end.
     out.write_all(&[0; 8])?;
 
-    // Time into the GIF at which the current source frame starts.
+    // Time into the file at which the current source frame starts.
     let mut time = 0;
     // The frame not yet written, and when it starts.
     let mut held: Option<(u64, Encoded)> = None;
     let mut shown: Option<RgbaImage> = None;
     let mut count = 0u32;
-    for frame in decoder.into_frames() {
+    for frame in frames {
         if stop() {
             return Err("cancelled".into());
         }
         let frame = match frame {
             Ok(frame) => frame,
             Err(_) if held.is_some() => break,
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error),
         };
-        let (numerator, denominator) = frame.delay().numer_denom_ms();
-        let mut delay = u64::from(numerator / denominator.max(1));
-        // Browsers show frames this short for a tenth of a second, and GIFs
-        // are made to look right in browsers.
-        if delay <= 10 {
-            delay = 100;
-        }
-        let end = time + delay;
+        let end = time + frame.delay;
 
         // The preview may change again `shortest` after it last did. A source
         // frame that is over by then is left out.
         let earliest = held.as_ref().map_or(0, |&(since, _)| since + shortest);
         if end > earliest {
-            let picture = small(frame.into_buffer())?;
+            let picture = small(frame.picture)?;
             let rect = match &shown {
                 None => Some([0, 0, picture.width(), picture.height()]),
                 Some(before) => changed(before, &picture),
@@ -119,10 +167,10 @@ pub fn make(
         }
         time = end;
     }
-    let (since, last) = held.ok_or("a GIF without frames")?;
+    let (since, last) = held.ok_or("a file without frames")?;
     write_frame(out, time - since, &last)?;
 
-    let shown = shown.ok_or("a GIF without frames")?;
+    let shown = shown.ok_or("a file without frames")?;
     let end = out.stream_position()?;
     out.seek(SeekFrom::Start(start))?;
     out.write_all(&(shown.width() as u16).to_le_bytes())?;

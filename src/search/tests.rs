@@ -733,7 +733,11 @@ fn every_mistake_is_reported_where_it_is() {
         ("width:>-1", "width:>-1", "not a number"),
         ("rating:x", "rating:x", "`x` is not one of g, s, q and e"),
         ("is:cute", "is:cute", "not one of sfw"),
-        ("filetype:bmp", "filetype:bmp", "jpg, png, webp and gif"),
+        (
+            "filetype:bmp",
+            "filetype:bmp",
+            "jpg, png, webp, gif, mp4 and webm",
+        ),
         ("filesize:2tb", "filesize:2tb", "`tb` is not a unit"),
         ("ratio:1:0", "ratio:1:0", "divides by zero"),
         ("date:yesterday", "date:yesterday", "not a date"),

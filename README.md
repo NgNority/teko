@@ -29,7 +29,8 @@ booru-manager is an early version, so expect things to change.
 - **Portable.** Export your library and import it on another computer, on any of
   the three systems.
 
-It shows JPEG, PNG, WebP and GIF files.
+It shows JPEG, PNG, WebP and GIF files, and plays MP4 and WebM videos. Videos
+and animated GIF and WebP files move in the grid.
 
 ## Install
 
@@ -58,7 +59,9 @@ cd booru-manager-v2
 assets/macos/package.sh /Applications
 ```
 
-This puts `booru-manager.app` in Applications. Open it like any other app.
+This puts `booru-manager.app` in Applications. Open it like any other app. It
+also builds the part that reads videos, which takes a few minutes more the first
+time. On an Intel Mac that needs `nasm` (`brew install nasm`).
 
 ### Windows
 
@@ -70,6 +73,9 @@ This makes a `.zip` in `target\dist`. Unzip it wherever you like and run
 `booru-manager.exe`. To make an installer instead, see
 [Packages](docs/technical.md#packages).
 
+For videos, also install FFmpeg (`winget install Gyan.FFmpeg`), then restart
+the app. The command warns that it packs without it, which is expected.
+
 ### Linux
 
 Linux needs Ubuntu 24.04, or a distribution at least as new.
@@ -77,6 +83,7 @@ Linux needs Ubuntu 24.04, or a distribution at least as new.
 ```sh
 cargo build --release
 assets/icon/linux/install.sh
+sudo apt install ffmpeg    # for videos
 ```
 
 This adds booru-manager to your app menu. The menu entry runs the program inside
@@ -154,6 +161,8 @@ Keys that save time (Cmd on a Mac, Ctrl elsewhere):
 | `/` | search |
 | Cmd or Ctrl + `[` `]` | back and forward, also Cmd or Alt + arrows |
 | `Enter` | open the picture |
+| `Space` | pause or play a video |
+| `M` | silence videos |
 | `T` | type tags |
 | `G` `S` `Q` `E` | rate general, sensitive, questionable or explicit |
 | `H` | favorite |

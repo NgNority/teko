@@ -15,6 +15,8 @@ use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::{DecoderOptions, JpegScale};
 
+use crate::{moving, video};
+
 /// Length of the longer side of a thumbnail, in pixels. Smaller originals are
 /// not enlarged.
 pub const SIZE: u32 = 256;
@@ -26,9 +28,15 @@ const DECODING_BUDGET: u64 = 256_000_000;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// Makes the thumbnail of the file at `path`: the first frame if it moves,
-/// turned the way its EXIF data says, as 8 bit RGB or RGBA.
+/// Makes the thumbnail of the file at `path`: the first frame if it moves, or
+/// of a video one from near its start, turned the way its EXIF data says, as 8
+/// bit RGB or RGBA.
 pub fn make(path: &Path, memory: &Gate) -> Result<DynamicImage> {
+    if video::is_video(path) {
+        let _room = memory.enter(moving::DECODING_A_VIDEO);
+        let frame = video::poster(path, SIZE)?;
+        return finish(DynamicImage::ImageRgba8(frame), Orientation::NoTransforms);
+    }
     let mut start = Vec::new();
     File::open(path)?.take(16).read_to_end(&mut start)?;
     // Go by the contents, because extensions are sometimes wrong.

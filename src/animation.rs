@@ -1,8 +1,6 @@
-//! One GIF playing at its full size, decoded a frame at a time on a thread of
-//! its own.
+//! One GIF or WebP playing at its full size, decoded a frame at a time on a
+//! thread of its own.
 
-use std::fs::File;
-use std::io::BufReader;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,10 +11,10 @@ use std::time::Duration;
 
 use eframe::egui::{self, ColorImage};
 use fast_image_resize::FilterType;
-use image::codecs::gif::GifDecoder;
-use image::{AnimationDecoder, DynamicImage, RgbaImage};
+use image::{DynamicImage, RgbaImage};
 
 use crate::loader::color_image;
+use crate::moving;
 use crate::preview::changed;
 use crate::thumbnail::{self, Result};
 
@@ -92,24 +90,16 @@ fn decode(path: &Path, frames: &SyncSender<Frame>, wake: &impl Fn()) -> Result<(
     // What the receiver has on screen.
     let mut shown: Option<RgbaImage> = None;
     loop {
-        let decoder = GifDecoder::new(BufReader::new(File::open(path)?))?;
         let mut count = 0u64;
-        for frame in decoder.into_frames() {
+        for frame in moving::frames(path)? {
             // A file cut short plays as far as it goes.
             let frame = match frame {
                 Ok(frame) => frame,
                 Err(_) if count > 0 => break,
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(error),
             };
             count += 1;
-            let (numerator, denominator) = frame.delay().numer_denom_ms();
-            let mut delay = u64::from(numerator / denominator.max(1));
-            // Browsers show frames this short for a tenth of a second, and
-            // GIFs are made to look right in browsers.
-            if delay <= 10 {
-                delay = 100;
-            }
-            let picture = DynamicImage::ImageRgba8(frame.into_buffer());
+            let picture = DynamicImage::ImageRgba8(frame.picture);
             let picture = fit(picture)?.into_rgba8();
             let rect = match &shown {
                 Some(before) => changed(before, &picture),
@@ -123,7 +113,7 @@ fn decode(path: &Path, frames: &SyncSender<Frame>, wake: &impl Fn()) -> Result<(
             shown = Some(picture);
             let frame = Frame {
                 part,
-                duration: Duration::from_millis(delay),
+                duration: Duration::from_millis(frame.delay),
             };
             if frames.send(frame).is_err() {
                 return Ok(());

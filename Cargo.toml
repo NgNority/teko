@@ -50,6 +50,17 @@ notify = "9.0.1"
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
+# The sound of videos. On Linux by the PulseAudio protocol, which PipeWire speaks
+# too, as `cpal` would need ALSA's headers to build.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies.pulseaudio]
+version = "0.3.2"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies.futures]
+version = "0.3.34"
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies.cpal]
+version = "0.18.2"
+
 # Putting pictures on the clipboard, each system in its own way, as a picture
 # goes there both as its file and as an image. The window already builds these.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies.x11rb]

@@ -2,12 +2,18 @@
 # unpack anywhere.
 #
 # Usage: powershell -ExecutionPolicy Bypass -File assets\windows\package.ps1 [<folder>] [-ZipOnly]
+#            [-FFmpeg <folder>]
 # The files are put into <folder>, or without one into dist\ in Cargo's target
 # folder. Needs Rust, the MSVC build tools and, for the installer, Inno Setup 6:
 #   winget install --id JRSoftware.InnoSetup -e
+# The FFmpeg that reads videos goes in too. It is built on Linux, such as in
+# WSL, with assets/ffmpeg/build.sh --windows. -FFmpeg says where that put its
+# files; without it they are looked for in ffmpeg\windows\ in Cargo's target
+# folder, and if they are not there the packages are made without video.
 param(
     [string]$Destination,
-    [switch]$ZipOnly
+    [switch]$ZipOnly,
+    [string]$FFmpeg
 )
 $ErrorActionPreference = 'Stop'
 
@@ -48,11 +54,24 @@ if (-not $runtime) {
 if ($Destination) {
     $Destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
 }
+if ($FFmpeg) {
+    $FFmpeg = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($FFmpeg)
+}
 Push-Location (Join-Path $PSScriptRoot '..\..')
 try {
+    $metadata = cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
+    # Found before the build too, as the tools are.
+    $asked = [bool]$FFmpeg
+    if (-not $asked) { $FFmpeg = Join-Path $metadata.target_directory 'ffmpeg\windows' }
+    $videoFiles = @('ffmpeg.exe', 'ffprobe.exe', 'ffmpeg-licenses.txt' | ForEach-Object { Join-Path $FFmpeg $_ })
+    if ($videoFiles | Where-Object { -not (Test-Path $_) }) {
+        $missing = "FFmpeg for Windows is not in $FFmpeg. Build it on Linux with assets/ffmpeg/build.sh --windows, and say where with -FFmpeg."
+        if ($asked) { throw $missing }
+        Write-Warning "$missing Packing without it: videos will then need an FFmpeg installed on the computer."
+        $videoFiles = @()
+    }
     cargo build --release --locked
     if ($LASTEXITCODE -ne 0) { throw 'The build failed. Nothing was packed.' }
-    $metadata = cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
 } finally {
     Pop-Location
 }
@@ -70,6 +89,7 @@ Copy-Item (Join-Path $built 'booru-manager.exe') $files
 # What runs the automatic taggers on the graphics card is a library beside the
 # program.
 Copy-Item (Join-Path $built '*.dll') $files
+$videoFiles | Copy-Item -Destination $files
 $runtime | Copy-Item -Destination $files
 
 $zip = Join-Path $Destination "booru-manager-$version-windows-x64.zip"

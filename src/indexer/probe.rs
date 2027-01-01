@@ -1,7 +1,8 @@
 //! What the library records about a file's contents, found without decoding
 //! the picture.
 
-use std::io::Cursor;
+use std::fs::File;
+use std::io::{self, Cursor};
 use std::path::Path;
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use image::metadata::Orientation;
 use image::{ImageDecoder, ImageFormat, ImageReader};
 
 use crate::library::{ContentHash, Kind, NewPicture};
+use crate::{moving, video};
 
 /// Describes the file at `path`, whose contents are `data`. One that cannot be
 /// read as an image is still recorded, with no dimensions.
@@ -26,7 +28,7 @@ pub fn describe(path: &Path, data: &[u8]) -> NewPicture {
     let duration = match kind {
         Kind::Gif => gif_length(data),
         Kind::Webp => webp_length(data),
-        Kind::Jpeg | Kind::Png => None,
+        Kind::Jpeg | Kind::Png | Kind::Mp4 | Kind::Webm => None,
     };
     NewPicture {
         hash: ContentHash::of(data),
@@ -37,6 +39,34 @@ pub fn describe(path: &Path, data: &[u8]) -> NewPicture {
         duration,
         added: None,
     }
+}
+
+/// Describes a video. It is read a piece at a time, as it may be larger than
+/// memory should hold. One that cannot be read as a video, or that cannot be
+/// looked into because FFmpeg is missing, is still recorded, with no
+/// dimensions.
+pub fn describe_video(path: &Path) -> io::Result<NewPicture> {
+    let size = File::open(path)?.metadata()?.len();
+    let hash = ContentHash::of_file(path)?;
+    // By its contents, as a name may be wrong.
+    let mut start = [0; 4];
+    io::Read::read(&mut File::open(path)?, &mut start)?;
+    let kind = match start {
+        [0x1A, 0x45, 0xDF, 0xA3] => Kind::Webm,
+        _ => Kind::Mp4,
+    };
+    let info = video::probe(path)
+        .inspect_err(|error| eprintln!("no details of {}: {error}", path.display()))
+        .ok();
+    Ok(NewPicture {
+        hash,
+        size,
+        width: info.map_or(0, |info| info.width),
+        height: info.map_or(0, |info| info.height),
+        kind,
+        duration: info.and_then(|info| info.duration),
+        added: None,
+    })
 }
 
 /// Width and height as the picture is shown, which is turned if its EXIF data
@@ -91,29 +121,8 @@ fn gif_length(data: &[u8]) -> Option<Duration> {
     }))
 }
 
-/// Read from the file's chunks: each `ANMF` one is a frame, with how long it
-/// shows for.
 fn webp_length(data: &[u8]) -> Option<Duration> {
-    if data.get(..4) != Some(b"RIFF") || data.get(8..12) != Some(b"WEBP") {
-        return None;
-    }
-    let mut rest = &data[12..];
-    length(std::iter::from_fn(move || {
-        loop {
-            let (name, after) = rest.split_at_checked(4)?;
-            let (size, after) = after.split_at_checked(4)?;
-            let size = u32::from_le_bytes(size.try_into().ok()?) as usize;
-            let chunk = after.get(..size)?;
-            // Chunks start on even offsets.
-            rest = after.get(size + size % 2..).unwrap_or_default();
-            if name == b"ANMF" {
-                let delay = chunk.get(12..15)?;
-                return Some(u64::from(u32::from_le_bytes([
-                    delay[0], delay[1], delay[2], 0,
-                ])));
-            }
-        }
-    }))
+    length(moving::webp_delays(data))
 }
 
 #[cfg(test)]

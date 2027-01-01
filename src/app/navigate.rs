@@ -2,7 +2,7 @@
 
 use eframe::egui;
 
-use super::{BooruManager, Folder};
+use super::{BooruManager, Folder, open_viewer};
 use crate::places::{self, Place};
 use crate::viewer::Viewer;
 
@@ -108,7 +108,7 @@ impl BooruManager {
         self.selection.only(index);
         match &mut self.viewer {
             Some(viewer) => viewer.go(index),
-            None => self.viewer = Some(Viewer::open(files.clone(), index, ctx)),
+            None => self.viewer = Some(open_viewer(files.clone(), index, self.settings.muted, ctx)),
         }
     }
 }
