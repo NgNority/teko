@@ -1,4 +1,4 @@
-# Teko
+# <img src="assets/icon/cat.svg" alt="" width="36" height="36" align="top"> Teko
 
 A desktop app that tags your picture collection by itself and lets you search it
 the way you would search a booru. It is made for anime and illustrations, works
