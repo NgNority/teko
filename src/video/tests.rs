@@ -227,7 +227,7 @@ fn a_video_plays_round_and_round_and_can_be_paused_and_sought() {
     let info = probe(&path).unwrap();
     let ctx = egui::Context::default();
     // Muted, so that a computer with speakers stays quiet.
-    let mut session = Session::start(path, info, true, ctx.clone());
+    let mut session = Session::start(path, info, true, true, ctx.clone());
     watch(&mut session, &ctx, |session| {
         session.position(Instant::now()) > SECOND / 2
     });
@@ -255,6 +255,59 @@ fn a_video_plays_round_and_round_and_can_be_paused_and_sought() {
     watch(&mut session, &ctx, |session| {
         session.position(Instant::now()) < SECOND
     });
+}
+
+#[test]
+fn a_video_that_does_not_loop_stops_at_its_end() {
+    if no_ffmpeg() {
+        return;
+    }
+    let path = fixture("halves.mp4");
+    let info = probe(&path).unwrap();
+    let length = info.duration.unwrap();
+    let ctx = egui::Context::default();
+    let mut session = Session::start(path, info, true, false, ctx.clone());
+    watch(&mut session, &ctx, Session::paused);
+    // It stays there, with the end as its place.
+    thread::sleep(Duration::from_millis(200));
+    watch(&mut session, &ctx, |_| true);
+    assert!(session.paused());
+    assert_eq!(session.position(Instant::now()), length);
+
+    // Play starts it over, and it stops again.
+    session.toggle_pause(Instant::now());
+    watch(&mut session, &ctx, |session| {
+        !session.paused() && session.position(Instant::now()) < SECOND / 2
+    });
+    watch(&mut session, &ctx, Session::paused);
+
+    // Told to loop while it stands at the end, it goes on.
+    session.set_looping(true, Instant::now());
+    watch(&mut session, &ctx, |session| {
+        !session.paused() && session.position(Instant::now()) > SECOND / 2
+    });
+    watch(&mut session, &ctx, |session| {
+        session.position(Instant::now()) < SECOND / 2
+    });
+
+    // Told to stop looping on the way, in its second time round, it ends this
+    // one.
+    let before = session.position(Instant::now());
+    session.set_looping(false, Instant::now());
+    assert!(session.position(Instant::now()) >= before);
+    watch(&mut session, &ctx, Session::paused);
+    assert_eq!(session.position(Instant::now()), length);
+    // Still one that was paused stays where it is.
+    session.toggle_pause(Instant::now());
+    watch(&mut session, &ctx, |session| !session.paused());
+    session.toggle_pause(Instant::now());
+    let at = session.position(Instant::now());
+    session.set_looping(true, Instant::now());
+    for _ in 0..40 {
+        watch(&mut session, &ctx, |_| true);
+    }
+    assert!(session.paused());
+    assert_eq!(session.position(Instant::now()), at);
 }
 
 #[test]

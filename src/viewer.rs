@@ -192,6 +192,8 @@ pub struct Viewer {
     playing: Option<Playing>,
     video: Option<Session>,
     muted: bool,
+    /// Whether videos go round, as the settings say.
+    looping: bool,
     /// When the pointer last moved over a video, by egui's clock.
     stirred: Option<f64>,
     controls_shown: bool,
@@ -222,6 +224,7 @@ impl Viewer {
             playing: None,
             video: None,
             muted: false,
+            looping: true,
             stirred: None,
             controls_shown: false,
             space: ctx.content_rect().size() * ctx.pixels_per_point(),

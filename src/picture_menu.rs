@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use eframe::egui::{
     self, Align, Area, Button, Color32, Event, Id, Key, KeyboardShortcut, Layout, Modifiers, Order,
-    PointerButton, Pos2, Response, RichText, Sense, Separator, Ui, UiKind, WidgetInfo, vec2,
+    PointerButton, Pos2, Rect, Response, RichText, Sense, Separator, Stroke, StrokeKind, Ui,
+    UiKind, WidgetInfo, pos2, vec2,
 };
 
 use crate::copy::{self, What};
@@ -24,6 +25,8 @@ const WIDTH: f32 = 226.0;
 const ROW: f32 = 28.0;
 const LETTER: f32 = 40.0;
 const HEART: f32 = 34.0;
+/// The side of the box on a line that is on or off.
+const BOX: f32 = 14.0;
 
 /// Copies what is selected, in the grid and while the menu is open. egui hears
 /// these keys, and Ctrl+Insert on Windows, as `Event::Copy`.
@@ -347,6 +350,32 @@ pub fn outside(ctx: &egui::Context, backdrop: &Response) -> Option<Outside> {
         return Some(Outside::RightClick(at));
     }
     (backdrop.clicked() || backdrop.clicked_by(PointerButton::Middle)).then_some(Outside::Click)
+}
+
+/// A line that is on or off, with a box at its right that says which.
+pub fn tick(ui: &mut Ui, name: &str, on: bool) -> Response {
+    let response = item(ui, true, Button::new(name));
+    response.widget_info(|| WidgetInfo::selected(egui::Role::CheckBox, true, on, name));
+    let rect = Rect::from_center_size(
+        pos2(
+            response.rect.right() - 9.0 - BOX / 2.0,
+            response.rect.center().y,
+        ),
+        vec2(BOX, BOX),
+    );
+    let visuals = ui.visuals();
+    if on {
+        let painter = ui.painter();
+        painter.rect_filled(rect, 3.0, visuals.selection.bg_fill);
+        let at = |x: f32, y: f32| rect.min + vec2(x, y) * (BOX / 16.0);
+        let mark = vec![at(3.5, 8.5), at(6.5, 11.5), at(12.5, 4.5)];
+        painter.line(mark, Stroke::new(1.5, Color32::WHITE));
+    } else {
+        let edge = Stroke::new(1.0, visuals.weak_text_color());
+        ui.painter()
+            .rect_stroke(rect, 3.0, edge, StrokeKind::Inside);
+    }
+    response
 }
 
 /// One line of the menu.

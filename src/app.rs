@@ -1210,6 +1210,7 @@ impl eframe::App for BooruManager {
             },
             Folder::Listed(all, thumbnails) if self.viewer.is_some() => {
                 if let Some(viewer) = &mut self.viewer {
+                    viewer.set_looping(self.settings.loop_videos);
                     let place = viewer.index();
                     let file = self
                         .found
@@ -1299,6 +1300,12 @@ impl eframe::App for BooruManager {
         match asked {
             Some(viewer::Asked::Copy(file)) => self.copier.copy(vec![file], ui.ctx()),
             Some(viewer::Asked::Reveal(file)) => self.reveal.show(file, ui.ctx()),
+            Some(viewer::Asked::Loop(looping)) => {
+                self.settings.loop_videos = looping;
+                self.save_settings();
+                // Put to use in the next frame.
+                ui.ctx().request_repaint();
+            }
             None => {}
         }
         self.messages(ui.ctx(), central.response.rect);

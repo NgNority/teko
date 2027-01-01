@@ -79,6 +79,8 @@ pub struct Settings {
     pub tagging_paused: bool,
     /// Whether videos play without their sound.
     pub muted: bool,
+    /// Whether an opened video goes round and round, or stops at its end.
+    pub loop_videos: bool,
 }
 
 impl Default for Settings {
@@ -99,6 +101,7 @@ impl Default for Settings {
             unapplied: BTreeSet::new(),
             tagging_paused: false,
             muted: false,
+            loop_videos: true,
         }
     }
 }
@@ -217,7 +220,7 @@ impl Settings {
         let mut text = format!(
             "preview_fps = {}\nmoving_gifs = {}\ndetails = {}\nsidebar = {}\n\
              recent_searches = {}\nspeed_and_memory = {}\ntagging_paused = {}\nmuted = {}\n\
-             tag_with = {}\ngeneral_tagger = {}\n",
+             loop_videos = {}\ntag_with = {}\ngeneral_tagger = {}\n",
             self.preview_fps,
             self.moving_gifs,
             u8::from(self.details),
@@ -226,6 +229,7 @@ impl Settings {
             u8::from(self.speed_and_memory),
             u8::from(self.tagging_paused),
             u8::from(self.muted),
+            u8::from(self.loop_videos),
             word(self.tag_with),
             self.general_tagger.id
         );
@@ -313,6 +317,7 @@ impl Settings {
                 "speed_and_memory" => settings.speed_and_memory = number != 0,
                 "tagging_paused" => settings.tagging_paused = number != 0,
                 "muted" => settings.muted = number != 0,
+                "loop_videos" => settings.loop_videos = number != 0,
                 _ => {}
             }
         }
@@ -356,6 +361,7 @@ mod tests {
             unapplied: ["pixai-v1", "own-0123"].map(str::to_owned).into(),
             tagging_paused: true,
             muted: true,
+            loop_videos: false,
         };
         chosen.save(&file).unwrap();
         assert_eq!(Settings::load(&file), chosen);
@@ -388,6 +394,7 @@ mod tests {
         assert!(settings.recent_searches);
         assert_eq!(settings.tagger_id(), Some("wd-canary"));
         assert!(!settings.tagging_paused);
+        assert!(settings.loop_videos);
         assert_eq!(settings.threshold("wd-canary"), NORMAL);
     }
 

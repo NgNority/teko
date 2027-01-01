@@ -264,6 +264,14 @@ fn viewport(ui: &mut Ui, settings: &mut Settings) -> bool {
             chosen(&slide(ui, slider))
         },
     );
+    ui.separator();
+    changed |= row(
+        ui,
+        "Loop videos",
+        "An opened video goes round and round. Off, it plays once and stops.",
+        SWITCH,
+        |ui| switch(ui, &mut settings.loop_videos),
+    );
     changed
 }
 

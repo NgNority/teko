@@ -312,14 +312,15 @@ with the arrows, Enter or Tab, or a click. Esc closes the list first.
 
 While you type in the bar, the keys above are for what you type.
 
-Right-click the picture, or Ctrl-click it on a Mac, for a menu with two lines.
-The arrows and the bar of queued tags have none.
+Right-click the picture, or Ctrl-click it on a Mac, for a menu with two lines,
+and a third on a video. The arrows and the bar of queued tags have none.
 
 - **Copy picture**, or **Copy video** on a video, copies the file on screen, as
   Cmd+C (Ctrl+C on Windows and Linux) does, also without the menu, unless you
   are typing or have words selected. See [Copying pictures](#copying-pictures).
 - **Show in Finder**, **Show in File Explorer** or **Show in folder** opens the
   folder of the picture with it selected, as from the grid.
+- **Loop video**, on a video, turns looping off and on. See [Videos](#videos).
 
 Esc or a click elsewhere closes only the menu, and a right click elsewhere on
 the picture moves it there. While it is open, no key or wheel changes the
@@ -452,6 +453,11 @@ while the pointer moves and while the video is paused. Space pauses and plays,
 and M silences, which is remembered. The arrow keys go to the previous and next
 file, as with pictures. Videos larger than 2560 pixels on a side are shown at
 that size.
+
+"Loop video" in the right-click menu of an opened video and "Loop videos", under
+Viewport in the settings, are one setting for all videos, on until turned off.
+Without it, a video plays once and stops on its last frame, and Space or the
+bar's button starts it over. The previews in the grid loop either way.
 
 Videos are read by FFmpeg, run as a program of its own. The packages carry it.
 A build from source looks beside the app, then on the `PATH`, then in the usual

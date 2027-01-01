@@ -38,7 +38,7 @@ impl Viewer {
         };
         let video = self.video.get_or_insert_with(|| {
             let file = self.files[self.index].clone();
-            Session::start(file, *info, self.muted, ctx.clone())
+            Session::start(file, *info, self.muted, self.looping, ctx.clone())
         });
         match video.update(now) {
             Ok(texture) => texture,
@@ -67,6 +67,15 @@ impl Viewer {
         self.muted = muted;
         if let Some(video) = &self.video {
             video.set_muted(muted);
+        }
+    }
+
+    /// Makes videos go round, or stop at their end. The window keeps the
+    /// setting, and says what it is before each frame.
+    pub fn set_looping(&mut self, looping: bool) {
+        self.looping = looping;
+        if let Some(video) = &mut self.video {
+            video.set_looping(looping, Instant::now());
         }
     }
 

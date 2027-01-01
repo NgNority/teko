@@ -1,4 +1,4 @@
-//! One video playing in the viewer, with its sound, round and round.
+//! One video playing in the viewer, with its sound, round and round or once.
 //!
 //! A thread decodes a few frames ahead of what is on screen, and another does
 //! the same for the sound and hands it to the speakers. The UI thread only
@@ -77,7 +77,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-/// Where a run starts, and how the video goes round.
+/// Where a run starts, and whether and how the video goes round.
 #[derive(Clone, Copy)]
 struct Course {
     /// How far into the video.
@@ -86,12 +86,13 @@ struct Course {
     before: Duration,
     /// How long once through is. The video plays once if it is not known.
     length: Option<Duration>,
+    looping: bool,
 }
 
 impl Course {
-    fn at(time: Duration, length: Option<Duration>) -> Self {
+    fn at(time: Duration, length: Option<Duration>, looping: bool) -> Self {
         let from = match length {
-            Some(length) if !length.is_zero() => {
+            Some(length) if looping && !length.is_zero() => {
                 Duration::from_nanos((time.as_nanos() % length.as_nanos()) as u64)
             }
             _ => time,
@@ -100,12 +101,13 @@ impl Course {
             from,
             before: time - from,
             length,
+            looping,
         }
     }
 
     /// Moves to the start of the next time round. False if there is none.
     fn again(&mut self) -> bool {
-        let Some(length) = self.length else {
+        let Some(length) = self.length.filter(|_| self.looping) else {
             return false;
         };
         self.before += length;
@@ -141,6 +143,7 @@ impl Run {
         path: &Path,
         info: Info,
         time: Duration,
+        looping: bool,
         muted: Arc<AtomicBool>,
         ctx: &egui::Context,
     ) -> Self {
@@ -151,7 +154,7 @@ impl Run {
         if !info.sound {
             lock(&shared.sound).ready = true;
         }
-        let course = Course::at(time, info.duration);
+        let course = Course::at(time, info.duration, looping);
         let spawn = |name: &str, work: Box<dyn FnOnce() + Send>| {
             thread::Builder::new()
                 .name(name.to_owned())
@@ -380,15 +383,32 @@ pub struct Session {
     /// A place to go to once the run has shown something.
     sought: Option<Duration>,
     paused: bool,
+    /// Whether it goes round, or stops at the end.
+    looping: bool,
+    /// One that does not go round has got to its end.
+    ended: bool,
     muted: Arc<AtomicBool>,
     drawn: Option<Instant>,
 }
 
 impl Session {
     /// `ctx` is redrawn when there is a new frame to show.
-    pub fn start(path: PathBuf, info: Info, muted: bool, ctx: egui::Context) -> Self {
+    pub fn start(
+        path: PathBuf,
+        info: Info,
+        muted: bool,
+        looping: bool,
+        ctx: egui::Context,
+    ) -> Self {
         let muted = Arc::new(AtomicBool::new(muted));
-        let run = Run::start(&path, info, Duration::ZERO, Arc::clone(&muted), &ctx);
+        let run = Run::start(
+            &path,
+            info,
+            Duration::ZERO,
+            looping,
+            Arc::clone(&muted),
+            &ctx,
+        );
         Self {
             path,
             info,
@@ -399,13 +419,36 @@ impl Session {
             shown: None,
             sought: None,
             paused: false,
+            looping,
+            ended: false,
             muted,
             drawn: None,
         }
     }
 
+    /// Whether the picture stands still until it is told to go on: paused, or
+    /// at the end.
     pub fn paused(&self) -> bool {
-        self.paused
+        self.paused || self.ended
+    }
+
+    /// Goes round from now on, or stops at the end. One that has stopped there
+    /// starts over when it is to go round.
+    pub fn set_looping(&mut self, looping: bool, now: Instant) {
+        if looping == self.looping {
+            return;
+        }
+        let place = match self.sought {
+            None if self.ended => Duration::ZERO,
+            _ => self.position(now),
+        };
+        self.looping = looping;
+        // The frames and the sound that are decoded ahead are for the other
+        // way, so they are decoded again. One of unknown length plays once
+        // either way.
+        if self.info.duration.is_some() {
+            self.seek(place);
+        }
     }
 
     pub fn set_muted(&self, muted: bool) {
@@ -421,40 +464,59 @@ impl Session {
         let time = self.sought.unwrap_or_else(|| self.clock.time(now));
         match self.info.duration {
             Some(length) if !length.is_zero() && time >= length => {
-                Course::at(time, Some(length)).from
+                if self.looping {
+                    Course::at(time, Some(length), true).from
+                } else {
+                    length
+                }
             }
             _ => time,
         }
     }
 
     pub fn toggle_pause(&mut self, now: Instant) {
+        // At the end, there is only starting over.
+        if self.ended {
+            (self.paused, self.ended) = (false, false);
+            self.seek(Duration::ZERO);
+            return;
+        }
         self.paused = !self.paused;
         if self.paused {
             self.clock.stop(now);
             self.run.shared.playing.store(false, Ordering::SeqCst);
-        } else if self.info.duration.is_none() && lock(&self.run.shared.queue).over {
-            // One that played through once starts over.
-            self.seek(Duration::ZERO);
         }
         self.ctx.request_repaint();
     }
 
     /// Goes to `place`, which is no later than the end.
     pub fn seek(&mut self, place: Duration) {
-        // Not the very end, which is the start.
+        self.sought = Some(self.no_later_than_the_last_frame(place));
+        self.ctx.request_repaint();
+    }
+
+    /// Not the very end, which is the start, or for one that does not go round
+    /// has nothing to show.
+    fn no_later_than_the_last_frame(&self, place: Duration) -> Duration {
         let last = self
             .info
             .duration
             .map(|length| length.saturating_sub(Duration::from_secs_f64(1.0 / self.info.fps)));
-        self.sought = Some(last.map_or(place, |last| place.min(last)));
-        self.ctx.request_repaint();
+        last.map_or(place, |last| place.min(last))
     }
 
     fn restart(&mut self, time: Duration) {
+        // Time counts on through every time round, but only while it does.
+        let time = if self.looping {
+            time
+        } else {
+            self.no_later_than_the_last_frame(time)
+        };
         self.run = Run::start(
             &self.path,
             self.info,
             time,
+            self.looping,
             Arc::clone(&self.muted),
             &self.ctx,
         );
@@ -522,8 +584,16 @@ impl Session {
         drop(queue);
 
         let running = !self.paused && self.shown.is_some();
-        // Once through is all there is to one that does not go round.
-        let ended = over && next.is_none() && self.info.duration.is_none();
+        // Once through is all there is to one that does not go round. It stops
+        // when its length has gone by, so that the last frame has its time and
+        // the sound is heard out, or at once if a run had nothing to show.
+        let length = self.info.duration.filter(|_| !self.looping);
+        let ended = over
+            && next.is_none()
+            && (self.info.duration.is_none()
+                || self.shown.is_none()
+                || length.is_some_and(|length| self.clock.time(now) >= length));
+        self.ended = ended;
         let overdue = next.is_none()
             && !over
             && self
@@ -539,9 +609,12 @@ impl Session {
                 self.ctx.request_repaint_after(Duration::from_millis(10));
             }
         }
-        shared
-            .playing
-            .store(self.clock.since.is_some(), Ordering::SeqCst);
+        // At the end the sound goes on for what the speakers have yet to ask
+        // for, which may be half a second.
+        shared.playing.store(
+            self.clock.since.is_some() || (ended && running),
+            Ordering::SeqCst,
+        );
 
         if self.sought.is_some() {
             self.ctx.request_repaint_after(Duration::from_millis(30));
@@ -552,8 +625,12 @@ impl Session {
                 let wait = next.saturating_sub(self.clock.time(now));
                 self.ctx.request_repaint_after(wait);
             } else if self.info.duration.is_some() {
-                // A still picture goes on being timed.
-                self.ctx.request_repaint_after(Duration::from_millis(100));
+                // A still picture goes on being timed, and one that stops at
+                // the end is drawn again there.
+                let tenth = Duration::from_millis(100);
+                let left = length.map(|length| length.saturating_sub(self.clock.time(now)));
+                self.ctx
+                    .request_repaint_after(left.map_or(tenth, |left| left.min(tenth)));
             }
         }
         Ok(self.texture.as_ref().map(TextureHandle::id))
@@ -568,14 +645,19 @@ mod tests {
 
     #[test]
     fn a_course_goes_round() {
-        let mut course = Course::at(SECOND * 7, Some(SECOND * 3));
+        let mut course = Course::at(SECOND * 7, Some(SECOND * 3), true);
         assert_eq!((course.from, course.before), (SECOND, SECOND * 6));
         assert_eq!(course.left(), Some(SECOND * 2));
         assert!(course.again());
         assert_eq!((course.from, course.before), (Duration::ZERO, SECOND * 9));
 
-        let mut once = Course::at(SECOND * 7, None);
+        let mut once = Course::at(SECOND * 7, None, true);
         assert_eq!((once.from, once.left()), (SECOND * 7, None));
+        assert!(!once.again());
+
+        let mut once = Course::at(SECOND * 2, Some(SECOND * 3), false);
+        assert_eq!((once.from, once.before), (SECOND * 2, Duration::ZERO));
+        assert_eq!(once.left(), Some(SECOND));
         assert!(!once.again());
     }
 

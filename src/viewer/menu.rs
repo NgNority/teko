@@ -1,5 +1,6 @@
 //! The menu that a right click on the picture opens, at the pointer: to copy
-//! its file, or to show that in the system's file manager.
+//! its file, to show that in the system's file manager, and on a video to have
+//! videos loop or not.
 
 use std::path::PathBuf;
 
@@ -15,6 +16,9 @@ pub enum Asked {
     Copy(PathBuf),
     /// Show it in the system's file manager.
     Reveal(PathBuf),
+    /// Make videos go round, or stop at their end. This is the setting, so it
+    /// is for all of them.
+    Loop(bool),
 }
 
 impl Viewer {
@@ -91,11 +95,24 @@ impl Viewer {
         };
         let id = Id::unique("menu on the picture shown large");
         let what = What::of([&self.files[self.index]]);
-        let modal = picture_menu::popup(ctx, id, at, |ui| picture_menu::file_lines(ui, 1, what));
-        if modal.inner.copy {
+        let looping = self.looping;
+        let modal = picture_menu::popup(ctx, id, at, |ui| {
+            let lines = picture_menu::file_lines(ui, 1, what);
+            let mut looped = false;
+            if what == What::Videos {
+                ui.separator();
+                looped = picture_menu::tick(ui, "Loop video", looping).clicked();
+            }
+            (lines, looped)
+        });
+        let (lines, looped) = modal.inner;
+        if looped {
+            self.asked = Some(Asked::Loop(!looping));
+            self.close_menu();
+        } else if lines.copy {
             self.copy();
             self.close_menu();
-        } else if modal.inner.reveal {
+        } else if lines.reveal {
             self.asked = Some(Asked::Reveal(self.files[self.index].clone()));
             self.close_menu();
         } else {

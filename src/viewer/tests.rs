@@ -712,6 +712,23 @@ impl Open {
             .map(|(_, rect)| rect)
     }
 
+    /// Where the line that is on or off is drawn, and which it is.
+    fn tick(&self, name: &str) -> Option<(Rect, bool)> {
+        let mut lines = self
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::CheckBox && node.label() == Some(name));
+        lines.next().map(|(_, node)| {
+            let bounds = node.bounds().expect("a line without a place");
+            let rect = Rect::from_min_max(
+                Pos2::new(bounds.x0 as f32, bounds.y0 as f32),
+                Pos2::new(bounds.x1 as f32, bounds.y1 as f32),
+            );
+            let on = node.toggled() == Some(egui::accesskit::Toggled::True);
+            (rect, on)
+        })
+    }
+
     fn choose(&mut self, name: &str) {
         let at = self.line(name).expect("the line is shown").center();
         self.click(at);
@@ -760,6 +777,28 @@ fn on_a_video_it_copies_a_video() {
     assert!(open.line("Copy picture").is_none());
     open.choose("Copy video");
     assert_eq!(open.asked, [Asked::Copy(video)]);
+}
+
+#[test]
+fn a_videos_menu_turns_looping_off_and_on() {
+    let mut open = Open::new("viewer-menu-loop", 1);
+    open.right_click(MIDDLE);
+    assert!(open.tick("Loop video").is_none(), "not on a picture");
+    open.key(Key::Escape);
+
+    let mut video = open.file();
+    video.set_extension("mp4");
+    open.viewer.files = Arc::from([video]);
+    for looping in [true, false] {
+        open.viewer.set_looping(looping);
+        open.right_click(MIDDLE);
+        let (line, on) = open.tick("Loop video").expect("the line is shown");
+        assert_eq!(on, looping);
+        assert!(line.top() > open.line(reveal::LABEL).unwrap().bottom());
+        open.click(line.center());
+        assert_eq!(open.asked.pop(), Some(Asked::Loop(!looping)));
+        assert!(open.viewer.menu.is_none());
+    }
 }
 
 #[test]

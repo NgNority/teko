@@ -422,6 +422,18 @@ fn the_switch_turns_the_numbers_on() {
 }
 
 #[test]
+fn videos_loop_until_turned_off_under_viewport() {
+    let mut app = App::new();
+    app.open();
+    app.open_at("Viewport");
+    assert!(app.shows("Loop videos"));
+    assert!(app.settings.loop_videos);
+    app.click(app.find("On").center());
+    assert!(!app.settings.loop_videos);
+    assert!(app.shows("Off"));
+}
+
+#[test]
 fn recent_searches_are_listed_until_turned_off() {
     let mut app = App::new();
     app.open_at("General");
